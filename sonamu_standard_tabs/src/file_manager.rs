@@ -1279,7 +1279,7 @@ impl StandardApplet for FileManagerApplet {
             NodeRequest::Standard(StandardRequest::GetSettings) => {
                 self.documents[index]
                     .handle
-                    .send_event(StandardEvent::SettingsChanged(settings::get()));
+                    .send_event(StandardEvent::SettingsChanged(Box::new(settings::get())));
                 return;
             }
             NodeRequest::Standard(_) => return,

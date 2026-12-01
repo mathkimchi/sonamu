@@ -253,7 +253,7 @@ pub enum StandardEvent {
     Pluck(Option<WorldTreePath>),
     /// Take ownership of the tree at this path (`None`: at its focus),
     /// and answer with `StandardRequest::Placed`
-    Place(Option<WorldTreePath>, SpawnPosition, DetachedTree),
+    Place(Option<WorldTreePath>, SpawnPosition, Box<DetachedTree>),
     /// Focus the element at this path of the client's treeview (eg it was clicked in the root's treeview)
     Focus(WorldTreePath),
     /// A monitor's brightness (0 to 1) changed, or is the main screen's at start (#158): the root saves it; the bar's
@@ -279,7 +279,7 @@ pub enum StandardEvent {
     /// A wl client started (`true`) or stopped capturing the screen (eg recording). Only the root gets these.
     Capturing(bool),
     /// The settings, when they change or were asked for (`StandardRequest::GetSettings`)
-    SettingsChanged(Settings),
+    SettingsChanged(Box<Settings>),
     /// The working directory of the tree the client is in (`None`: the runner's),
     /// when it changes or was asked for (eg a project's directory)
     Directory(Option<std::path::PathBuf>),

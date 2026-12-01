@@ -963,7 +963,7 @@ impl RootNodeApplet {
             StandardEvent::Pluck(path) => self.holder.start_pluck(path.as_ref()),
             StandardEvent::Place(path, position, tree) => {
                 let path = path.map(|path| self.redirect_drop(path));
-                self.holder.start_place(path.as_ref(), position, tree);
+                self.holder.start_place(path.as_ref(), position, *tree);
             }
             StandardEvent::Focus(path) => self.holder.focus(&path),
             StandardEvent::ToggleCollapsed(path) => self.holder.toggle_collapsed(&path),

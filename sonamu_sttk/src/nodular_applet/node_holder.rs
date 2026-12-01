@@ -381,16 +381,16 @@ impl NodeHolder {
         }
 
         if exact && let Some(inner) = inner {
-            match self
-                .tree
-                .try_send_event(id, StandardEvent::Place(Some(inner), position, tree))
-            {
+            match self.tree.try_send_event(
+                id,
+                StandardEvent::Place(Some(inner), position, Box::new(tree)),
+            ) {
                 Ok(()) => {
                     self.pending = Some(Pending::Place(id));
                     return;
                 }
                 // no running applet (eg a container), so the node takes it
-                Err(StandardEvent::Place(_, _, given_back)) => tree = given_back,
+                Err(StandardEvent::Place(_, _, given_back)) => tree = *given_back,
                 Err(_) => unreachable!("the event is given back as is"),
             }
         }
@@ -644,9 +644,10 @@ impl NodeHolder {
                 }
                 self.send(StandardRequest::Placed(None));
             }
-            NodeRequest::Standard(StandardRequest::GetSettings) => self
-                .tree
-                .send_event(id, StandardEvent::SettingsChanged(settings::get())),
+            NodeRequest::Standard(StandardRequest::GetSettings) => self.tree.send_event(
+                id,
+                StandardEvent::SettingsChanged(Box::new(settings::get())),
+            ),
             // only the root sends these
             NodeRequest::Standard(
                 StandardRequest::BarState(_)

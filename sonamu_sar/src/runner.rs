@@ -678,9 +678,12 @@ impl AppletRunner {
             StandardRequest::Placed(given_back) => self.placed(given_back),
             StandardRequest::RequestPluck(path) => self.pluck(Some(path)),
             StandardRequest::RequestPlace(path, position) => self.request_place(path, position),
-            StandardRequest::GetSettings => self.root_client.send_event(
-                StandardEvent::SettingsChanged(sonamu_common::settings::get()),
-            ),
+            StandardRequest::GetSettings => {
+                self.root_client
+                    .send_event(StandardEvent::SettingsChanged(Box::new(
+                        sonamu_common::settings::get(),
+                    )))
+            }
             StandardRequest::BarState(state) => {
                 self.bar_client.send_event(StandardEvent::BarState(state));
             }

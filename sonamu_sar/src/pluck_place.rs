@@ -59,7 +59,7 @@ impl AppletRunner {
     ) {
         self.pluck_place = PluckPlace::Placing;
         self.root_client
-            .send_event(StandardEvent::Place(path, position, plucked));
+            .send_event(StandardEvent::Place(path, position, Box::new(plucked)));
         self.needs_redraw = true;
     }
 

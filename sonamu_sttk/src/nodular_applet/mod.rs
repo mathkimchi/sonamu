@@ -500,7 +500,7 @@ impl AppletState {
             }
             StandardEvent::Place(path, position, tree) => {
                 let path = path.unwrap_or_else(|| self.applet.get_focus_path());
-                if let Answer::Now(placed) = self.applet.place(&path, position, tree) {
+                if let Answer::Now(placed) = self.applet.place(&path, position, *tree) {
                     let _ = self
                         .request_sender
                         .send(StandardRequest::Placed(placed.err()).into());
