@@ -312,8 +312,7 @@ fn label(key: &str) -> String {
     let mut chars = words.chars();
     chars
         .next()
-        .map(|first| first.to_uppercase().chain(chars).collect())
-        .unwrap_or_default()
+        .map_or_default(|first| first.to_uppercase().chain(chars).collect())
 }
 
 #[cfg(test)]
@@ -465,7 +464,11 @@ mod tests {
             .iter()
             .filter(|path| !path.starts_with("keybinds") && *path != "$schema")
         {
-            assert!(fields.contains(path), "{path}");
+            // a map's field (eg `env`) covers its entries
+            let covered = fields
+                .iter()
+                .any(|field| path == field || path.starts_with(&format!("{field}.")));
+            assert!(covered, "{path}");
         }
         assert!(!fields.iter().any(|path| path.starts_with("keybinds")));
     }
