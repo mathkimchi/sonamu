@@ -412,13 +412,8 @@ impl Keybind {
         let mut child = Command::new("sh");
         child.arg("-c").arg(command);
         // connect wl clients (grim, swappy, ...) to Sonamu
-        crate::connect_wl_client(&mut child);
-        match child.spawn() {
-            Ok(mut child) => {
-                // reap it
-                thread::spawn(move || child.wait());
-            }
-            Err(err) => eprintln!("keybind `{command}` failed: {err}"),
+        if let Err(err) = crate::spawn_reaped(crate::connect_wl_client(&mut child)) {
+            eprintln!("keybind `{command}` failed: {err}");
         }
     }
 }

@@ -73,6 +73,13 @@ pub fn connect_wl_client(command: &mut std::process::Command) -> &mut std::proce
     command
 }
 
+/// Starts it without waiting, but reaps it on a thread when it exits, so it doesn't stay a zombie
+pub fn spawn_reaped(command: &mut std::process::Command) -> std::io::Result<()> {
+    let mut child = command.spawn()?;
+    std::thread::spawn(move || child.wait());
+    Ok(())
+}
+
 /// Placeholder type: <https://www.reddit.com/r/rust/comments/1jbpfsh/todo_type>/
 #[deprecated]
 pub enum Todo {}

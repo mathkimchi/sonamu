@@ -332,10 +332,9 @@ impl AppletRunner {
     /// Runs the `startup` commands from the settings here (eg dms: the bar, launcher, etc)
     fn run_startup() {
         for startup in &sonamu_common::settings::get().startup {
-            let result = sonamu_common::connect_wl_client(
+            let result = sonamu_common::spawn_reaped(sonamu_common::connect_wl_client(
                 std::process::Command::new("sh").arg("-c").arg(startup),
-            )
-            .spawn();
+            ));
             if let Err(err) = result {
                 eprintln!("Failed to run {startup:?}: {err}");
             }

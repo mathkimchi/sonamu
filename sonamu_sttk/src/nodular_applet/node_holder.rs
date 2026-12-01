@@ -348,8 +348,7 @@ impl NodeHolder {
         if let Some(directory) = &self.directory {
             command.current_dir(directory);
         }
-        command
-            .spawn()
+        sonamu_common::spawn_reaped(&mut command)
             .inspect_err(|err| log::warn!("Failed to start {program}: {err}"))
             .is_ok()
     }

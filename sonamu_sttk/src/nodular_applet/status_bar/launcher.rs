@@ -159,7 +159,7 @@ fn launch(app: &App) {
         return;
     };
     let args: Vec<&str> = args.iter().map(String::as_str).collect();
-    if let Err(err) = program_command(program, &args).spawn() {
+    if let Err(err) = sonamu_common::spawn_reaped(&mut program_command(program, &args)) {
         log::warn!("Couldn't start {}: {err}", app.name);
     }
 }
