@@ -94,7 +94,11 @@
   ],
   "terminal": "alacritty",
   "browser": "firefox",
-  "startup": ["touch \"$XDG_RUNTIME_DIR/sonamu-hide-beeper\"; exec beeper --no-sandbox"],
+  "startup": [
+    "touch \"$XDG_RUNTIME_DIR/sonamu-hide-beeper\"; exec beeper --no-sandbox",
+    "exec xwayland-satellite :1"
+  ],
+  "env": {"DISPLAY": ":1"},
   "zoom_out": {
     "view": "free"
   },

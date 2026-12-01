@@ -186,11 +186,6 @@ impl AppletRunner {
             if let Some(msg_socket) = &msg_socket {
                 std::env::set_var(msg::SOCKET_ENV, msg_socket.path());
             }
-            // So clients pick Wayland over X11 (there's no Xwayland): Qt, Electron's `auto`,
-            // and Nix-wrapped Electron/Chromium apps
-            std::env::set_var("XDG_SESSION_TYPE", "wayland");
-            std::env::set_var("ELECTRON_OZONE_PLATFORM_HINT", "auto");
-            std::env::set_var("NIXOS_OZONE_WL", "1");
         }
         sonamu_common::ON_TTY.store(on_tty, std::sync::atomic::Ordering::Relaxed);
         if on_tty {
@@ -321,12 +316,13 @@ impl AppletRunner {
             .arg("XDG_CURRENT_DESKTOP=sonamu")
             // so programs D-Bus starts can reach `sonamu-msg`'s socket
             .arg(msg::SOCKET_ENV)
-            // so they prefer Wayland too (set in `run`)
-            .args([
-                "XDG_SESSION_TYPE",
-                "ELECTRON_OZONE_PLATFORM_HINT",
-                "NIXOS_OZONE_WL",
-            ])
+            // the settings' `env` too (eg to prefer Wayland)
+            .args(
+                sonamu_common::settings::get()
+                    .env
+                    .iter()
+                    .map(|(name, value)| format!("{name}={value}")),
+            )
             .status();
         if !result.as_ref().is_ok_and(std::process::ExitStatus::success) {
             eprintln!("Failed to export the session env, so portals may not work: {result:?}");

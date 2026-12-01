@@ -59,10 +59,11 @@ impl Drop for Capture {
 /// Sonamu runs on the monitor as the actual compositor, not in a window (eg a test run); set before any client starts
 pub static ON_TTY: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
-/// Connects the process to Sonamu if it's a wl client.
+/// Connects the process to Sonamu if it's a wl client, with the settings' `env`.
 /// Run from the dev shell, leaves out its `LD_LIBRARY_PATH`, which overrides clients' own libraries (#153: Signal
 /// got the shell's OpenSSL instead of its BoringSSL).
 pub fn connect_wl_client(command: &mut std::process::Command) -> &mut std::process::Command {
+    command.envs(settings::get().env);
     if let Some(socket) = std::env::var_os(WAYLAND_DISPLAY_ENV) {
         command.env("WAYLAND_DISPLAY", socket);
     }

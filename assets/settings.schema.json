@@ -122,6 +122,13 @@
         "type": "string"
       }
     },
+    "env": {
+      "description": "Environment variables for the programs Sonamu starts (eg `DISPLAY` for xwayland-satellite)",
+      "type": "object",
+      "additionalProperties": {
+        "type": "string"
+      }
+    },
     "displays": {
       "description": "Where monitors go (#158), by `\"Make Model Serial\"` or connector (eg `DP-1`), like niri",
       "type": "object",

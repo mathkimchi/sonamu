@@ -93,6 +93,11 @@
   },
   "restore_programs": [],
   "startup": [],
+  "env": {
+    "XDG_SESSION_TYPE": "wayland",
+    "ELECTRON_OZONE_PLATFORM_HINT": "auto",
+    "NIXOS_OZONE_WL": "1"
+  },
   "displays": {},
   "terminal": null,
   "browser": null,

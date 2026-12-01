@@ -104,6 +104,8 @@ pub struct Settings {
     pub restore_programs: Vec<RestoreProgram>,
     /// Shell commands run once when Sonamu starts (eg `dms run`)
     pub startup: Vec<String>,
+    /// Environment variables for the programs Sonamu starts (eg `DISPLAY` for xwayland-satellite)
+    pub env: IndexMap<String, String>,
     /// Where monitors go (#158), by `"Make Model Serial"` or connector (eg `DP-1`), like niri
     pub displays: IndexMap<String, Display>,
     /// Program started by Super+T; `None`: `$TERMINAL`, else the first installed of a list
