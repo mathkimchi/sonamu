@@ -621,7 +621,7 @@ impl Settings {
     fn keys(&self) -> Vec<String> {
         let path = split_path(&self.0);
         let mut keys = Vec::new();
-        let user = user_settings().map(|(_, user)| user).unwrap_or_default();
+        let user = user_settings().map_or_default(|(_, user)| user);
         for settings in [settings_file::defaults(), user] {
             if let serde_json::Value::Object(map) = settings_file::value_at(&settings, &path) {
                 keys.extend(
@@ -1326,10 +1326,7 @@ fn candidates(lua: &Lua, text: &str) -> Vec<Candidate> {
             (Some(Resolved::Value(LuaValue::UserData(settings))), ".")
                 if settings.is::<Settings>() =>
             {
-                let keys = settings
-                    .borrow::<Settings>()
-                    .map(|s| s.keys())
-                    .unwrap_or_default();
+                let keys = settings.borrow::<Settings>().map_or_default(|s| s.keys());
                 return finish(unsigned(keys), word);
             }
             (Some(Resolved::Value(LuaValue::Table(table))), ".") => {

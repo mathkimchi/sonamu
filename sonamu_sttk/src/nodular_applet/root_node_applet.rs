@@ -687,12 +687,10 @@ impl RootNodeApplet {
         };
         let monitor_focus = saved_session
             .as_ref()
-            .map(|saved| saved.monitor_focus.clone())
-            .unwrap_or_default();
+            .map_or_default(|saved| saved.monitor_focus.clone());
         let brightness = saved_session
             .as_ref()
-            .map(|saved| saved.brightness.clone())
-            .unwrap_or_default();
+            .map_or_default(|saved| saved.brightness.clone());
         // the runner sets it as monitors connect
         let _ = request_sender.send(StandardRequest::SavedBrightness(brightness.clone()));
         let send = {
@@ -2152,11 +2150,10 @@ fn echo_lines(
     columns: usize,
     palette: &Palette,
 ) -> Vec<repl::Line> {
-    echo.map(|message| {
+    echo.map_or_default(|message| {
         let fg = if message.error { ERROR } else { palette.fg };
         repl::text_lines(&message.text, fg, columns, palette)
     })
-    .unwrap_or_default()
 }
 
 /// The buffer line's lines in buffer mode, the whole history then the echoed message; and how many of them from the

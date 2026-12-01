@@ -381,8 +381,7 @@ impl ProjectApplet {
             .directory
             .clone()
             .or_else(|| std::env::current_dir().ok())
-            .map(|directory| tilde(&directory))
-            .unwrap_or_default();
+            .map_or_default(|directory| tilde(&directory));
         self.renaming = None;
         self.picking_icon = None;
         self.picking_color = None;

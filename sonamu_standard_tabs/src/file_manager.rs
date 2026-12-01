@@ -858,8 +858,7 @@ impl FileManagerApplet {
             let name = entry
                 .path
                 .file_name()
-                .map(|name| name.to_string_lossy().into_owned())
-                .unwrap_or_default();
+                .map_or_default(|name| name.to_string_lossy().into_owned());
             let (label, color) = if entry.is_dir {
                 let arrow = if self.expanded.contains(&entry.path) {
                     '▾'

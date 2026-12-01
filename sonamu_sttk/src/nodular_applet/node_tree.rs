@@ -610,8 +610,7 @@ impl NodeTree {
                 let inner = node
                     .main
                     .as_ref()
-                    .map(|main| main.get_treeview().awaiting_wl)
-                    .unwrap_or_default();
+                    .map_or_default(|main| main.get_treeview().awaiting_wl);
                 node.awaiting.clone().into_iter().chain(inner)
             })
             .collect()
@@ -2523,7 +2522,7 @@ impl NodeTree {
         let mut scrolls = [0; 2];
         let panes = ends.map(|end| {
             end.filter(|&id| self.nodes.contains_key(id))
-                .map(|id| {
+                .map_or_default(|id| {
                     let panes = self.layout(
                         self.view_root_for(id),
                         id,
@@ -2538,7 +2537,6 @@ impl NodeTree {
                     }
                     panes
                 })
-                .unwrap_or_default()
         });
         for pane in panes.iter().flatten() {
             self.resize(pane.node, pane.inner_size());

@@ -1439,13 +1439,12 @@ fn items(editor: &Editor, field: &Field) -> Vec<String> {
     editor
         .value(&field.path)
         .as_array()
-        .map(|items| {
+        .map_or_default(|items| {
             items
                 .iter()
                 .map(|item| item.as_str().unwrap_or_default().to_owned())
                 .collect()
         })
-        .unwrap_or_default()
 }
 
 /// A variant setting's kind: its name, or its object's key

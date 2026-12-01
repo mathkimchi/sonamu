@@ -1256,8 +1256,7 @@ fn open_gpu(session: &mut LibSeatSession, seat: &str) -> Result<DrmDeviceFd, Str
 fn scanout_formats(gpu: &Gpu) -> Result<Vec<Format>, String> {
     // SAFETY: only queries
     let formats = unsafe { gpu.device.as_hal::<Vulkan>() }
-        .map(|hal_device| unsafe { dmabuf::modifiers(&hal_device, SCANOUT_USAGE) })
-        .unwrap_or_default()
+        .map_or_default(|hal_device| unsafe { dmabuf::modifiers(&hal_device, SCANOUT_USAGE) })
         .into_iter()
         .flat_map(|modifier| {
             [Fourcc::Xrgb8888, Fourcc::Argb8888].map(|code| Format {

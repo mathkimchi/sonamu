@@ -1572,11 +1572,10 @@ impl AppletRunner {
             states
                 .data_map
                 .get::<XdgToplevelSurfaceData>()
-                .map(|data| {
+                .map_or_default(|data| {
                     let data = data.lock().unwrap();
                     (data.app_id.clone(), data.title.clone())
                 })
-                .unwrap_or_default()
         });
         let pid = state
             .display_handle

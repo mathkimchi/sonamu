@@ -357,7 +357,7 @@ impl Watcher {
         #[zbus(signal_emitter)] emitter: SignalEmitter<'_>,
     ) {
         let (bus, path) = if service.starts_with('/') {
-            let sender = header.sender().map(ToString::to_string).unwrap_or_default();
+            let sender = header.sender().map_or_default(ToString::to_string);
             (sender, service.to_string())
         } else {
             (service.to_string(), "/StatusNotifierItem".to_string())

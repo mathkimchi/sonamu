@@ -223,8 +223,7 @@ pub fn shown(name: &str, args: &Json) -> String {
     let args: Vec<String> = TOOLS
         .iter()
         .find(|tool| tool.name == name)
-        .map(|tool| tool.params)
-        .unwrap_or_default()
+        .map_or_default(|tool| tool.params)
         .iter()
         .filter_map(|param| match &args[param.name] {
             Json::Null => None,

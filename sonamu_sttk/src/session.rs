@@ -305,7 +305,7 @@ fn base_name(program: &str) -> String {
 /// its first child's working directory (eg a terminal's shell), else its own, and the program running in its terminal
 pub fn saved_wl(pid: Option<u32>, app_id: Option<String>, title: &str) -> SavedWl {
     SavedWl {
-        argv: pid.map(command_line).unwrap_or_default(),
+        argv: pid.map_or_default(command_line),
         cwd: pid.and_then(|pid| {
             fs::read_link(format!("/proc/{}/cwd", first_child(pid).unwrap_or(pid))).ok()
         }),
@@ -316,15 +316,13 @@ pub fn saved_wl(pid: Option<u32>, app_id: Option<String>, title: &str) -> SavedW
 }
 
 fn command_line(pid: u32) -> Vec<String> {
-    fs::read(format!("/proc/{pid}/cmdline"))
-        .map(|cmdline| {
-            cmdline
-                .split(|&byte| byte == 0)
-                .filter(|arg| !arg.is_empty())
-                .map(|arg| String::from_utf8_lossy(arg).into_owned())
-                .collect()
-        })
-        .unwrap_or_default()
+    fs::read(format!("/proc/{pid}/cmdline")).map_or_default(|cmdline| {
+        cmdline
+            .split(|&byte| byte == 0)
+            .filter(|arg| !arg.is_empty())
+            .map(|arg| String::from_utf8_lossy(arg).into_owned())
+            .collect()
+    })
 }
 
 fn first_child(pid: u32) -> Option<u32> {
@@ -391,17 +389,13 @@ struct RestorePrompt {
 }
 impl RestorePrompt {
     fn command(&self) -> String {
-        self.wl
-            .running
-            .as_ref()
-            .map(|running| {
-                let mut argv = running.argv.clone();
-                if let Some(program) = argv.first_mut() {
-                    *program = base_name(program);
-                }
-                argv.join(" ")
-            })
-            .unwrap_or_default()
+        self.wl.running.as_ref().map_or_default(|running| {
+            let mut argv = running.argv.clone();
+            if let Some(program) = argv.first_mut() {
+                *program = base_name(program);
+            }
+            argv.join(" ")
+        })
     }
 }
 impl StandardApplet for RestorePrompt {
@@ -436,8 +430,7 @@ impl StandardApplet for RestorePrompt {
             .running
             .as_ref()
             .and_then(|running| running.cwd.as_ref())
-            .map(|cwd| format!(" in {}", cwd.display()))
-            .unwrap_or_default();
+            .map_or_default(|cwd| format!(" in {}", cwd.display()));
         let text = format!(
             "{} was running `{}`{cwd}.\n\nRun it again?\n  y / Enter: yes\n  n / Esc: no, just the terminal",
             wl_label(&self.wl),

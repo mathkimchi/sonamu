@@ -153,7 +153,7 @@ pub fn draw(
                 battery.percent,
                 battery.status
             );
-            let right = battery.time_left.map(duration).unwrap_or_default();
+            let right = battery.time_left.map_or_default(duration);
             items.push(lines.text(
                 0,
                 0,

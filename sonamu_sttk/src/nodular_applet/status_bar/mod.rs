@@ -662,8 +662,7 @@ impl StatusBar {
             Popup::Launcher => self
                 .launcher
                 .as_ref()
-                .map(|launcher| launcher.draw(settings, &self.icons, hover))
-                .unwrap_or_default(),
+                .map_or_default(|launcher| launcher.draw(settings, &self.icons, hover)),
             Popup::Hub(open, list) => hub::draw(
                 settings,
                 &self.controls.state.lock().unwrap(),
