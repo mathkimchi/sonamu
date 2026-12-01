@@ -193,14 +193,17 @@ pub(super) struct ImageInstance {
     /// Currently includes the border
     size: [f32; 2],
     clip: ClipInstance,
+    /// 1: ignore the texture's alpha (`TextureElement::opaque`)
+    opaque: f32,
 }
 impl ImageInstance {
-    const ATTRIBS: [wgpu::VertexAttribute; 5] = wgpu::vertex_attr_array![
+    const ATTRIBS: [wgpu::VertexAttribute; 6] = wgpu::vertex_attr_array![
         1 => Float32x2,
         2 => Float32x2,
         3 => Float32x2,
         4 => Float32x2,
         5 => Float32,
+        6 => Float32,
     ];
 
     pub(super) const fn desc() -> wgpu::VertexBufferLayout<'static> {
@@ -215,6 +218,7 @@ impl ImageInstance {
         drawing_shared_data: &mut DrawingSharedData,
         area: DisplayAreaPx,
         clip: Option<Clip>,
+        opaque: bool,
     ) {
         let [x, y] = drawing_shared_data.origin;
         let instances = vec![Self {
@@ -225,6 +229,7 @@ impl ImageInstance {
                 (area.0[1][1] - area.0[0][1]) as f32,
             ],
             clip: ClipInstance::new(clip, drawing_shared_data.origin),
+            opaque: f32::from(u8::from(opaque)),
         }];
 
         let instance_buffer =
@@ -1250,6 +1255,7 @@ impl DrawingSharedData<'_> {
         texture_view: &TextureView,
         display_area_px: DisplayAreaPx,
         clip: Option<Clip>,
+        opaque: bool,
     ) {
         self.render_pass
             .set_pipeline(&self.image_renderer.render_pipeline);
@@ -1290,7 +1296,7 @@ impl DrawingSharedData<'_> {
         self.render_pass
             .set_vertex_buffer(0, self.vertex_buffer.slice(..));
 
-        ImageInstance::set_instance_buffer(self, display_area_px, clip);
+        ImageInstance::set_instance_buffer(self, display_area_px, clip, opaque);
 
         self.render_pass.draw(0..Vertex::VERTICES.len() as _, 0..1); // 1 bc we only draw 1 image at a time (which I am not happy about)
 
@@ -1410,14 +1416,14 @@ impl DrawingSharedData<'_> {
             UIPrimitiveElement::CharGrid(char_grid) => {
                 self.draw_char_grid(char_grid, display_area_px, clip);
             }
-            UIPrimitiveElement::Texture(texture_view) => {
-                self.draw_texture(texture_view, display_area_px, clip);
+            UIPrimitiveElement::Texture(texture) => {
+                self.draw_texture(&texture.view, display_area_px, clip, texture.opaque);
             }
             // an empty texture is invalid
             UIPrimitiveElement::Image(image) if image.size().contains(&0) => {}
             UIPrimitiveElement::Image(image) => {
                 let view = self.image_cache.get(self.device, self.queue, image).clone();
-                self.draw_texture(&view, display_area_px, clip);
+                self.draw_texture(&view, display_area_px, clip, false);
             }
         }
     }

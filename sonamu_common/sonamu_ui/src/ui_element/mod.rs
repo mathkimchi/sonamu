@@ -122,6 +122,22 @@ impl Transform {
 /// What each taffy node holds while laying out
 type NodeContext = (UIElement, Option<Cursor>);
 
+/// A GPU texture to draw
+#[derive(Debug, Clone, PartialEq)]
+pub struct TextureElement {
+    pub view: TextureView,
+    /// Its alpha is ignored, drawn as 1 (eg a wl client's `Xrgb8888` buffer, whose X byte may be anything)
+    pub opaque: bool,
+}
+impl From<TextureView> for TextureElement {
+    fn from(view: TextureView) -> Self {
+        Self {
+            view,
+            opaque: false,
+        }
+    }
+}
+
 /// On their own, a UI Primitive fills up the whole space
 #[derive(Debug, Clone)]
 pub enum UIPrimitiveElement {
@@ -130,7 +146,7 @@ pub enum UIPrimitiveElement {
     Text(Vec<(String, glyphon::AttrsOwned)>, f32),
     CharGrid(CharGrid),
     /// Just general holder
-    Texture(TextureView),
+    Texture(TextureElement),
     Image(Image),
 }
 
@@ -481,7 +497,7 @@ pub enum UIElement {
     CharGrid(CharGrid),
 
     /// TODO: replace image with this
-    Texture(TextureView),
+    Texture(TextureElement),
 
     /// Pixels from an applet, which has no GPU device to make a `Texture`; stretched over the node
     Image(Image),

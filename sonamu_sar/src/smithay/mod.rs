@@ -106,12 +106,12 @@ use sonamu_ui::{
     DisplayInfo, ImeEvent, PointerGrab,
     display_units::{DisplayAreaPx, DisplayContainerSize},
     mipmaps,
-    ui_element::{Cursor, Style, UIElement, UITree},
+    ui_element::{Cursor, Style, TextureElement, UIElement, UITree},
     ui_event::{MouseEvent, MouseEventKind, PinchPhase},
     winit_backend::drm::{REPEAT_DELAY, REPEAT_INTERVAL},
 };
 use std::{collections::HashMap, os::fd::OwnedFd, sync::Arc, time::Duration};
-use wgpu::{TextureView, TextureViewDescriptor};
+use wgpu::TextureViewDescriptor;
 
 #[derive(Debug, Default)]
 pub struct ClientState {
@@ -1140,7 +1140,7 @@ impl SmithayState {
         src: Rectangle<f64, BufferCoords>,
         device: &wgpu::Device,
         queue: &wgpu::Queue,
-    ) -> Option<TextureView> {
+    ) -> Option<TextureElement> {
         let key = ((*layer.buffer).clone(), layer.commit, src);
         with_states(&layer.surface, |states| {
             let cache = states.data_map.get_or_insert(TextureCache::default);
@@ -1148,13 +1148,17 @@ impl SmithayState {
             if let Some((_, texture)) = cache.as_ref().filter(|(cached, _)| *cached == key) {
                 return Some(texture.clone());
             }
-            let texture = Self::import_buffer(&layer.buffer, src, device, queue)?;
+            let texture = TextureElement {
+                view: Self::import_buffer(&layer.buffer, src, device, queue)?,
+                opaque: is_xrgb(&layer.buffer),
+            };
             *cache = Some((key, texture.clone()));
             Some(texture)
         })
     }
 
     /// Only the `src` part of the buffer is imported (viewporter crop).
+    /// `Xrgb8888` is imported like `Argb8888`: drawn `opaque`, its X byte is ignored
     ///
     /// TODO: buffer transforms (eg rotated buffers) aren't handled
     fn import_buffer(
@@ -1162,7 +1166,7 @@ impl SmithayState {
         src: Rectangle<f64, BufferCoords>,
         device: &wgpu::Device,
         queue: &wgpu::Queue,
-    ) -> Option<TextureView> {
+    ) -> Option<wgpu::TextureView> {
         match buffer_type(wl_buffer) {
             Some(BufferType::Shm) => {
                 // NOTE: everything touching the mapped pool has to stay inside this
@@ -1180,8 +1184,7 @@ impl SmithayState {
                         use smithay::reexports::wayland_server::protocol::wl_shm::Format;
                         let format = match metadata.format {
                             // Both are little-endian 0xAARRGGBB / 0xXXRRGGBB,
-                            // ie B,G,R,A in byte order. Xrgb's X byte is ignored
-                            // by the shader, so the two map to the same wgpu format.
+                            // ie B,G,R,A in byte order, so the two map to the same wgpu format.
                             Format::Argb8888 | Format::Xrgb8888 => {
                                 wgpu::TextureFormat::Bgra8UnormSrgb
                             }
@@ -1331,13 +1334,30 @@ struct Layer {
 
 /// A surface's last imported texture, by the buffer, commit and crop it was imported for
 /// (a new buffer committed without damage doesn't change the commit counter)
+/// Its pixels' fourth byte isn't alpha, and may be anything (eg 0 from Xwayland: drawn see-through)
+fn is_xrgb(wl_buffer: &Buffer) -> bool {
+    use smithay::backend::allocator::Fourcc;
+    use smithay::reexports::wayland_server::protocol::wl_shm::Format;
+    match buffer_type(wl_buffer) {
+        Some(BufferType::Shm) => {
+            smithay::wayland::shm::with_buffer_contents(wl_buffer, |_, _, metadata| {
+                metadata.format == Format::Xrgb8888
+            })
+            .unwrap_or(false)
+        }
+        Some(BufferType::Dma) => smithay::wayland::dmabuf::get_dmabuf(wl_buffer)
+            .is_ok_and(|dmabuf| dmabuf.format().code == Fourcc::Xrgb8888),
+        _ => false,
+    }
+}
+
 type TextureKey = (
     smithay::reexports::wayland_server::protocol::wl_buffer::WlBuffer,
     CommitCounter,
     Rectangle<f64, BufferCoords>,
 );
 #[derive(Default)]
-struct TextureCache(std::sync::Mutex<Option<(TextureKey, TextureView)>>);
+struct TextureCache(std::sync::Mutex<Option<(TextureKey, TextureElement)>>);
 
 impl Layer {
     /// Crops the layer to `clip` (same coordinates as `location`).

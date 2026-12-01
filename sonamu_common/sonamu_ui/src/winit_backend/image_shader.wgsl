@@ -15,6 +15,8 @@ struct InstanceInput {
     @location(3) clip_origin: vec2<f32>,
     @location(4) clip_size: vec2<f32>,
     @location(5) clip_radius: f32,
+    // 1: ignore the texture's alpha
+    @location(6) opaque: f32,
 }
 
 // is also the input of the fragment shader
@@ -31,6 +33,7 @@ struct VertexOutput {
     @location(2) clip_origin: vec2<f32>,
     @location(3) clip_size: vec2<f32>,
     @location(4) clip_radius: f32,
+    @location(5) opaque: f32,
 };
 
 fn remap_range(x: f32, in_min: f32, in_max: f32, out_min: f32, out_max: f32) -> f32 {
@@ -53,6 +56,7 @@ fn vs_main(
     out.clip_origin = instance.clip_origin;
     out.clip_size = instance.clip_size;
     out.clip_radius = instance.clip_radius;
+    out.opaque = instance.opaque;
     return out;
 }
 
@@ -84,8 +88,11 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
         (0. <= tex_coords.y && tex_coords.y <= 1.) {
         // // turn ARGB => RGBA for wl stuff
         // return textureSample(t_diffuse, s_diffuse, tex_coords).yzwx;
-        return textureSample(t_diffuse, s_diffuse, tex_coords)
-            * coverage(in.clip_position.xy, in.clip_origin, in.clip_size, in.clip_radius);
+        var color = textureSample(t_diffuse, s_diffuse, tex_coords);
+        if in.opaque > 0.5 {
+            color.a = 1.0;
+        }
+        return color * coverage(in.clip_position.xy, in.clip_origin, in.clip_size, in.clip_radius);
     } else {
         return vec4<f32>(0.0, 0.0, 0.0, 0.0);
     }

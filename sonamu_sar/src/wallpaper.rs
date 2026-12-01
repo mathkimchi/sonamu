@@ -514,7 +514,7 @@ impl Wallpaper {
                 cover(image.size(), window),
             )),
             State::Shader(shader) => Some(UITree::leaf_styled(
-                UIElement::Texture(shader.view(size, device, queue)),
+                UIElement::Texture(shader.view(size, device, queue).into()),
                 full,
             )),
         }

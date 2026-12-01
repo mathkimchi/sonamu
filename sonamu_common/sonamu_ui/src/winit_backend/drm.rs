@@ -783,7 +783,7 @@ impl DrmDisplay {
                         let x = x - scaled(image.hotspot[0]);
                         let y = y - scaled(image.hotspot[1]);
                         (
-                            UIPrimitiveElement::Texture(image.texture.clone()),
+                            UIPrimitiveElement::Texture(image.texture.clone().into()),
                             DisplayAreaPx::new(x, y, x + w, y + h),
                             None,
                         )
