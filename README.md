@@ -47,7 +47,7 @@ Sonamu is in the alpha phase, I daily drive it and find new bugs every day.
 I invite any early adopters to try Sonamu!
 
 Caveats:
-- Sonamu is built and tested on NixOS with [DMS](https://duxlabs.dev/) installed, though neither of these should be necessary
+- Sonamu is built and tested on NixOS, though it should work on any Linux distro
 - Multiple monitor support exists but expect many bugs
 - XWayland isn't supported
 - Expect frequent changes (and please contribute!)
