@@ -170,6 +170,8 @@ pub enum BarAction {
     Pin(Option<SideView>),
     /// The hub's Settings row: open the settings editor
     OpenSettings,
+    /// The hub's Power › Restart Sonamu
+    RestartSonamu,
     /// The hub's slider: the main screen's brightness (#158)
     SetBrightness(f32),
 }
@@ -312,6 +314,8 @@ pub struct StatusBar {
     hovered_notification: Option<(u32, Cell)>,
     /// From a popup's click, for the next `BarResponse`
     action: Option<BarAction>,
+    /// The hub's Power row clicked once, awaiting its second (`hub::PowerRow::confirmed`)
+    confirming: Option<hub::PowerRow>,
 }
 
 /// Under the bar's right end: the notifications popping up, `GAP` apart
@@ -335,6 +339,7 @@ impl StatusBar {
             hovered_cell: None,
             hovered_notification: None,
             action: None,
+            confirming: None,
             icons: Icons::start(changed),
             launcher: None,
             shown: Default::default(),
@@ -668,6 +673,7 @@ impl StatusBar {
                 &self.controls.state.lock().unwrap(),
                 open,
                 list,
+                self.confirming,
                 hover,
             ),
             Popup::TrayMenu(list) => tray::draw_menu(
@@ -719,6 +725,7 @@ impl StatusBar {
 
     fn set_popup(&mut self, popup: Option<Popup>) {
         self.popup = popup;
+        self.confirming = None;
         if popup != Some(Popup::Launcher) {
             self.launcher = None;
         } else if self.launcher.is_none() {
@@ -1109,6 +1116,8 @@ impl StatusBar {
     }
 
     fn apply_hub_click(&mut self, click: hub::Click) {
+        // any other click forgets it
+        let confirming = self.confirming.take();
         let controls = &self.controls;
         match click {
             hub::Click::Open(section) => {
@@ -1134,9 +1143,13 @@ impl StatusBar {
                 self.action = Some(BarAction::OpenSettings);
                 self.set_popup(None);
             }
+            hub::Click::Power(row) if row.confirmed() && confirming != Some(row) => {
+                self.confirming = Some(row);
+            }
             hub::Click::Power(row) => {
                 match row {
                     hub::PowerRow::Lock => log::info!("The login screen isn't made yet"),
+                    hub::PowerRow::RestartSonamu => self.action = Some(BarAction::RestartSonamu),
                     hub::PowerRow::Machine(power) => power.run(),
                 }
                 self.set_popup(None);

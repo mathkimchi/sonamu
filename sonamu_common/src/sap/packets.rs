@@ -197,6 +197,8 @@ pub enum BarRequest {
     Open(OpenApplet),
     /// The hub's slider: the main screen's brightness, 0 to 1 (#158)
     SetBrightness(f32),
+    /// The hub's Power › Restart Sonamu: the root quits (saving the session), then the runner starts Sonamu again
+    Restart,
 }
 impl From<StandardRequest> for BarRequest {
     fn from(request: StandardRequest) -> Self {

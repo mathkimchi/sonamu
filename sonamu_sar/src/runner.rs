@@ -58,6 +58,8 @@ pub struct AppletRunner {
     wallpaper: Wallpaper,
     /// As the wallpaper was last picked
     on_battery: bool,
+    /// The bar asked for a restart (`BarRequest::Restart`): `run` starts Sonamu again once the root quits
+    restart: bool,
     /// What the display was last asked to do with the pointer
     pointer_grab: PointerGrab,
     /// Stops `run` once the display closes
@@ -121,6 +123,7 @@ impl AppletRunner {
             needs_redraw: true,
             wallpaper: Wallpaper::new(),
             on_battery: false,
+            restart: false,
             pointer_grab: PointerGrab::None,
             loop_signal,
             plucked: None,
@@ -238,6 +241,11 @@ impl AppletRunner {
                 runner.smithay_state.flush_clients();
             })
             .unwrap();
+        if runner.restart {
+            drop(runner);
+            drop(event_loop);
+            restart();
+        }
     }
 
     /// Keeps the wallpaper in sync with the setting, and redraws a shader one at its frame rate (not under a
@@ -435,6 +443,11 @@ impl AppletRunner {
             }
             BarRequest::Open(open) => self.root_client.send_event(StandardEvent::Open(open)),
             BarRequest::SetBrightness(level) => self.set_main_brightness(level),
+            BarRequest::Restart => {
+                self.restart = true;
+                // the root saves the session, then quits
+                self.root_client.send_event(StandardEvent::CloseRequest);
+            }
         }
     }
 
@@ -830,6 +843,18 @@ impl AppletRunner {
 }
 
 /// Runs the settings keybind or `keymap.set` binding for this key press, if any
+/// Replaces this process with Sonamu started again as it was (by `argv[0]`, so a rebuilt binary is picked up)
+fn restart() {
+    use std::os::unix::process::CommandExt;
+    let mut args = std::env::args_os();
+    let Some(program) = args.next() else {
+        eprintln!("Can't restart: no argv[0]");
+        return;
+    };
+    let err = std::process::Command::new(program).args(args).exec();
+    eprintln!("Failed to restart: {err}");
+}
+
 fn run_binding(event: &UIEvent) -> bool {
     let &UIEvent::Key {
         symbol,

@@ -63,19 +63,31 @@ impl Section {
 pub enum PowerRow {
     /// A placeholder for the login screen
     Lock,
+    /// Quits, saving the session, and starts again
+    RestartSonamu,
     Machine(Power),
 }
-const POWER_ROWS: [PowerRow; 5] = [
+const POWER_ROWS: [PowerRow; 6] = [
     PowerRow::Lock,
+    PowerRow::RestartSonamu,
     PowerRow::Machine(Power::Suspend),
     PowerRow::Machine(Power::Hibernate),
     PowerRow::Machine(Power::Reboot),
     PowerRow::Machine(Power::ShutDown),
 ];
 impl PowerRow {
+    /// Whether it asks for a second click
+    pub const fn confirmed(self) -> bool {
+        matches!(
+            self,
+            Self::RestartSonamu | Self::Machine(Power::Reboot | Power::ShutDown)
+        )
+    }
+
     const fn label(self) -> &'static str {
         match self {
             Self::Lock => "\u{f033e} Lock",
+            Self::RestartSonamu => "\u{f0450} Restart Sonamu",
             Self::Machine(Power::Suspend) => "\u{f04b2} Suspend",
             Self::Machine(Power::Hibernate) => "\u{f0717} Hibernate",
             Self::Machine(Power::Reboot) => "\u{f0709} Restart",
@@ -247,6 +259,7 @@ fn line_parts(
     line: Line,
     state: &State,
     open: Option<Section>,
+    confirming: Option<PowerRow>,
     palette: &Palette,
 ) -> (Spans, Vec<LineButton>) {
     let on_off = |on: bool| {
@@ -332,7 +345,15 @@ fn line_parts(
             let text = format!("{POWER} Power {}", arrow(opened));
             row(text, opened, toggle(Section::Power))
         }
-        Line::PowerRow(power) => row(format!("   {}", power.label()), false, Click::Power(power)),
+        Line::PowerRow(power) => {
+            let asked = confirming == Some(power);
+            let text = if asked {
+                justified(COLUMNS, &format!("   {}", power.label()), "click again")
+            } else {
+                format!("   {}", power.label())
+            };
+            row(text, asked, Click::Power(power))
+        }
     }
 }
 
@@ -371,11 +392,13 @@ fn volume_parts(
     )
 }
 
+/// `confirming`: the Power row clicked once, awaiting its second (`PowerRow::confirmed`)
 pub fn draw(
     settings: &Settings,
     state: &State,
     open: Option<Section>,
     list: ScrollList,
+    confirming: Option<PowerRow>,
     hover: Option<Cell>,
 ) -> Vec<UITree> {
     let palette = &settings.palette;
@@ -389,7 +412,7 @@ pub fn draw(
         items.extend(list.bar(&text, [header + 1, COLUMNS, 1], count, LISTED, palette));
     }
     for (index, line) in lines.into_iter().enumerate() {
-        let (spans, buttons) = line_parts(line, state, open, palette);
+        let (spans, buttons) = line_parts(line, state, open, confirming, palette);
         if !spans.is_empty() {
             items.push(text.text(index, 0, spans));
         }
@@ -408,7 +431,7 @@ pub fn click(
     (line, column): Cell,
 ) -> Option<Click> {
     let shown = lines(state, open, list).into_iter().nth(line)?;
-    let (_, buttons) = line_parts(shown.clone(), state, open, &Palette::default());
+    let (_, buttons) = line_parts(shown.clone(), state, open, None, &Palette::default());
     let button = buttons
         .into_iter()
         .find(|(columns, ..)| Button::new(line, *columns).contains((line, column)));

@@ -205,6 +205,9 @@ impl StatusBarApplet {
             Some(BarAction::SetBrightness(level)) => {
                 let _ = self.request_sender.send(BarRequest::SetBrightness(level));
             }
+            Some(BarAction::RestartSonamu) => {
+                let _ = self.request_sender.send(BarRequest::Restart);
+            }
             Some(BarAction::OpenSettings) => {
                 let _ = self.request_sender.send(BarRequest::Open(OpenApplet {
                     applet: "settings_editor".to_owned(),
