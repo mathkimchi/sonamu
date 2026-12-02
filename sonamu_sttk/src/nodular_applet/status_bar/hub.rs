@@ -487,6 +487,20 @@ mod tests {
             click(&state, None, ScrollList::default(), (3, 0)),
             Some(Click::Settings)
         ));
+        // Power unfolds its rows under it
+        assert!(matches!(
+            click(&state, None, ScrollList::default(), (4, 0)),
+            Some(Click::Open(Some(Section::Power)))
+        ));
+        let open = Some(Section::Power);
+        assert!(matches!(
+            click(&state, open, ScrollList::default(), (5, 0)),
+            Some(Click::Power(PowerRow::Lock))
+        ));
+        assert!(matches!(
+            click(&state, open, ScrollList::default(), (4, 0)),
+            Some(Click::Open(None))
+        ));
     }
 
     #[test]
@@ -510,6 +524,6 @@ mod tests {
             click(&state, open, list, (1, 5)),
             Some(Click::ConnectWifi(ssid)) if ssid == "net4"
         ));
-        assert_eq!(lines(&state, open, list).len(), 1 + LISTED + 3);
+        assert_eq!(lines(&state, open, list).len(), 1 + LISTED + 4);
     }
 }
