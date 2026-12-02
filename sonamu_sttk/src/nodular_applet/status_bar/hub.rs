@@ -521,9 +521,29 @@ mod tests {
             Some(Click::Power(PowerRow::Lock))
         ));
         assert!(matches!(
+            click(&state, open, ScrollList::default(), (6, 0)),
+            Some(Click::Power(PowerRow::RestartSonamu))
+        ));
+        assert!(matches!(
             click(&state, open, ScrollList::default(), (4, 0)),
             Some(Click::Open(None))
         ));
+    }
+
+    #[test]
+    fn restarts_and_shutting_down_ask_twice() {
+        let asked: Vec<PowerRow> = POWER_ROWS
+            .into_iter()
+            .filter(|row| row.confirmed())
+            .collect();
+        assert_eq!(
+            asked,
+            [
+                PowerRow::RestartSonamu,
+                PowerRow::Machine(Power::Reboot),
+                PowerRow::Machine(Power::ShutDown)
+            ]
+        );
     }
 
     #[test]
