@@ -39,6 +39,43 @@ impl Battery {
 /// power-profiles-daemon's profiles, in the picker's order
 pub const PROFILES: [&str; 3] = ["power-saver", "balanced", "performance"];
 
+/// What the hub's Power section does to the machine, through logind
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Power {
+    Suspend,
+    Hibernate,
+    Reboot,
+    ShutDown,
+}
+impl Power {
+    /// Calls it on a thread (logind may ask polkit)
+    pub fn run(self) {
+        let method = match self {
+            Self::Suspend => "Suspend",
+            Self::Hibernate => "Hibernate",
+            Self::Reboot => "Reboot",
+            Self::ShutDown => "PowerOff",
+        };
+        thread::spawn(move || {
+            let call = || -> zbus::Result<()> {
+                let connection = zbus::block_on(zbus::Connection::system())?;
+                zbus::block_on(connection.call_method(
+                    Some("org.freedesktop.login1"),
+                    "/org/freedesktop/login1",
+                    Some("org.freedesktop.login1.Manager"),
+                    method,
+                    // interactive
+                    &true,
+                ))?;
+                Ok(())
+            };
+            if let Err(err) = call() {
+                log::warn!("Couldn't {method}: {err}");
+            }
+        });
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct Process {
     pub name: String,

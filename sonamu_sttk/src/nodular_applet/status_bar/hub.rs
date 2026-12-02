@@ -5,6 +5,7 @@ use super::{
     Lines, Spans,
     controls::{Osd, State, Volume},
     cut, justified,
+    system::Power,
     widgets::{Button, Cell, ScrollList, label_color},
 };
 use sonamu_common::settings::{Palette, Settings};
@@ -29,6 +30,7 @@ const BLUETOOTH_CONNECTED: &str = "\u{f00b1}";
 const MUTED: &str = "\u{f075f}";
 const BRIGHTNESS: &str = "\u{f00e0}";
 const SETTINGS: &str = "\u{f0493}";
+const POWER: &str = "\u{f0425}";
 /// A header's on/off, at the line's end
 const ON_OFF: [usize; 2] = [COLUMNS - 4, COLUMNS];
 /// The volume's mute, its icon
@@ -42,6 +44,44 @@ pub enum Section {
     Wifi,
     Bluetooth,
     Outputs,
+    Power,
+}
+impl Section {
+    /// The line its list is under
+    const fn header(self) -> Line {
+        match self {
+            Self::Wifi => Line::Wifi,
+            Self::Bluetooth => Line::Bluetooth,
+            Self::Outputs => Line::Volume,
+            Self::Power => Line::Power,
+        }
+    }
+}
+
+/// A row of the Power section
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum PowerRow {
+    /// A placeholder for the login screen
+    Lock,
+    Machine(Power),
+}
+const POWER_ROWS: [PowerRow; 5] = [
+    PowerRow::Lock,
+    PowerRow::Machine(Power::Suspend),
+    PowerRow::Machine(Power::Hibernate),
+    PowerRow::Machine(Power::Reboot),
+    PowerRow::Machine(Power::ShutDown),
+];
+impl PowerRow {
+    const fn label(self) -> &'static str {
+        match self {
+            Self::Lock => "\u{f033e} Lock",
+            Self::Machine(Power::Suspend) => "\u{f04b2} Suspend",
+            Self::Machine(Power::Hibernate) => "\u{f0717} Hibernate",
+            Self::Machine(Power::Reboot) => "\u{f0709} Restart",
+            Self::Machine(Power::ShutDown) => "\u{f0425} Shut down",
+        }
+    }
 }
 
 /// What a line of the popup is
@@ -55,6 +95,8 @@ enum Line {
     Output(String),
     Brightness,
     Settings,
+    Power,
+    PowerRow(PowerRow),
 }
 
 #[derive(Clone)]
@@ -69,6 +111,7 @@ pub enum Click {
     Output(String),
     Brightness(f32),
     Settings,
+    Power(PowerRow),
 }
 
 fn wifi_icon(state: &State) -> &'static str {
@@ -123,6 +166,7 @@ const fn listed(state: &State, section: Section) -> usize {
         Section::Wifi => state.networks.len(),
         Section::Bluetooth => state.devices.len(),
         Section::Outputs => state.sinks.len(),
+        Section::Power => POWER_ROWS.len(),
     }
 }
 
@@ -158,6 +202,14 @@ fn lines(state: &State, open: Option<Section>, list: ScrollList) -> Vec<Line> {
         lines.push(Line::Brightness);
     }
     lines.push(Line::Settings);
+    lines.push(Line::Power);
+    if open == Some(Section::Power) {
+        lines.extend(
+            POWER_ROWS[shown(Section::Power)]
+                .iter()
+                .map(|row| Line::PowerRow(*row)),
+        );
+    }
     lines
 }
 
@@ -275,6 +327,12 @@ fn line_parts(
             Vec::new(),
         ),
         Line::Settings => row(format!("{SETTINGS} Settings"), false, Click::Settings),
+        Line::Power => {
+            let opened = open == Some(Section::Power);
+            let text = format!("{POWER} Power {}", arrow(opened));
+            row(text, opened, toggle(Section::Power))
+        }
+        Line::PowerRow(power) => row(format!("   {}", power.label()), false, Click::Power(power)),
     }
 }
 
@@ -323,7 +381,14 @@ pub fn draw(
     let palette = &settings.palette;
     let text = Lines::new();
     let mut items = Vec::new();
-    for (index, line) in lines(state, open, list).into_iter().enumerate() {
+    let lines = lines(state, open, list);
+    if let Some(section) = open
+        && let Some(header) = lines.iter().position(|line| *line == section.header())
+    {
+        let count = listed(state, section);
+        items.extend(list.bar(&text, [header + 1, COLUMNS, 1], count, LISTED, palette));
+    }
+    for (index, line) in lines.into_iter().enumerate() {
         let (spans, buttons) = line_parts(line, state, open, palette);
         if !spans.is_empty() {
             items.push(text.text(index, 0, spans));
@@ -332,16 +397,6 @@ pub fn draw(
             let button = Button::new(index, columns);
             items.extend(button.draw(&text, palette, spans, on, hover));
         }
-    }
-    if let Some(section) = open {
-        // under its header: wifi's is the first line, bluetooth's the second, the outputs' (volume) the third
-        let first = match section {
-            Section::Wifi => 1,
-            Section::Bluetooth => 2,
-            Section::Outputs => 3,
-        };
-        let count = listed(state, section);
-        items.extend(list.bar(&text, [first, COLUMNS, 1], count, LISTED, palette));
     }
     items
 }

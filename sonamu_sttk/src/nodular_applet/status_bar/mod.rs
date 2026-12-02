@@ -1134,6 +1134,13 @@ impl StatusBar {
                 self.action = Some(BarAction::OpenSettings);
                 self.set_popup(None);
             }
+            hub::Click::Power(row) => {
+                match row {
+                    hub::PowerRow::Lock => log::info!("The login screen isn't made yet"),
+                    hub::PowerRow::Machine(power) => power.run(),
+                }
+                self.set_popup(None);
+            }
         }
     }
 
