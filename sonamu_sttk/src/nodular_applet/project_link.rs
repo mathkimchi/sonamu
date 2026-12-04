@@ -495,4 +495,29 @@ mod tests {
             ]
         );
     }
+
+    /// A node is in a project's work space through worlds, groups' nodes and other projects' links
+    #[test]
+    fn inside_follows_worlds_and_links() {
+        let [x, y] = [id(0x101), id(0x102)];
+        let [root_world, x_world, group_world, y_world] = [9001, 9002, 9003, 9004];
+        let [group, link_x, link_y, link_back] = [(); 4].map(|()| NodeUid::new());
+        set_world_parent(root_world, WorldParent::Project(ProjectId::ROOT));
+        set_world_parent(x_world, WorldParent::Project(x));
+        set_world_parent(group_world, WorldParent::Node(group));
+        set_world_parent(y_world, WorldParent::Project(y));
+        // the world links to x; x has a group holding a link to y
+        enter_world(link_x, root_world);
+        set_link(link_x, Some(x));
+        enter_world(group, x_world);
+        enter_world(link_y, group_world);
+        set_link(link_y, Some(y));
+        assert!(!inside(link_x, x));
+        assert!(!inside(link_y, y));
+        assert!(inside(link_y, x));
+        // y links back to x: that link is in x, through y's link in x
+        enter_world(link_back, y_world);
+        set_link(link_back, Some(x));
+        assert!(inside(link_back, x));
+    }
 }
