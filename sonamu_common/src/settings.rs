@@ -639,7 +639,7 @@ pub struct Palette {
     /// panes: the background layer (eg a wallpaper) is there
     #[schemars(with = "ColorSchema")]
     pub bg: Color,
-    /// Text of the treeview and projects
+    /// Text of the treeview and groups
     #[schemars(with = "ColorSchema")]
     pub fg: Color,
     /// Focus on a node itself (traversal keys move it): its border and treeview marker
@@ -662,7 +662,7 @@ impl Palette {
         mix(self.bg, self.fg, percent)
     }
 
-    /// `bg` moved `percent` toward black: darker shades of the background (eg the project overview's header 30)
+    /// `bg` moved `percent` toward black: darker shades of the background (eg the group overview's header 30)
     #[must_use]
     pub fn sunken(&self, percent: u8) -> Color {
         mix(self.bg, Color::BLACK, percent)

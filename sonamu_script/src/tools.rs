@@ -114,8 +114,8 @@ const TOOLS: &[Tool] = &[
         example: None,
     },
     Tool {
-        name: "wrap_project",
-        description: "Wraps the focused node in a new project",
+        name: "wrap_group",
+        description: "Wraps the focused node in a new group",
         params: &[],
         example: None,
     },

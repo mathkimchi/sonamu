@@ -70,16 +70,16 @@ pub struct SavedTree {
     /// Half width (#144)
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub half: bool,
-    /// A container's name; only a project's inner root has one (the project's name)
+    /// A container's name; only a group's inner root has one (the group's name)
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub label: Option<String>,
-    /// A project's working directory for programs started inside; only a project's inner root has one
+    /// A group's working directory for programs started inside; only a group's inner root has one
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub directory: Option<PathBuf>,
-    /// A project's icon in the treeview (`None`: the default); only a project's inner root has one
+    /// A group's icon in the treeview (`None`: the default); only a group's inner root has one
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub icon: Option<String>,
-    /// A project's color in the treeview (#76); only a project's inner root has one
+    /// A group's color in the treeview (#76); only a group's inner root has one
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub color: Option<sonamu_ui::color::Color>,
 }
@@ -88,7 +88,7 @@ pub struct SavedTree {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub enum SavedApplet {
     /// Made by the registered applet spawner with this name, from these args (like the command hub does),
-    /// and its inner tree if it saves one (eg projects)
+    /// and its inner tree if it saves one (eg groups)
     Spawner {
         name: String,
         args: Vec<String>,

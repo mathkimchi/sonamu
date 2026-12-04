@@ -4,7 +4,7 @@ use crate::{
     command_hub::program_command,
     nodular_applet::{
         AppletContext, NodeRequest, NodularAppletInitializer, StandardApplet,
-        project_applet::ProjectApplet,
+        group_applet::GroupApplet,
     },
     standard_keybinds::standard_keybind_request,
     ui,
@@ -133,19 +133,19 @@ pub fn restore(saved: SavedApplet) -> NodularAppletInitializer {
     }
 }
 
-/// Whether the saved applet's node holds its children (a project's, even while it hibernates)
+/// Whether the saved applet's node holds its children (a group's, even while it hibernates)
 fn holds_children(saved: &SavedApplet) -> bool {
-    matches!(saved, SavedApplet::Spawner { name, .. } if name == ProjectApplet::SPAWNER)
+    matches!(saved, SavedApplet::Spawner { name, .. } if GroupApplet::is_spawner(name))
 }
 
 /// Stands in for an applet that isn't running (restored or deactivated), saved as it was, until it is woken.
-/// Labeled by a project's name, else the file it shows (its last arg), else its spawner's name.
+/// Labeled by a group's name, else the file it shows (its last arg), else its spawner's name.
 pub fn hibernate(saved: SavedApplet) -> NodularAppletInitializer {
     let label = format!("{} (inactive)", saved_label(&saved));
     RestoringApplet::initializer(saved, label)
 }
 
-/// A saved applet's name: a project's name, else the file it shows (its last arg), else its spawner's name
+/// A saved applet's name: a group's name, else the file it shows (its last arg), else its spawner's name
 pub fn saved_label(saved: &SavedApplet) -> String {
     match saved {
         SavedApplet::Wl(wl) => wl_label(wl),

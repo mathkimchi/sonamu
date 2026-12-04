@@ -67,7 +67,7 @@ pub struct CommandHubApplet {
     /// Mouse scrolling not yet a step
     scrolled: ui::ScrollSteps,
 
-    /// Where `open("wl", ..)` starts programs: the directory of the tree it is in (eg a project's); the runner's if `None`
+    /// Where `open("wl", ..)` starts programs: the directory of the tree it is in (eg a group's); the runner's if `None`
     directory: Option<PathBuf>,
 
     size: DisplayContainerSize,

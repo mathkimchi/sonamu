@@ -2,11 +2,12 @@ use crate::{
     command_hub::repl::{self, Repl},
     man_page::ManPageApplet,
     nodular_applet::{
-        AppletSpawner, NodeRequest, NodularAppletInitializer, history,
+        AppletSpawner, NodeRequest, NodularAppletInitializer,
+        group_applet::GroupApplet,
+        history,
         history_view::{HistoryAction, HistoryPointer, HistoryResponse},
         node_holder::{NodeHolder, client_spawners},
         node_tree::{AttachClient, NodeId, NodeTree, SpawnClient},
-        project_applet::ProjectApplet,
         swipe::{Settle, Strip, Swipe},
         traversal::{self, Traversal},
         treeview::{
@@ -93,7 +94,7 @@ pub struct RootNodeApplet {
     /// `None`: the `NodeTree`'s view root. Moves out with focus (see `update_view_path`).
     view_path: Option<WorldTreePath>,
     /// The focus path `update_view_path` last saw: it only moves the view out when focus moves, since right
-    /// after switching screens an applet's published focus (eg a project's) is still the other screen's
+    /// after switching screens an applet's published focus (eg a group's) is still the other screen's
     view_path_focus: Option<WorldTreePath>,
     /// The applets' area's left edge and width, as last sent to them
     applet_area: [u32; 2],
@@ -530,7 +531,7 @@ impl RootNodeApplet {
         }
     }
 
-    /// Lets the history's ancestors reach the root across projects
+    /// Lets the history's ancestors reach the root across groups
     fn complete_history(&self) {
         let tree = &self.holder.tree;
         history::complete_ancestors(tree.uid(tree.root()), || tree.save());
@@ -660,11 +661,10 @@ impl RootNodeApplet {
         });
         let echo_waker = Arc::clone(&repl_waker);
         sonamu_script::on_message(move || echo_waker());
-        // saved projects are made again by these
-        applet_spawner_registry.insert(
-            ProjectApplet::SPAWNER.to_string(),
-            ProjectApplet::get_applet_spawner(),
-        );
+        // saved groups are made again by these
+        for name in [GroupApplet::SPAWNER, GroupApplet::OLD_SPAWNER] {
+            applet_spawner_registry.insert(name.to_string(), GroupApplet::get_applet_spawner());
+        }
         // Super+? opens it
         applet_spawner_registry.insert("help".to_string(), ManPageApplet::get_applet_spawner());
         for (name, spawner) in &applet_spawner_registry {
@@ -999,7 +999,7 @@ impl RootNodeApplet {
             StandardEvent::UIEvent(_)
             | StandardEvent::FocusChanged(..)
             | StandardEvent::Highlighted(..) => {
-                // the root is never a project, so nothing is passed up
+                // the root is never a group, so nothing is passed up
                 let _ = self.holder.handle_ui_event(event);
             }
         }
@@ -2300,7 +2300,7 @@ mod tests {
         let (request_sender, _requests) = calloop::channel::channel();
         let surface = SharedState::new(StateKind::Surface, UITree::leaf(UIElement::Nothing));
         let mut root = RootNodeApplet::new(
-            ProjectApplet::restorer(container(
+            GroupApplet::restorer(container(
                 Some("p"),
                 vec![tab("0", Vec::new()), tab("1", Vec::new())],
             )),
@@ -2427,10 +2427,10 @@ mod tests {
         }
     }
 
-    fn project(name: &str, children: Vec<SavedTree>) -> SavedTree {
+    fn group(name: &str, children: Vec<SavedTree>) -> SavedTree {
         SavedTree {
             main: Some(SavedApplet::Spawner {
-                name: ProjectApplet::SPAWNER.to_string(),
+                name: GroupApplet::SPAWNER.to_string(),
                 args: Vec::new(),
                 inner: Some(Box::new(container(Some(name), children))),
             }),
@@ -2438,7 +2438,7 @@ mod tests {
         }
     }
 
-    /// Random children, like a real session: projects nested deep, tabs with layers of children, half width
+    /// Random children, like a real session: groups nested deep, tabs with layers of children, half width
     /// ones, containers; tabs are numbered from `tabs`
     fn random_children(rng: &mut Rng, depth: u32, tabs: &mut usize) -> Vec<SavedTree> {
         let count = if depth == 0 { 0 } else { 1 + rng.below(3) };
@@ -2446,7 +2446,7 @@ mod tests {
             .map(|_| {
                 let children = random_children(rng, depth - 1, tabs);
                 let mut tree = match rng.below(6) {
-                    0 => project(&format!("p{}", rng.below(100)), children),
+                    0 => group(&format!("p{}", rng.below(100)), children),
                     1 => container(None, children),
                     _ => {
                         *tabs += 1;
@@ -2459,7 +2459,7 @@ mod tests {
             .collect()
     }
 
-    /// How many times each tab is in the saved tree (running or not, also inside projects)
+    /// How many times each tab is in the saved tree (running or not, also inside groups)
     fn tab_counts(tree: &SavedTree, counts: &mut [usize]) {
         match &tree.main {
             Some(SavedApplet::Spawner { name, args, .. }) if name == "tab" => {
@@ -2655,7 +2655,7 @@ mod tests {
         let (request_sender, _requests) = calloop::channel::channel();
         let surface = SharedState::new(StateKind::Surface, UITree::leaf(UIElement::Nothing));
         let mut root = RootNodeApplet::new(
-            ProjectApplet::restorer(container(Some("p"), vec![tab("0", Vec::new())])),
+            GroupApplet::restorer(container(Some("p"), vec![tab("0", Vec::new())])),
             BTreeMap::from([("tab".to_string(), Box::new(TabSpawner) as AppletSpawner)]),
             None,
             surface,
@@ -2693,7 +2693,7 @@ mod tests {
 
     #[test]
     fn swipes_keep_every_tab() {
-        // an applet's thread panicking (eg a project's) freezes it, its tabs gone from the screen
+        // an applet's thread panicking (eg a group's) freezes it, its tabs gone from the screen
         let panicked = Arc::new(std::sync::atomic::AtomicBool::new(false));
         let hook = std::panic::take_hook();
         std::panic::set_hook({
@@ -2712,7 +2712,7 @@ mod tests {
             let (request_sender, _requests) = calloop::channel::channel();
             let surface = SharedState::new(StateKind::Surface, UITree::leaf(UIElement::Nothing));
             let mut root = RootNodeApplet::new(
-                ProjectApplet::restorer(container(Some("p"), children)),
+                GroupApplet::restorer(container(Some("p"), children)),
                 BTreeMap::from([("tab".to_string(), Box::new(TabSpawner) as AppletSpawner)]),
                 None,
                 surface.clone(),
@@ -2763,7 +2763,7 @@ mod tests {
         }
     }
 
-    /// Each screen's focus, also inside a project, comes back on the next start (#158)
+    /// Each screen's focus, also inside a group, comes back on the next start (#158)
     #[test]
     fn session_keeps_each_screens_focus() {
         let session = std::env::temp_dir().join(format!(
@@ -2776,10 +2776,10 @@ mod tests {
             let (world, calls) = calloop::channel::channel();
             let (request_sender, requests) = calloop::channel::channel();
             let root = RootNodeApplet::new(
-                ProjectApplet::restorer(container(
+                GroupApplet::restorer(container(
                     Some("p"),
                     vec![
-                        project("a", vec![tab("1", Vec::new()), tab("2", Vec::new())]),
+                        group("a", vec![tab("1", Vec::new()), tab("2", Vec::new())]),
                         tab("0", Vec::new()),
                     ],
                 )),
@@ -2811,7 +2811,7 @@ mod tests {
 
         let (mut event_loop, mut root, _channels) = start();
         send(&mut event_loop, &mut root, screens());
-        // screen 0: tab 2, in project a (woken first); screen 1: tab 0
+        // screen 0: tab 2, in group a (woken first); screen 1: tab 0
         for path in [inner(&[0]), inner(&[0, 1])] {
             send(&mut event_loop, &mut root, StandardEvent::Focus(path));
             pump(&mut event_loop, &mut root, 100);
@@ -2834,23 +2834,23 @@ mod tests {
         pump(&mut event_loop, &mut root, 300);
         assert_eq!(focus(&root), before);
 
-        // tab 2 is gone: its project gets focus
+        // tab 2 is gone: its group gets focus
         let mut saved = session::load(&session).unwrap();
         let Some(SavedApplet::Spawner {
             inner: Some(root_inner),
             ..
         }) = &mut saved.tree.main
         else {
-            panic!("the root's project isn't saved: {saved:?}");
+            panic!("the root's group isn't saved: {saved:?}");
         };
         let Some(SavedApplet::Spawner {
-            inner: Some(project_a),
+            inner: Some(group_a),
             ..
         }) = &mut root_inner.children[0].main
         else {
-            panic!("project a isn't saved: {saved:?}");
+            panic!("group a isn't saved: {saved:?}");
         };
-        project_a.children.pop();
+        group_a.children.pop();
         session::write(&session, &saved).unwrap();
         let (mut event_loop, mut root, _channels) = start();
         send(&mut event_loop, &mut root, screens());
@@ -2873,7 +2873,7 @@ mod tests {
         assert_eq!(swapped[1].0, after[0].0);
     }
 
-    /// The pointer over an inactive screen reaches what it shows there, inside a project too, without making it
+    /// The pointer over an inactive screen reaches what it shows there, inside a group too, without making it
     /// active; a press does (#158)
     #[test]
     fn pointer_acts_on_inactive_screen() {
@@ -2881,7 +2881,7 @@ mod tests {
         let (world, _calls) = calloop::channel::channel();
         let (request_sender, _requests) = calloop::channel::channel();
         let mut root = RootNodeApplet::new(
-            ProjectApplet::restorer(container(
+            GroupApplet::restorer(container(
                 Some("p"),
                 vec![tab("pointed 0", Vec::new()), tab("pointed 1", Vec::new())],
             )),
@@ -2942,7 +2942,7 @@ mod tests {
         let (world, _calls) = calloop::channel::channel();
         let (request_sender, _requests) = calloop::channel::channel();
         let mut root = RootNodeApplet::new(
-            ProjectApplet::restorer(container(
+            GroupApplet::restorer(container(
                 Some("p"),
                 (0..3).map(|i| tab(&i.to_string(), Vec::new())).collect(),
             )),
@@ -2976,13 +2976,13 @@ mod tests {
         assert_eq!(tree.screen_focus_path(1), inner(2));
     }
 
-    /// Projects' colors reach the root's treeview rows through the projects holding them (#76)
+    /// Groups' colors reach the root's treeview rows through the groups holding them (#76)
     #[test]
-    fn project_colors_in_treeview() {
+    fn group_colors_in_treeview() {
         use sonamu_ui::color::Color;
         let red = Color([0xFF, 0, 0, 0xFF]);
         let colored = |name, color, children| {
-            let mut tree = project(name, children);
+            let mut tree = group(name, children);
             if let Some(SavedApplet::Spawner {
                 inner: Some(inner), ..
             }) = &mut tree.main
@@ -2998,7 +2998,7 @@ mod tests {
         let (request_sender, _requests) = calloop::channel::channel();
         let surface = SharedState::new(StateKind::Surface, UITree::leaf(UIElement::Nothing));
         let mut root = RootNodeApplet::new(
-            ProjectApplet::restorer(container(Some("p"), vec![outer, tab("0", Vec::new())])),
+            GroupApplet::restorer(container(Some("p"), vec![outer, tab("0", Vec::new())])),
             BTreeMap::from([("tab".to_string(), Box::new(TabSpawner) as AppletSpawner)]),
             None,
             surface,
@@ -3008,7 +3008,7 @@ mod tests {
         );
         pump(&mut event_loop, &mut root, 200);
         let rows = view_tree_rows(&root.holder.tree, None, 0, false);
-        // the root's tree is a project too, so `a`'s color crossed one; `b` is inside `a`, hibernated
+        // the root's tree is a group too, so `a`'s color crossed one; `b` is inside `a`, hibernated
         assert_eq!(rows[1].color, Some(red));
     }
 

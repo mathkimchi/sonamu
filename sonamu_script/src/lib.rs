@@ -916,9 +916,9 @@ sonamu.quit()
 sonamu.reset()                 a fresh Luau state
 sonamu.messages(): string      prints and errors of init.luau, bindings and hooks (the last shows at the bottom)
 sonamu.definitions(): string   luau-lsp definitions of all this, eg `sonamu-msg eval 'sonamu.definitions()'`
-Node: close() focus() add_child(applet, {args}?): Node swap_sibling(offset) toggle_half() wrap_project()
+Node: close() focus() add_child(applet, {args}?): Node swap_sibling(offset) toggle_half() wrap_group()
       parent(): Node? children(): {Node} type(): string title(): string cast(type): Node?
-      inner(): Node? (the root of a project's own tree)
+      inner(): Node? (the root of a group's own tree)
       (also <type>.from_node(n), eg file_manager.from_node(n): typed in sonamu.definitions())
       spawn(program, {args}?) (in its tree's directory) spawn_sibling(program) (its window after the node) quit()
       any other method is a command of its applet, eg hub:clear()
@@ -935,7 +935,7 @@ const NODE_METHODS: &str = "\
     function add_child(self, applet: string, args: {string}?): Node
     function swap_sibling(self, offset: number): ()
     function toggle_half(self): ()
-    function wrap_project(self): ()
+    function wrap_group(self): ()
     function parent(self): Node?
     function children(self): {Node}
     function type(self): string

@@ -1,12 +1,12 @@
-//! A project: an applet holding the project's contents as its inner tree, like the root holds the outer tree.
-//! Its node doesn't know it is a project; it only sees an applet with an inner tree.
+//! A group: an applet holding the group's contents as its inner tree, like the root holds the outer tree.
+//! Its node doesn't know it is a group; it only sees an applet with an inner tree.
 
 use crate::{
     nodular_applet::{
         Answer, AppletContext, AppletSpawner, AppletSpawnerTrait, EmbeddedId, NodeRequest,
         NodularAppletInitializer, StandardApplet, WrapInitializer,
         node_holder::NodeHolder,
-        node_tree::{AttachClient, NodeId, NodeTree, PROJECT_ICON, SpawnClient, root_label_mut},
+        node_tree::{AttachClient, GROUP_ICON, NodeId, NodeTree, SpawnClient, root_label_mut},
     },
     session,
     standard_keybinds::{browser, terminal},
@@ -38,7 +38,7 @@ use sonamu_ui::{
 use std::{cell::RefCell, collections::HashMap, path::PathBuf, rc::Rc};
 
 /// Its name until it is renamed: its inner tree root's label
-const LABEL: &str = "Project";
+const LABEL: &str = "Group";
 
 // The overview's rows (`overview_rows`), in a box: the name, its directory, its icon, its color, a hint, then
 // `NEW_ROWS` on one line (its contents are in the zoom-out view below, #154)
@@ -57,7 +57,7 @@ const HUE_LEFT: f32 = 10.0;
 /// Rects the hue slider is drawn with
 const HUE_STEPS: usize = 60;
 
-/// Picking a project's color
+/// Picking a group's color
 struct ColorPick {
     /// The color before, which Esc gives back
     before: Option<Color>,
@@ -103,7 +103,7 @@ fn hue_of(Color([r, g, b, _]): Color) -> f32 {
 const NEW_CELL: f32 = 10.0;
 /// The icons the picker lists (any typed character works too)
 const ICONS: [(char, &str); 20] = [
-    (PROJECT_ICON, "briefcase"),
+    (GROUP_ICON, "briefcase"),
     ('\u{f07b}', "folder"),
     ('\u{f121}', "code"),
     ('\u{f120}', "terminal"),
@@ -129,13 +129,13 @@ const MAX_OPTIONS: usize = 20;
 /// What a `NEW_ROWS` row adds
 #[derive(Clone, Copy)]
 enum New {
-    /// An empty project, in this one's directory
-    Project,
+    /// An empty group, in this one's directory
+    Group,
     Program(fn() -> String),
 }
 /// Cells on a line that add to it: label, key, and what it adds
 const NEW_ROWS: [(&str, char, New); 3] = [
-    ("+ project  (p)", 'p', New::Project),
+    ("+ group  (g)", 'g', New::Group),
     ("+ terminal  (t)", 't', New::Program(terminal)),
     ("+ browser  (b)", 'b', New::Program(browser)),
 ];
@@ -163,14 +163,14 @@ fn overview_rows() -> Rows {
 }
 
 /// Shows its contents' panes; the root's treeview shows its contents as its node's inner tree.
-/// Its inner tree's root is a container (no main), so focus inside the project at its root (`[[project], []]`)
-/// can add children to the project, apart from focus on the project's node (`[[project]]`).
+/// Its inner tree's root is a container (no main), so focus inside the group at its root (`[[group], []]`)
+/// can add children to the group, apart from focus on the group's node (`[[group]]`).
 ///
 /// Closing it (`CloseRequest`, eg Ctrl+W on its node) gives its contents back to its node, which they replace.
 ///
 /// While focus is at its inner root, it shows an overview instead of its panes: its name (`r` renames it), its directory (`d` sets it),
-/// and rows that add to it (`NEW_ROWS`: a project, terminal or browser).
-pub struct ProjectApplet {
+/// and rows that add to it (`NEW_ROWS`: a group, terminal or browser).
+pub struct GroupApplet {
     holder: NodeHolder,
     hook: AppletContext,
     /// The node each embedded applet (its contents' mains) is the main of
@@ -182,7 +182,7 @@ pub struct ProjectApplet {
     renaming: Option<String>,
     /// The new directory being typed (empty clears it)
     setting_directory: Option<PathInput>,
-    /// Its treeview icon (`None`: `PROJECT_ICON`)
+    /// Its treeview icon (`None`: `GROUP_ICON`)
     icon: Option<String>,
     /// Picking an icon: the index in `ICONS` selected with the arrows
     picking_icon: Option<usize>,
@@ -202,60 +202,66 @@ pub struct ProjectApplet {
     hovered: Option<[f64; 2]>,
     size: DisplayContainerSize,
 }
-impl ProjectApplet {
-    /// Makes a project holding a subtree (`NodeRequest::Wrap`), under its inner root,
+impl GroupApplet {
+    /// Makes a group holding a subtree (`NodeRequest::Wrap`), under its inner root,
     /// in the directory of the tree it is made in
     pub fn wrapper() -> WrapInitializer {
         Box::new(|subtree, directory| {
             NodularAppletInitializer::holding_children(move |hook| {
-                let mut project = Self::new(subtree, hook);
-                project.holder.directory = directory;
-                Box::new(project) as Box<dyn StandardApplet>
+                let mut group = Self::new(subtree, hook);
+                group.holder.directory = directory;
+                Box::new(group) as Box<dyn StandardApplet>
             })
         })
     }
 
-    /// Makes a saved project again, holding its saved contents
+    /// Makes a saved group again, holding its saved contents
     pub fn restorer(mut contents: SavedTree) -> NodularAppletInitializer {
         NodularAppletInitializer::holding_children(move |hook| {
             let name = contents.label.take().unwrap_or_else(|| LABEL.to_string());
             let directory = contents.directory.take();
             let icon = contents.icon.take();
             let color = contents.color.take();
-            let mut project = Self::with_tree(hook, |spawn_client, attach_client, world| {
+            let mut group = Self::with_tree(hook, |spawn_client, attach_client, world| {
                 NodeTree::restore(contents, spawn_client, attach_client, world)
             });
-            project.name = name;
-            project.icon = icon;
-            project.color = color;
-            project.holder.directory = directory;
-            Box::new(project) as Box<dyn StandardApplet>
+            group.name = name;
+            group.icon = icon;
+            group.color = color;
+            group.holder.directory = directory;
+            Box::new(group) as Box<dyn StandardApplet>
         })
     }
 
-    /// Makes a project again around placed contents (`NodeTree::restore_closed`), with the look saved in `inner`
+    /// Makes a group again around placed contents (`NodeTree::restore_closed`), with the look saved in `inner`
     pub fn rewrapper(contents: DetachedTree, mut inner: SavedTree) -> NodularAppletInitializer {
         NodularAppletInitializer::holding_children(move |hook| {
-            let mut project = Self::with_tree(hook, |spawn_client, attach_client, world| {
+            let mut group = Self::with_tree(hook, |spawn_client, attach_client, world| {
                 NodeTree::from_detached(contents, spawn_client, attach_client, world)
             });
-            project.name = inner.label.take().unwrap_or_else(|| LABEL.to_string());
-            project.icon = inner.icon.take();
-            project.color = inner.color.take();
-            project.holder.directory = inner.directory.take();
-            Box::new(project) as Box<dyn StandardApplet>
+            group.name = inner.label.take().unwrap_or_else(|| LABEL.to_string());
+            group.icon = inner.icon.take();
+            group.color = inner.color.take();
+            group.holder.directory = inner.directory.take();
+            Box::new(group) as Box<dyn StandardApplet>
         })
     }
 
     /// Its spawner's name in the registry
-    pub const SPAWNER: &str = "project";
+    pub const SPAWNER: &str = "group";
+    /// What old sessions saved groups as
+    pub const OLD_SPAWNER: &str = "project";
 
-    /// Registered as `SPAWNER` by the root, to restore saved projects (`save`); no args: an empty project
+    pub fn is_spawner(name: &str) -> bool {
+        name == Self::SPAWNER || name == Self::OLD_SPAWNER
+    }
+
+    /// Registered as `SPAWNER` by the root, to restore saved groups (`save`); no args: an empty group
     pub fn get_applet_spawner() -> AppletSpawner {
         struct Spawner;
         impl AppletSpawnerTrait for Spawner {
             fn create_initializer(&self, args: &[&str]) -> Option<NodularAppletInitializer> {
-                args.is_empty().then(|| ProjectApplet::empty(None))
+                args.is_empty().then(|| GroupApplet::empty(None))
             }
 
             fn restore_initializer(
@@ -263,7 +269,7 @@ impl ProjectApplet {
                 _args: &[&str],
                 inner: SavedTree,
             ) -> Option<NodularAppletInitializer> {
-                Some(ProjectApplet::restorer(inner))
+                Some(GroupApplet::restorer(inner))
             }
 
             fn duplicate(&self) -> AppletSpawner {
@@ -273,7 +279,7 @@ impl ProjectApplet {
         Box::new(Spawner)
     }
 
-    /// Makes a project with nothing in it, in `directory`
+    /// Makes a group with nothing in it, in `directory`
     pub fn empty(directory: Option<PathBuf>) -> NodularAppletInitializer {
         NodularAppletInitializer::holding_children(move |hook| {
             let contents = DetachedTree {
@@ -284,11 +290,11 @@ impl ProjectApplet {
                 uid: None,
                 children: Vec::new(),
             };
-            let mut project = Self::with_tree(hook, |spawn_client, attach_client, world| {
+            let mut group = Self::with_tree(hook, |spawn_client, attach_client, world| {
                 NodeTree::from_detached(contents, spawn_client, attach_client, world)
             });
-            project.holder.directory = directory;
-            Box::new(project) as Box<dyn StandardApplet>
+            group.holder.directory = directory;
+            Box::new(group) as Box<dyn StandardApplet>
         })
     }
 
@@ -591,12 +597,10 @@ impl ProjectApplet {
 
     /// Its icon as shown
     fn shown_icon(&self) -> String {
-        self.icon
-            .clone()
-            .unwrap_or_else(|| PROJECT_ICON.to_string())
+        self.icon.clone().unwrap_or_else(|| GROUP_ICON.to_string())
     }
 
-    /// Focus is on its inner root (the project itself), so it shows the overview
+    /// Focus is on its inner root (the group itself), so it shows the overview
     fn at_root(&self) -> bool {
         !self.dissolved && self.holder.tree.focused_node() == self.holder.tree.root()
     }
@@ -606,7 +610,7 @@ impl ProjectApplet {
         !self.dissolved && self.holder.tree.screen_focused_node(screen) == self.holder.tree.root()
     }
 
-    /// What `NEW_ROWS[index]` adds: a project in it, focused inside,
+    /// What `NEW_ROWS[index]` adds: a group in it, focused inside,
     /// or a program, whose window lands in it (focus is at its root)
     fn add_new(&mut self, index: usize) {
         let root = self.holder.tree.root();
@@ -616,7 +620,7 @@ impl ProjectApplet {
                     .handle_node_request(root, NodeRequest::Run(program()));
                 return;
             }
-            New::Project => Self::empty(self.holder.directory.clone()),
+            New::Group => Self::empty(self.holder.directory.clone()),
         };
         if let Some(id) = self.holder.tree.add_child(root, initializer) {
             self.holder.tree.focus(id, true);
@@ -1093,7 +1097,7 @@ impl ProjectApplet {
         ))
     }
 }
-impl StandardApplet for ProjectApplet {
+impl StandardApplet for GroupApplet {
     fn handle_standard_event(&mut self, standard_event: StandardEvent) {
         if self.dissolved {
             return;
@@ -1245,7 +1249,7 @@ impl StandardApplet for ProjectApplet {
         self.holder.tree.treeview_colors()
     }
 
-    /// Its tree, whose root (a container) is labeled with the project's name
+    /// Its tree, whose root (a container) is labeled with the group's name
     fn get_treeview(&self) -> WorldTree<String> {
         if self.dissolved {
             return WorldTree::Base(self.name.clone());
@@ -1262,7 +1266,7 @@ impl StandardApplet for ProjectApplet {
         self.holder.tree.get_focus_path()
     }
 
-    /// Not at its root: the overview has the keys there (selecting the project is its outer node's)
+    /// Not at its root: the overview has the keys there (selecting the group is its outer node's)
     fn is_traversing(&self) -> bool {
         !self.dissolved && !self.at_root() && self.holder.tree.is_traversing()
     }

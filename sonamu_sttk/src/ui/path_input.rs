@@ -1,4 +1,4 @@
-//! A path being typed (absolute or from `~`) with what it could complete to: the project overview's directory,
+//! A path being typed (absolute or from `~`) with what it could complete to: the group overview's directory,
 //! the settings editor's files (`file_chooser`)
 
 use sonamu_ui::ui_event::{KeyModifiers, KeySymbol};

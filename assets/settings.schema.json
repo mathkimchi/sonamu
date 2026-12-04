@@ -175,7 +175,7 @@
           "$ref": "#/$defs/Color"
         },
         "fg": {
-          "description": "Text of the treeview and projects",
+          "description": "Text of the treeview and groups",
           "$ref": "#/$defs/Color"
         },
         "accent": {

@@ -1,6 +1,6 @@
 //! Commands on nodes, called from scripts (see `.claude/COMMANDS.md`).
 //!
-//! Every node has a `NodeUid`, unique across worlds (the root's tree and projects'). The registry maps it to the
+//! Every node has a `NodeUid`, unique across worlds (the root's tree and groups'). The registry maps it to the
 //! world holding the node, which runs the `NodeCall` on its own thread.
 
 use std::{
@@ -298,13 +298,13 @@ pub fn focus(cancelled: &dyn Fn() -> bool) -> CommandResult {
     }
 }
 
-/// Applet command answered by applets holding a world (eg projects): `{node, inside}` like the root's `focus`
+/// Applet command answered by applets holding a world (eg groups): `{node, inside}` like the root's `focus`
 pub const INNER_FOCUS: &str = "__inner_focus";
 
-/// Applet command answered by applets holding a world (eg projects): their inner root
+/// Applet command answered by applets holding a world (eg groups): their inner root
 pub const INNER_ROOT: &str = "__inner_root";
 
-/// The root of the world inside the node's applet (eg a project's), or nil if it has none
+/// The root of the world inside the node's applet (eg a group's), or nil if it has none
 pub fn inner(uid: NodeUid, cancelled: &dyn Fn() -> bool) -> CommandResult {
     match call(Some(uid), INNER_ROOT, Vec::new(), cancelled) {
         Err(err) if err == unknown(INNER_ROOT) || err == NO_APPLET => Ok(Value::Nil),
@@ -374,7 +374,7 @@ pub const NODE_COMMANDS: [&str; 13] = [
     "add_child",
     "swap_sibling",
     "toggle_half",
-    "wrap_project",
+    "wrap_group",
     "parent",
     "children",
     "type",
@@ -388,8 +388,9 @@ pub const NODE_COMMANDS: [&str; 13] = [
 pub fn node_effect(name: &str) -> Option<Effect> {
     Some(match name {
         "parent" | "children" | "type" | "title" => Effect::Read,
-        "focus" | "add_child" | "swap_sibling" | "toggle_half" | "wrap_project"
-        | RESTORE_CLOSED => Effect::Modify,
+        "focus" | "add_child" | "swap_sibling" | "toggle_half" | "wrap_group" | RESTORE_CLOSED => {
+            Effect::Modify
+        }
         "close" | "quit" => Effect::Destructive,
         "spawn" | "spawn_sibling" => Effect::Spawn,
         _ => return None,

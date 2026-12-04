@@ -2,8 +2,8 @@ use crate::{
     creatable_applet::CreatableNodularApplet,
     nodular_applet::{
         NodeRequest, NodularAppletInitializer,
+        group_applet::GroupApplet,
         history::{self, Closed},
-        project_applet::ProjectApplet,
         swipe,
         traversal::Traversal,
         treeview::{Menu, MenuEvent, MenuItem, node_items},
@@ -269,7 +269,7 @@ struct Pane {
     border: u32,
     /// Of its corners, from the settings; 0 when unframed
     radius: f32,
-    /// Has a border and rounded corners: not the only pane (unless `always_frame`), and not a project
+    /// Has a border and rounded corners: not the only pane (unless `always_frame`), and not a group
     framed: bool,
 }
 impl Pane {
@@ -355,7 +355,7 @@ impl NodeTree {
         })
     }
 
-    /// A tree of placed clients (eg a project's contents)
+    /// A tree of placed clients (eg a group's contents)
     pub fn from_detached(
         root: DetachedTree,
         spawn_client: SpawnClient,
@@ -602,7 +602,7 @@ impl NodeTree {
         }]
     }
 
-    /// Restored wl clients waiting for their toplevel, in this tree and inside its mains (eg projects)
+    /// Restored wl clients waiting for their toplevel, in this tree and inside its mains (eg groups)
     pub fn awaiting_wl(&self) -> Vec<AwaitedWl> {
         self.nodes
             .values()
@@ -618,7 +618,7 @@ impl NodeTree {
 
     /// Gives the surface to the restored tile awaiting it, by its pid, else its app id
     /// (eg a browser's window comes from its running instance, not the process the tile started).
-    /// A tile inside a main (eg a project) is given it by the main. `Err` if none awaits it.
+    /// A tile inside a main (eg a group) is given it by the main. `Err` if none awaits it.
     pub fn claim_wl_surface(&mut self, surface: NewWlSurface) -> Result<(), Box<NewWlSurface>> {
         let matches = |awaited: &AwaitedWl, by_pid: bool| {
             if by_pid {
@@ -911,7 +911,7 @@ impl NodeTree {
         }
     }
 
-    /// Replaces the node and its descendants with a node whose applet is made from them (eg a project).
+    /// Replaces the node and its descendants with a node whose applet is made from them (eg a group).
     /// The new node takes its place, focused itself. Returns it.
     pub fn wrap(
         &mut self,
@@ -931,10 +931,10 @@ impl NodeTree {
         Some(new)
     }
 
-    /// Replaces the node with `tree` (eg a project's contents); the node's children move under the tree's root.
+    /// Replaces the node with `tree` (eg a group's contents); the node's children move under the tree's root.
     /// The tree goes under the root if the node is gone.
     ///
-    /// A container root (no main, like a project's) is dropped, its children taking its place,
+    /// A container root (no main, like a group's) is dropped, its children taking its place,
     /// unless it would leave the tree without a root.
     pub fn unwrap(&mut self, id: NodeId, tree: DetachedTree) {
         let Some(node) = self.nodes.get(id) else {
@@ -1041,7 +1041,7 @@ impl NodeTree {
         }
     }
 
-    /// Focus ends at the node itself: its main goes to its root (eg a project shows its overview)
+    /// Focus ends at the node itself: its main goes to its root (eg a group shows its overview)
     fn selected(&self, id: NodeId) {
         if let Some(main) = &self.nodes[id].main {
             main.send_event(StandardEvent::Focus(WorldTreePath::root()));
@@ -1091,7 +1091,7 @@ impl NodeTree {
     }
 
     /// Where a child of `parent` at `position` goes. A node holding its children never gets one:
-    /// it goes right after it (eg one its hibernating or dissolving project gave back).
+    /// it goes right after it (eg one its hibernating or dissolving group gave back).
     fn child_target(&self, parent: NodeId, position: SpawnPosition) -> (NodeId, SpawnPosition) {
         if !self.holds_children(parent) {
             return (parent, position);
@@ -1330,7 +1330,7 @@ impl NodeTree {
     }
 
     /// The uids of the node the screen's focus is on and its ancestors, after those of focus inside its main
-    /// (eg a project's) if focus is inside it (#158)
+    /// (eg a group's) if focus is inside it (#158)
     pub fn screen_focus_uids(&self, screen: usize) -> Vec<NodeUid> {
         let id = self.screen_focused_node(screen);
         let inner = if screen == self.active_screen {
@@ -1613,12 +1613,12 @@ impl NodeTree {
             .map_or_else(|| label.clone(), |icon| format!("{icon} {label}"))
     }
 
-    /// Its title's color: a project's own (#76), else the palette's
+    /// Its title's color: a group's own (#76), else the palette's
     fn title_color(&self, id: NodeId) -> Color {
         self.nodes[id]
             .main
             .as_ref()
-            .and_then(|main| project_color(main.get_treeview().saved.as_ref()))
+            .and_then(|main| group_color(main.get_treeview().saved.as_ref()))
             .unwrap_or(settings::get().palette.fg)
     }
 
@@ -1731,7 +1731,7 @@ impl NodeTree {
         self.record(id, saved, Vec::new());
     }
 
-    /// Remembers a project about to dissolve into `contents` (`unwrap`), to wrap them back in on restore
+    /// Remembers a group about to dissolve into `contents` (`unwrap`), to wrap them back in on restore
     fn record_dissolved(&self, id: NodeId, contents: &DetachedTree) {
         let node = &self.nodes[id];
         if node.parent.is_none() {
@@ -1748,7 +1748,7 @@ impl NodeTree {
         else {
             return;
         };
-        if name != ProjectApplet::SPAWNER {
+        if !GroupApplet::is_spawner(&name) {
             return;
         }
         let inner = SavedTree {
@@ -1849,7 +1849,7 @@ impl NodeTree {
         id
     }
 
-    /// Makes the dissolved project again (live, with its uid) around the run of `parent`'s children from `index`
+    /// Makes the dissolved group again (live, with its uid) around the run of `parent`'s children from `index`
     /// that are its `contents`, which leave `parent` (not added to its children)
     fn rewrap_closed(
         &mut self,
@@ -1900,7 +1900,7 @@ impl NodeTree {
         let id = self.insert_node_with_uid(
             Some(parent),
             tree.id,
-            ProjectApplet::rewrapper(contents, inner),
+            GroupApplet::rewrapper(contents, inner),
         );
         self.nodes[id].half = tree.half;
         if had_view_root {
@@ -2049,7 +2049,7 @@ impl NodeTree {
     }
 
     /// Whether a node without a main is focused at the end of the focus path (the treeview selector),
-    /// rather than an applet. Asks the main if focus is in one (eg a project's own selector).
+    /// rather than an applet. Asks the main if focus is in one (eg a group's own selector).
     pub fn is_traversing(&self) -> bool {
         self.nodes[self.focused_node()]
             .main
@@ -2120,7 +2120,7 @@ impl NodeTree {
     }
 
     /// A pointer event (not a press) on a screen, in its coords: to the pane under it, like `handle_mouse` but
-    /// focusing nothing (#158). A main showing each screen a window (eg a project) is told the screen.
+    /// focusing nothing (#158). A main showing each screen a window (eg a group) is told the screen.
     pub fn screen_mouse(&mut self, screen: usize, mut mouse_event: MouseEvent) {
         if screen == self.active_screen {
             self.handle_mouse(mouse_event);
@@ -3471,7 +3471,7 @@ impl NodeTree {
         let fit = (size.width as f32 / (across * width)).min(size.height as f32 / (down * height));
         let most = (size.width as f32 / width).min(size.height as f32 / height);
         let scale = (fit * self.zoom_pinch_now().max(LEAST)).min(most);
-        // drawn with no room (eg a small project's view): dividing by it would make NaN positions, drawn at the
+        // drawn with no room (eg a small group's view): dividing by it would make NaN positions, drawn at the
         // top left, that no scroll moves
         (scale > 0.0 && scale.is_finite()).then_some(scale)
     }
@@ -3733,7 +3733,7 @@ impl NodeTree {
         }
     }
 
-    /// Like `get_window`, but with `at_root` drawn while its root is focused (eg a project's overview).
+    /// Like `get_window`, but with `at_root` drawn while its root is focused (eg a group's overview).
     /// During a swipe, its ends slide past each other.
     pub fn get_window_with(&self, at_root: Option<&dyn Fn() -> UITree>) -> UITree {
         let focused = self.focused_node();
@@ -3856,7 +3856,7 @@ impl NodeTree {
         paths
     }
 
-    /// Paths whose treeview rows are in a color (`Treeview::colors`): projects' own, and its applets'
+    /// Paths whose treeview rows are in a color (`Treeview::colors`): groups' own, and its applets'
     pub fn treeview_colors(&self) -> Vec<(WorldTreePath, Color)> {
         let mut colors = Vec::new();
         for (id, node) in &self.nodes {
@@ -3864,7 +3864,7 @@ impl NodeTree {
                 continue;
             };
             let published = main.get_treeview();
-            if let Some(color) = project_color(published.saved.as_ref()) {
+            if let Some(color) = group_color(published.saved.as_ref()) {
                 colors.push((WorldTreePath::from_tree_path(&path), color));
             }
             colors.extend(
@@ -4026,8 +4026,8 @@ const WL_ICONS: [(&[&str], char); 4] = [
     (&["okular", "zathura", "evince"], '\u{f1c1}'),
 ];
 
-/// A project's color (#76), by how it is saved
-fn project_color(saved: Option<&SavedApplet>) -> Option<Color> {
+/// A group's color (#76), by how it is saved
+fn group_color(saved: Option<&SavedApplet>) -> Option<Color> {
     match saved? {
         SavedApplet::Spawner {
             inner: Some(contents),
@@ -4037,19 +4037,19 @@ fn project_color(saved: Option<&SavedApplet>) -> Option<Color> {
     }
 }
 
-/// A project's icon until one is picked
-pub(crate) const PROJECT_ICON: char = '\u{f0b1}';
+/// A group's icon until one is picked
+pub(crate) const GROUP_ICON: char = '\u{f0b1}';
 
 /// A Nerd Font icon for the applet, by how it is saved (`None`: no icon, eg the help).
-/// A project's is the one it picked, if any.
+/// A group's is the one it picked, if any.
 fn icon(saved: Option<&SavedApplet>) -> Option<String> {
     let icon = match saved? {
         SavedApplet::Spawner {
             name,
             inner: Some(contents),
             ..
-        } if name == "project" => {
-            return contents.icon.clone().or(Some(PROJECT_ICON.to_string()));
+        } if GroupApplet::is_spawner(name) => {
+            return contents.icon.clone().or(Some(GROUP_ICON.to_string()));
         }
         SavedApplet::Spawner { name, .. } => match name.as_str() {
             "command_hub" => '\u{f054}',
@@ -4427,9 +4427,9 @@ mod tests {
         assert_eq!(tree.nodes[adopted].parent, Some(id));
     }
 
-    /// A dissolved project is made again around its contents, and adopts its outer children
+    /// A dissolved group is made again around its contents, and adopts its outer children
     #[test]
-    fn restore_closed_rewraps_a_dissolved_project() {
+    fn restore_closed_rewraps_a_dissolved_group() {
         let [x, c1, c2, o1, s, p_uid, inner_uid] = [(); 7].map(|()| NodeUid::new());
         let saved = SavedTree {
             children: [x, c1, c2, o1, s]
@@ -4443,7 +4443,7 @@ mod tests {
             tree: SavedTree {
                 id: Some(p_uid),
                 main: Some(SavedApplet::Spawner {
-                    name: ProjectApplet::SPAWNER.to_string(),
+                    name: GroupApplet::SPAWNER.to_string(),
                     args: Vec::new(),
                     inner: Some(Box::new(SavedTree {
                         id: Some(inner_uid),

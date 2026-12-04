@@ -27,7 +27,7 @@ pub struct Closed {
     pub prev: Option<NodeUid>,
     /// Its children, which its parent adopted
     pub children: Vec<NodeUid>,
-    /// A dissolved project's contents (its inner root's children), to wrap back in
+    /// A dissolved group's contents (its inner root's children), to wrap back in
     #[serde(default)]
     pub contents: Vec<NodeUid>,
     /// Closed together (Close with children); restored together
@@ -162,7 +162,7 @@ pub fn entries() -> Vec<Closed> {
     history().entries.clone()
 }
 
-/// Extends the ancestors that stop at a world's root (eg a project's inner root) with those above it, up to `root`
+/// Extends the ancestors that stop at a world's root (eg a group's inner root) with those above it, up to `root`
 /// (the root tree's), found in the root tree's saved form. Ones not found there (closed since) go straight to `root`.
 pub fn complete_ancestors(root: NodeUid, tree: impl FnOnce() -> SavedTree) {
     let mut guard = history();
@@ -272,6 +272,7 @@ fn write(path: &Path, entries: &[Closed]) -> io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::nodular_applet::group_applet::GroupApplet;
     use sonamu_common::sap::session::SavedApplet;
 
     fn node(id: NodeUid, main: Option<SavedApplet>, children: Vec<SavedTree>) -> SavedTree {
@@ -286,18 +287,18 @@ mod tests {
     /// Ancestors go through a spawner's inner tree too, nearest first
     #[test]
     fn uid_ancestors_goes_through_inner() {
-        let [root, project, inner_root, leaf, other] = [(); 5].map(|()| NodeUid::new());
+        let [root, group, inner_root, leaf, other] = [(); 5].map(|()| NodeUid::new());
         let inner = node(inner_root, None, vec![node(leaf, None, Vec::new())]);
         let spawner = SavedApplet::Spawner {
-            name: "project".to_string(),
+            name: GroupApplet::SPAWNER.to_string(),
             args: Vec::new(),
             inner: Some(Box::new(inner)),
         };
-        let tree = node(root, None, vec![node(project, Some(spawner), Vec::new())]);
+        let tree = node(root, None, vec![node(group, Some(spawner), Vec::new())]);
         assert_eq!(uid_ancestors(&tree, root), Some(Vec::new()));
         assert_eq!(
             uid_ancestors(&tree, leaf),
-            Some(vec![inner_root, project, root])
+            Some(vec![inner_root, group, root])
         );
         assert_eq!(uid_ancestors(&tree, other), None);
     }

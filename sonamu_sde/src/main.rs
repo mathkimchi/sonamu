@@ -7,7 +7,7 @@ use sonamu_sttk::{
     command_hub::CommandHubApplet,
     man_page::ManPageApplet,
     nodular_applet::{
-        project_applet::ProjectApplet,
+        group_applet::GroupApplet,
         root_node_applet::{self, RootNodeApplet},
         status_bar::applet::StatusBarApplet,
     },
@@ -23,7 +23,7 @@ fn main() {
 
     AppletRunner::run(
         RootNodeApplet::get_initializer(
-            ProjectApplet::empty(None),
+            GroupApplet::empty(None),
             BTreeMap::from_iter(vec![
                 (
                     "command_hub".to_string(),

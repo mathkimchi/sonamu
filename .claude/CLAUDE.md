@@ -24,7 +24,7 @@ Rust Wayland compositor: native applets and wl clients in one recursive tree.
 Component docs are `CLAUDE.md` beside their code; keep each component's instructions there, cross-cutting ones in `.claude/`.
 
 - Runner (Wayland, socket, clipboard, notifications): `sonamu_sar/CLAUDE.md`; rendering: `sonamu_common/sonamu_ui/CLAUDE.md`
-- World tree, ownership, pluck/place, projects, focus, traversal, zoom-out, treeview, screens: `sonamu_sttk/src/nodular_applet/CLAUDE.md`
+- World tree, ownership, pluck/place, groups, focus, traversal, zoom-out, treeview, screens: `sonamu_sttk/src/nodular_applet/CLAUDE.md`
 - Status bar: `sonamu_sttk/src/nodular_applet/status_bar/CLAUDE.md`
 - Native applet UI kit, UI consistency: `sonamu_sttk/src/ui/CLAUDE.md`
 - Settings editor: `sonamu_standard_tabs/src/settings_editor/CLAUDE.md`

@@ -1,12 +1,13 @@
-//! What the root and projects share: holding a `NodeTree` of clients, and pluck and place, node requests
+//! What the root and groups share: holding a `NodeTree` of clients, and pluck and place, node requests
 //! and wl surfaces on top of it.
 
 use crate::{
     nodular_applet::{
         AppletClient, AppletSpawnerRegistry, NodeRequest, NodularAppletInitializer,
-        WrapInitializer, history,
+        WrapInitializer,
+        group_applet::GroupApplet,
+        history,
         node_tree::{AttachClient, NodeId, NodeTree, SpawnClient},
-        project_applet::ProjectApplet,
     },
     standard_keybinds::{browser, terminal},
 };
@@ -61,7 +62,7 @@ pub fn client_spawners<Data: 'static>(
     (spawn_client, attach_client)
 }
 
-/// Holds a tree of nodes, for the root (whose node is the runner) or an applet like a project (whose node is in another tree).
+/// Holds a tree of nodes, for the root (whose node is the runner) or an applet like a group (whose node is in another tree).
 /// Its node doesn't know: it only sees the holder's published state and requests.
 ///
 /// Paths it is given and sends are of its tree.
@@ -69,8 +70,8 @@ pub struct NodeHolder {
     pub tree: NodeTree,
     /// Sends to the holder's node
     send: Box<dyn Fn(StandardRequest)>,
-    /// Its tree is a project's contents, whose root stands for the applet itself
-    project: bool,
+    /// Its tree is a group's contents, whose root stands for the applet itself
+    group: bool,
     /// The working directory of programs started in this tree (`NodeRequest::Run`); the runner's if `None`.
     /// Set with `set_directory`, so the tree's applets hear of it
     pub directory: Option<std::path::PathBuf>,
@@ -87,7 +88,7 @@ pub struct NodeHolder {
     to_wrap: Option<(NodeId, WrapInitializer)>,
     /// Last sent with `StandardRequest::WlKeyboardFocus`
     focused_wl_surface: Option<WlSurfaceId>,
-    /// A project's root was closed, so the project should give its contents back
+    /// A group's root was closed, so the group should give its contents back
     pub dissolve: bool,
     /// An applet asked to quit everything; the holder passes it on after the batch
     pub quit: bool,
@@ -96,13 +97,13 @@ impl NodeHolder {
     pub fn new(
         tree: NodeTree,
         send: Box<dyn Fn(StandardRequest)>,
-        project: bool,
+        group: bool,
         applet_spawners: AppletSpawnerRegistry,
     ) -> Self {
         Self {
             tree,
             send,
-            project,
+            group,
             directory: None,
             applet_spawners,
             wl_target: None,
@@ -265,8 +266,8 @@ impl NodeHolder {
                 }
             }
             NodeAction::Deactivate => self.tree.deactivate(id),
-            NodeAction::MakeProject => {
-                self.handle_node_request(id, NodeRequest::Wrap(ProjectApplet::wrapper()));
+            NodeAction::MakeGroup => {
+                self.handle_node_request(id, NodeRequest::Wrap(GroupApplet::wrapper()));
             }
             NodeAction::Spawn { applet, sibling } => self.spawn(id, applet, sibling),
         }
@@ -288,7 +289,7 @@ impl NodeHolder {
                 }
                 return;
             }
-            NewApplet::Project => ProjectApplet::empty(self.directory.clone()),
+            NewApplet::Group => GroupApplet::empty(self.directory.clone()),
             NewApplet::FileManager => {
                 let directory = self
                     .directory
@@ -423,8 +424,8 @@ impl NodeHolder {
 
     /// Tells the holder's node if focus moved onto or off a wl surface. Run after each batch of events.
     pub fn update_wl_focus(&mut self) {
-        // projects only get events while focused, and wake in those
-        if !self.project {
+        // groups only get events while focused, and wake in those
+        if !self.group {
             self.tree.wake_focused();
         }
         let focused_wl_surface = self.tree.focused_wl_surface();
@@ -571,7 +572,7 @@ impl NodeHolder {
             "swap_sibling" => command::number_arg(args, 0)
                 .and_then(|offset| request(self, NodeRequest::SwapSibling(offset as isize))),
             "toggle_half" => request(self, NodeRequest::ToggleHalf),
-            // in this tree's directory (unlike the root tree's `spawn`, for keybinds in projects)
+            // in this tree's directory (unlike the root tree's `spawn`, for keybinds in groups)
             "spawn" => (|| {
                 let program = command::string_arg(args, 0)?;
                 let program_args = command::strings_arg(args, 1)?;
@@ -586,7 +587,7 @@ impl NodeHolder {
             "spawn_sibling" => command::string_arg(args, 0)
                 .and_then(|program| request(self, NodeRequest::RunSibling(program.to_owned()))),
             "quit" => request(self, StandardRequest::Quit.into()),
-            "wrap_project" => request(self, NodeRequest::Wrap(ProjectApplet::wrapper())),
+            "wrap_group" => request(self, NodeRequest::Wrap(GroupApplet::wrapper())),
             "parent" => Ok((
                 self.tree
                     .parent(id)
@@ -672,26 +673,26 @@ impl NodeHolder {
                 self.tree.focus(id, true);
                 return Some(NodeRequest::FocusSelf);
             }
-            // the root of a project's inner tree stands for the project, which closes into its contents
-            NodeRequest::Close if self.project && id == self.tree.root() => self.dissolve = true,
+            // the root of a group's inner tree stands for the group, which closes into its contents
+            NodeRequest::Close if self.group && id == self.tree.root() => self.dissolve = true,
             NodeRequest::Close => {
                 self.tree.close(id);
             }
             NodeRequest::SwapSibling(shift) => self.tree.swap_sibling(id, shift),
-            // the root of a project's inner tree stands for the project
-            NodeRequest::ToggleHalf if self.project && id == self.tree.root() => {
+            // the root of a group's inner tree stands for the group
+            NodeRequest::ToggleHalf if self.group && id == self.tree.root() => {
                 return Some(NodeRequest::ToggleHalf);
             }
             NodeRequest::ToggleHalf => self.tree.toggle_half(id),
-            // it is a project already
-            NodeRequest::Wrap(_) if self.project && id == self.tree.root() => {}
+            // it is a group already
+            NodeRequest::Wrap(_) if self.group && id == self.tree.root() => {}
             NodeRequest::Wrap(wrapper) => self.to_wrap = Some((id, wrapper)),
             NodeRequest::Unwrap(tree) => self.tree.unwrap(id, tree),
             NodeRequest::Run(program) => {
                 self.run(&program);
             }
-            // the root of a project's inner tree stands for the project
-            NodeRequest::RunSibling(program) if self.project && id == self.tree.root() => {
+            // the root of a group's inner tree stands for the group
+            NodeRequest::RunSibling(program) if self.group && id == self.tree.root() => {
                 return Some(NodeRequest::RunSibling(program));
             }
             NodeRequest::RunSibling(program) => {

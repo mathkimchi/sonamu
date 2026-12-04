@@ -35,7 +35,7 @@ pub fn with_opacity(Color([r, g, b, _]): Color) -> Color {
 }
 
 // Backgrounds: translucent shades of the palette's `bg`, the same in every applet; text is the palette's
-/// Behind an applet (hub, man page, editor, project overview, file manager header)
+/// Behind an applet (hub, man page, editor, group overview, file manager header)
 pub fn bg(palette: &Palette) -> Color {
     with_opacity(palette.bg)
 }
@@ -61,7 +61,7 @@ pub fn guide(palette: &Palette) -> Color {
     with_opacity(palette.raised(25))
 }
 
-/// Rows of the treeview, its menus and the project overview
+/// Rows of the treeview, its menus and the group overview
 pub fn row_height() -> f32 {
     font_size() + 14.0
 }
@@ -69,7 +69,7 @@ pub fn row_height() -> f32 {
 pub fn compact_row_height() -> f32 {
     font_size() + 10.0
 }
-/// Space around content (eg the project overview's margin, the treeview's text inset)
+/// Space around content (eg the group overview's margin, the treeview's text inset)
 pub const PAD: f32 = 16.0;
 /// Room inside menus and popups (the treeview's, the bar's)
 pub const POPUP_PAD: f32 = 12.0;

@@ -38,7 +38,7 @@ const NEW_APPLETS: [(NewApplet, &str); 4] = [
     (NewApplet::Terminal, "Terminal"),
     (NewApplet::Browser, "Browser"),
     (NewApplet::FileManager, "File manager"),
-    (NewApplet::Project, "Project"),
+    (NewApplet::Group, "Group"),
 ];
 
 pub struct TreeviewRow {
@@ -172,7 +172,7 @@ pub(super) fn node_items(closable: bool, view_root: bool) -> Vec<MenuItem> {
     if closable {
         items.push(MenuItem::New { sibling: true });
     }
-    items.push(MenuItem::Action(NodeAction::MakeProject));
+    items.push(MenuItem::Action(NodeAction::MakeGroup));
     if view_root {
         items.push(MenuItem::ViewRoot);
     }
@@ -295,7 +295,7 @@ impl MenuItem {
             Self::Action(NodeAction::Close) => "Close",
             Self::Action(NodeAction::CloseWithChildren) => "Close with children",
             Self::Action(NodeAction::Deactivate) => "Deactivate",
-            Self::Action(NodeAction::MakeProject) => "Make project",
+            Self::Action(NodeAction::MakeGroup) => "Make group",
             Self::ViewRoot => "Set as view root",
             Self::Action(NodeAction::Spawn { applet, .. }) => NEW_APPLETS
                 .iter()

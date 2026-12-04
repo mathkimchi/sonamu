@@ -9,20 +9,20 @@
 ## Ownership
 
 - **Node** (`nodular_applet/node_tree.rs`): optional main (applet behind `ClientHandle`) + children. Its world-tree value is the main's published treeview.
-- **`NodeTree`**: slotmap of nodes, one world, held by a **`NodeHolder`** (`node_holder.rs`): the root's (`RootNodeApplet`) and each project's. Shared logic: pluck/place, node requests, wl surfaces, wrapping, directory. Requests it can't do itself are returned for its own node.
+- **`NodeTree`**: slotmap of nodes, one world, held by a **`NodeHolder`** (`node_holder.rs`): the root's (`RootNodeApplet`) and each group's. Shared logic: pluck/place, node requests, wl surfaces, wrapping, directory. Requests it can't do itself are returned for its own node.
 - Applets own their inner world directly (eg file manager documents), embedding applets (`AppletContext::embed`) on their own loop.
 - Pluck/place moves ownership: `ClientHandle::detach` → `DetachedTree { main, wl_surface, children, uid, awaiting, hibernated }` → `DetachedClient::attach` (queued requests replay). The structural node plucks itself if its applet has nothing pluckable; place adds as last child if the applet can't. Structural plucks run after the event batch (`to_pluck`): calloop panics detaching the dispatcher currently dispatching. A fast drag can drop before its pluck ends: `RootNodeApplet::last_drop` re-resolves the drop by node.
-- Generic `StandardApplet` hooks: `pluck`/`place` (`Answer::Later` to answer afterwards), `close_requested` (default close; wl asks client; project dissolves), `take_wl_surface` (default gives it back → node's child), `update` (after each batch), `is_traversing`, `node_action`.
+- Generic `StandardApplet` hooks: `pluck`/`place` (`Answer::Later` to answer afterwards), `close_requested` (default close; wl asks client; group dissolves), `take_wl_surface` (default gives it back → node's child), `update` (after each batch), `is_traversing`, `node_action`.
 
-## Projects (`nodular_applet/project_applet.rs`)
+## Groups (`nodular_applet/group_applet.rs`)
 
-- A plain `StandardApplet` holding a `NodeHolder`; nothing above knows it's a project. Its tree's root is a container (no main, the project's name) and *is* the project's row.
-- Make: `NodeRequest::Wrap(ProjectApplet::wrapper())` (Super+P, menu, hub). Dissolve: close it → `NodeRequest::Unwrap(contents)` replaces its node.
+- A plain `StandardApplet` holding a `NodeHolder`; nothing above knows it's a group. Its tree's root is a container (no main, the group's name) and *is* the group's row.
+- Make: `NodeRequest::Wrap(GroupApplet::wrapper())` (Super+G, menu, hub). Dissolve: close it → `NodeRequest::Unwrap(contents)` replaces its node.
 - `holds_children`: new things for its node (keybinds, New child, drops, opened applets, wl windows) go inside, at its root. Flag lives on the initializer (`NodularAppletInitializer::holding_children`) to avoid a publish race. `NodeTree::child_target` puts a normal child right after it.
 - Wl surfaces registered while focus is inside go inside; it reports `WlKeyboardFocus` up (`Node::inner_wl_focus`).
-- Overview (focus at its inner root, `focused_node() == root()`): name (`r`), directory (`d`, #93, completion), icon (`i`), color (`c`, #76: a square of it; `c` or a click shows plain + hue slider until a click pick, Enter, another click or Esc (gives the old color back); Left/Right step the hue, Space toggles plain; `Treeview::colors`, `NodeTree::title_color`), new rows (`p` empty project, `t` terminal, `b` browser), zoom-out view below. Saved as `SavedTree::{label, icon, color}` on the inner root.
-- `frames_itself` (published): a project showing panes isn't framed by its holder; its tree frames its panes. Not when its tree leaves a lone pane unframed (`always_frame` off, `NodeTree::frames_panes`, #159): then the holder frames it.
-- Gaps: dissolving inside the file manager drops contents; panes in an unfocused project still draw focused borders; dissolving with a pending pluck/place inside loses the answer; each nesting level adds an ack round trip.
+- Overview (focus at its inner root, `focused_node() == root()`): name (`r`), directory (`d`, #93, completion), icon (`i`), color (`c`, #76: a square of it; `c` or a click shows plain + hue slider until a click pick, Enter, another click or Esc (gives the old color back); Left/Right step the hue, Space toggles plain; `Treeview::colors`, `NodeTree::title_color`), new rows (`g` empty group, `t` terminal, `b` browser), zoom-out view below. Saved as `SavedTree::{label, icon, color}` on the inner root.
+- `frames_itself` (published): a group showing panes isn't framed by its holder; its tree frames its panes. Not when its tree leaves a lone pane unframed (`always_frame` off, `NodeTree::frames_panes`, #159): then the holder frames it.
+- Gaps: dissolving inside the file manager drops contents; panes in an unfocused group still draw focused borders; dissolving with a pending pluck/place inside loses the answer; each nesting level adds an ack round trip.
 
 ## Focus
 
@@ -56,18 +56,18 @@ Children side by side, full or half width (`Super+F`, `ToggleHalf`, saved `Saved
 
 - Each holder stitches nodes' published trees in as values (labels with Nerd Font icons from `saved`, `icon` in `node_tree.rs`). Side-view slot: the root's column (`treeview.{side,width}`) holds at most one pinned view, `pinned: Option<SideView>` (`Tree`, `History` (`history_view.rs`, #162), saved as `side_view`); the panes get the rest. Status bar arrow: left click pins the tree or unpins, right click menu picks the view; Super+H pins the history and gives it the keyboard, then unpins. Alt held after Alt+traversal (`alt_traversal`; Alt release detected by evdev keycode, modifiers are from before the key) shows the tree over the pin without changing it: `floating: side` takes the column (history hidden meanwhile), `center` floats. Mouse in the column goes to the view shown (`side_areas`). History view rows (`HistoryPointer`, one for all screens; acts on press): title; `Save: full · session · none` (click a word: sets `history.mode`); Clear (click twice, the first asks); entries newest first, wheel scrolls (click restores with its group, hover `×` deletes it with its group)). With the keyboard (Super+H; any click on it; panes/tree click, unpin or Esc end it; `HISTORY_KEYS` makes `is_keybind` send plain keys to the root; the alt-traversal tree taking the column also ends it): Up/Down select, Enter restores, Delete removes. Its releases are taken only for presses it took (`HistoryPointer::taken`; the runner releases wl keys itself). Its border is always at least 1 px (`history_frame`; unframed: panel color), focused color with the keyboard, so taking it doesn't move rows; and the panes' focus rings draw unfocused (`HISTORY_KEYS` read in `NodeTree::window`).
 - View root (any row): `NodeTree` view root for root-tree nodes, else `RootNodeApplet::view_path`. Double click / menu / Super+V / Alt+R; `‹ parent` row widens it.
-- Menu (#103, `treeview::Menu`): New child/sibling ›, Make project, Set as view root, Deactivate, Close, Close with children; actions are `NodeAction`s routed to the owning holder. New program windows land via `wl_target`.
-- Deactivate (`NodeTree::deactivate`): stand-in `hibernated` main, woken on focus; wl tiles close their toplevel; native get `StandardEvent::Deactivate`; projects deactivate all inside.
+- Menu (#103, `treeview::Menu`): New child/sibling ›, Make group, Set as view root, Deactivate, Close, Close with children; actions are `NodeAction`s routed to the owning holder. New program windows land via `wl_target`.
+- Deactivate (`NodeTree::deactivate`): stand-in `hibernated` main, woken on focus; wl tiles close their toplevel; native get `StandardEvent::Deactivate`; groups deactivate all inside.
 - Drop on a row's top/bottom edge inserts a sibling (`drop_target`); `InsertInner` → `InsertChild` only by the holder owning the path's last node.
 
 ## Screens (#60)
 
 - DRM: monitors placed by setting `displays` (#158, `.claude/SETTINGS.md`) in one scene, main first; window: `SONAMU_SCREENS=N` side by side, named `window-<i>`. Root gets `StandardEvent::Screens`; each screen has its own focus, view root, treeview state; inactive ones live in `screens`, swapped by `activate_screen`. Last clicked screen is active (keys). The pointer acts on the screen under it without activating it (#158): hover/scroll go to its treeview and panes (`inactive_screen_mouse`, `NodeTree::screen_mouse`; `StandardEvent::ScreenMouse` for `screen_windows` mains); a swipe makes it active until the swipe settles (`lent_from`), the wl keyboard staying put (no `update_wl_focus` meanwhile). Gap: focus rings show the lent screen as focused during the swipe.
 - Each screen is a wl output (`sonamu_sar/CLAUDE.md`): layer surfaces, capture.
-- Applets get `ScreenViews { sizes, active }`; may publish `screen_windows` (one per screen). Projects mirror screens in their tree (`set_screen_count`, `at_root_on`, `Treeview::screen_focus`).
+- Applets get `ScreenViews { sizes, active }`; may publish `screen_windows` (one per screen). Groups mirror screens in their tree (`set_screen_count`, `at_root_on`, `Treeview::screen_focus`).
 - Each monitor's focus is saved (`.claude/SESSIONS.md`).
 - Gaps: scale 1 (#164); preferred modes only (#165).
 
 ## Directories (#124)
 
-`NodeHolder::directory` (project's, else runner cwd). `NodeRequest::GetDirectory` → `StandardEvent::Directory`; `set_directory` broadcasts. Gap: a placed applet keeps its old directory until it asks.
+`NodeHolder::directory` (group's, else runner cwd). `NodeRequest::GetDirectory` → `StandardEvent::Directory`; `set_directory` broadcasts. Gap: a placed applet keeps its old directory until it asks.

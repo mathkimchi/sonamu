@@ -45,8 +45,8 @@ pub enum NodeAction {
     /// Stops its applet (a wl client, or a native applet and everything inside it), leaving the node inactive
     /// until it is focused again (like a restored wl tile)
     Deactivate,
-    /// Wraps it and everything under it in a project, like Super+P on it
-    MakeProject,
+    /// Wraps it and everything under it in a group, like Super+P on it
+    MakeGroup,
     /// Adds an applet as its last child, or as its next sibling if `sibling`
     Spawn { applet: NewApplet, sibling: bool },
 }
@@ -56,7 +56,7 @@ pub enum NodeAction {
 pub enum NewApplet {
     FileManager,
     /// An empty one
-    Project,
+    Group,
     Terminal,
     Browser,
 }
@@ -67,32 +67,32 @@ pub struct Treeview {
     pub tree: WorldTree<String>,
     /// A path of `tree`, from its root (the client itself)
     pub focus: WorldTreePath,
-    /// The client is selecting a node in its tree (eg a project's own treeview selector),
+    /// The client is selecting a node in its tree (eg a group's own treeview selector),
     /// rather than taking input itself
     pub traversing: bool,
     /// It frames what it shows itself (eg a nested tree framing its own panes), so its holder doesn't frame it
     pub frames_itself: bool,
-    /// New children of its node go inside it (eg a project's panes), so its holder passes them in (#83)
+    /// New children of its node go inside it (eg a group's panes), so its holder passes them in (#83)
     pub holds_children: bool,
     /// How to make the client again on the next start; `None` if it isn't saved (eg the help)
     pub saved: Option<SavedApplet>,
-    /// Restored wl clients inside the client whose tiles wait for their toplevel (eg in a project)
+    /// Restored wl clients inside the client whose tiles wait for their toplevel (eg in a group)
     pub awaiting_wl: Vec<AwaitedWl>,
     /// Its surface is one window per screen (a container of them, in `ScreenViews` order), each shown on its screen
     pub screen_windows: bool,
-    /// With `screen_windows`, `frames_itself` for each screen's window (eg a project's overview isn't framed)
+    /// With `screen_windows`, `frames_itself` for each screen's window (eg a group's overview isn't framed)
     pub screen_frames_itself: Vec<bool>,
-    /// With `screen_windows`, `focus` on each screen (eg a project's per-screen focus)
+    /// With `screen_windows`, `focus` on each screen (eg a group's per-screen focus)
     pub screen_focus: Vec<WorldTreePath>,
     /// For each screen, the uids of the node focus is on in its inner world and that node's ancestors there
-    /// (eg a project's; `StandardEvent::FocusChain`)
+    /// (eg a group's; `StandardEvent::FocusChain`)
     pub screen_focus_uids: Vec<Vec<NodeUid>>,
     /// Paths of `tree` whose children are all shown at once: a swipe between them moves the
     /// focus with the fingers rather than the content (#141)
     pub shown_at_once: Vec<WorldTreePath>,
     /// Where going in (4 fingers down) goes from its focus, in its inner tree; `None`: nowhere (#145)
     pub zoom_focus: Option<WorldTreePath>,
-    /// Paths of `tree` whose treeview rows are in a color (eg projects', #76)
+    /// Paths of `tree` whose treeview rows are in a color (eg groups', #76)
     pub colors: Vec<(WorldTreePath, Color)>,
 }
 impl Treeview {
@@ -266,7 +266,7 @@ pub enum StandardEvent {
         osd: bool,
     },
     /// A pointer event (not a press) on an inactive screen, for a client showing each screen a window
-    /// (`Treeview::screen_windows`, eg a project); others get it as a plain `UIEvent::Mouse` (#158)
+    /// (`Treeview::screen_windows`, eg a group); others get it as a plain `UIEvent::Mouse` (#158)
     ScreenMouse(usize, MouseEvent),
     /// Focus, on the screen, the first of these nodes (a node's uid, then its ancestors') still in the client's
     /// inner world, eg a restored session's (#158)
@@ -283,7 +283,7 @@ pub enum StandardEvent {
     /// The settings, when they change or were asked for (`StandardRequest::GetSettings`)
     SettingsChanged(Box<Settings>),
     /// The working directory of the tree the client is in (`None`: the runner's),
-    /// when it changes or was asked for (eg a project's directory)
+    /// when it changes or was asked for (eg a group's directory)
     Directory(Option<std::path::PathBuf>),
     /// Open an applet where focus is, like a new wl surface (eg from `sonamu-msg`)
     Open(OpenApplet),

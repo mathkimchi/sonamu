@@ -143,7 +143,7 @@ pub struct FileManagerApplet {
     selecting: Option<Element>,
     /// Shown instead of the header until the next key (eg a file that can't be opened)
     status: Option<String>,
-    /// `root` is the directory of the tree it is in (eg a project's), rather than one it was given
+    /// `root` is the directory of the tree it is in (eg a group's), rather than one it was given
     follows_directory: bool,
     palette: Palette,
 
@@ -198,7 +198,7 @@ impl CreatableNodularApplet<PathBuf> for FileManagerApplet {
     }
 }
 impl FileManagerApplet {
-    /// Args: the root directory (default: the directory of the tree it is in, eg a project's).
+    /// Args: the root directory (default: the directory of the tree it is in, eg a group's).
     /// Restored with its documents as its saved inner tree's children (`save`).
     #[must_use]
     pub fn get_applet_spawner() -> AppletSpawner {
@@ -1378,7 +1378,7 @@ impl StandardApplet for FileManagerApplet {
             | NodeRequest::FocusSelf) => {
                 self.hook.request(request);
             }
-            // TODO: a placed project dissolving here loses its contents (they'd need to be the node's children)
+            // TODO: a placed group dissolving here loses its contents (they'd need to be the node's children)
             NodeRequest::SwapSibling(_)
             | NodeRequest::ToggleHalf
             | NodeRequest::Unwrap(_)

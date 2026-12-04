@@ -27,11 +27,11 @@ use std::{
     sync::{Arc, RwLock},
 };
 
+pub mod group_applet;
 pub mod history;
 mod history_view;
 pub mod node_holder;
 pub mod node_tree;
-pub mod project_applet;
 pub mod root_node_applet;
 pub mod status_bar;
 pub mod swipe;
@@ -205,7 +205,7 @@ pub trait StandardApplet {
         Err(command::unknown(name))
     }
 
-    /// A command for a node of the world it holds (`AppletContext::world`), eg a project's
+    /// A command for a node of the world it holds (`AppletContext::world`), eg a group's
     fn handle_node_call(&mut self, _call: NodeCall) {}
 }
 
@@ -232,7 +232,7 @@ pub struct EmbeddedId(u64);
 /// Makes the applet, on the applet's own thread
 pub struct NodularAppletInitializer {
     init: Box<dyn FnOnce(AppletContext) -> Box<dyn StandardApplet> + Send>,
-    /// New children of its node go inside it instead (eg a project's contents): a keybind, menu, drop,
+    /// New children of its node go inside it instead (eg a group's contents): a keybind, menu, drop,
     /// opened applet or wl window that would add one to its node is passed in, at its root (#83).
     /// Known before it runs, so its holder never adds a child to its node while it starts.
     pub holds_children: bool,
@@ -307,9 +307,9 @@ pub enum NodeRequest {
     /// Toggles the applet's node between half and full width (#144)
     ToggleHalf,
     /// Replaces the applet's node and everything under it with a node whose applet is made from them
-    /// (eg a project holding them as its inner tree)
+    /// (eg a group holding them as its inner tree)
     Wrap(WrapInitializer),
-    /// Replaces the applet's node with `tree`, ending the applet (eg a project's contents, when it dissolves)
+    /// Replaces the applet's node with `tree`, ending the applet (eg a group's contents, when it dissolves)
     Unwrap(DetachedTree),
     /// Starts a program without waiting for it (eg a wl client)
     Run(String),
@@ -392,7 +392,7 @@ impl AppletContext {
             .unwrap();
     }
 
-    /// For a world the applet holds (eg a project's tree): its commands go to `StandardApplet::handle_node_call`
+    /// For a world the applet holds (eg a group's tree): its commands go to `StandardApplet::handle_node_call`
     pub fn world(&self) -> World {
         let (world, calls) = calloop::channel::channel();
         self.event_loop

@@ -5,7 +5,7 @@ use sonamu_common::{
 };
 use sonamu_ui::ui_event::UIEvent;
 
-use crate::nodular_applet::{AppletContext, NodeRequest, project_applet::ProjectApplet};
+use crate::nodular_applet::{AppletContext, NodeRequest, group_applet::GroupApplet};
 
 /// Tried in order when neither the settings nor `$TERMINAL` give an installed terminal
 const TERMINALS: [&str; 8] = [
@@ -31,12 +31,12 @@ const BROWSERS: [&str; 6] = [
 /// Tried in order for PDFs when the settings don't give a viewer: zathura starts fast and is keyboard driven
 const PDF_VIEWERS: [&str; 3] = ["zathura", "okular", "evince"];
 
-/// Started by Super+T (and a project's `+ terminal`)
+/// Started by Super+T (and a group's `+ terminal`)
 #[must_use]
 pub fn terminal() -> String {
     pick_program(settings::get().terminal, Some("TERMINAL"), &TERMINALS)
 }
-/// Started by Super+N (and a project's `+ browser`)
+/// Started by Super+N (and a group's `+ browser`)
 #[must_use]
 pub fn browser() -> String {
     pick_program(settings::get().browser, Some("BROWSER"), &BROWSERS)
@@ -175,7 +175,7 @@ pub const KEYBIND_COMMANDS: &[CommandSpec] = &[
         args: ArgKind::None,
     },
     CommandSpec {
-        name: "wrap_project",
+        name: "wrap_group",
         args: ArgKind::None,
     },
     CommandSpec {
@@ -223,7 +223,7 @@ impl KeybindCommand {
     pub fn request(&self) -> Option<NodeRequest> {
         Some(match (self.name.as_str(), self.args.as_slice()) {
             ("quit", []) => StandardRequest::Quit.into(),
-            ("wrap_project", []) => NodeRequest::Wrap(ProjectApplet::wrapper()),
+            ("wrap_group", []) => NodeRequest::Wrap(GroupApplet::wrapper()),
             ("close", []) => NodeRequest::Close,
             ("toggle_half", []) => NodeRequest::ToggleHalf,
             ("spawn", [Value::String(program)]) => NodeRequest::Run(program.clone()),
@@ -257,7 +257,7 @@ pub fn standard_keybind_request(ui_event: &UIEvent) -> Option<NodeRequest> {
     standard_keybind(ui_event)?.request()
 }
 
-/// The keybind (setting `keybinds`) for this key, if it's a node command: `quit`, `wrap_project`, `close`,
+/// The keybind (setting `keybinds`) for this key, if it's a node command: `quit`, `wrap_group`, `close`,
 /// `toggle_half`, `spawn(program)`, `spawn_sibling(program)`, `swap_sibling(offset)`, and `spawn_terminal`,
 /// `spawn_browser` (`terminal()`, `browser()`; `_sibling` too).
 ///
@@ -277,7 +277,7 @@ pub fn standard_keybind(ui_event: &UIEvent) -> Option<KeybindCommand> {
         "spawn_terminal_sibling" => spawn("spawn_sibling", terminal()),
         "spawn_browser" => spawn("spawn", browser()),
         "spawn_browser_sibling" => spawn("spawn_sibling", browser()),
-        "quit" | "wrap_project" | "close" | "toggle_half" | "spawn" | "spawn_sibling"
+        "quit" | "wrap_group" | "close" | "toggle_half" | "spawn" | "spawn_sibling"
         | "swap_sibling" => KeybindCommand {
             args: args.into_iter().map(Value::from).collect(),
             name,
