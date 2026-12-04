@@ -307,6 +307,7 @@ mod tests {
     use super::*;
     use serde_json::json;
     use sonamu_common::settings::{Action, Settings};
+    use sonamu_ui::ui_event::{KeyModifiers, KeySymbol};
 
     /// Every default keybind's command is in the catalog, with args it accepts
     #[test]
@@ -321,6 +322,24 @@ mod tests {
                 "{command} {args:?}"
             );
         }
+    }
+
+    /// Super+P (the project manager) is a request, so the root takes the key from a wl tile (`is_keybind`)
+    #[test]
+    fn projects_keybind_is_a_request() {
+        let key = UIEvent::Key {
+            symbol: Some(KeySymbol::Char('p')),
+            modifiers: KeyModifiers {
+                logo: true,
+                ..KeyModifiers::NONE
+            },
+            raw_keycode: 25,
+            pressed: true,
+        };
+        assert!(matches!(
+            standard_keybind_request(&key),
+            Some(NodeRequest::Open(OpenApplet { applet, .. })) if applet == project_manager::SPAWNER
+        ));
     }
 
     /// Each traversal kind parses, with a number when it takes one
