@@ -30,10 +30,15 @@ Basic Usage Manual:
   - `Super + F`: toggle half-view (like Niri)
   <!-- - `Super + Shift + \` (ie `Super + |`): split to right -->
   <!-- - `Super + Shift + -`: split to bottom -->
-- Traversal Keys (use `Alt + <traversal key>` to focus the tree view):
+- Tree Traversal Keys (use `Alt + <traversal key>` to focus the tree view):
   - (Shift) + Tab: goes (up)/down in the tree view
   - W/S: goes to prev/next sibling
   - A/D: goes to parent/child
+- Swipe Traversals:
+  - `Super + Ctrl + <Left/Right>`: to prev/next sibling
+  - `Super + Ctrl + <Up>`: to parent
+  - `Super + Ctrl + <Down>`: to previously focused child
+  - `Super + Ctrl + <PgUp/PgDown>`: in/out of zoom view
 - Actions while focused on tree view:
   - Traversal keys
   - Enter: focus on main content
