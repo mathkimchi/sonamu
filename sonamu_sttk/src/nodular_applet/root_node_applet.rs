@@ -7,7 +7,7 @@ use crate::{
         history,
         history_view::{HistoryAction, HistoryPointer, HistoryResponse},
         node_holder::{NodeHolder, client_spawners},
-        node_tree::{AttachClient, NodeId, NodeTree, SpawnClient},
+        node_tree::{NodeId, NodeTree},
         project_link,
         project_manager::{self, ProjectManagerApplet},
         swipe::{Settle, Strip, Swipe},
@@ -35,7 +35,7 @@ use sonamu_common::{
             Treeview,
         },
         raw_client_initializer::RawClientInitializer,
-        session::{Session, SideView},
+        session::{SavedTree, Session, SideView},
         shared_state::{SharedState, StatePublisher},
     },
     settings::{self, BufferLine, ERROR, Palette, Settings, TreeviewFloating, TreeviewSide},
@@ -690,14 +690,14 @@ impl RootNodeApplet {
         );
         let saved_session = saving.session.as_deref().and_then(session::load);
         history::load();
-        let tree = match &saved_session {
-            Some(saved) => restore_tree(
-                saved,
-                saving.projects.as_ref(),
-                spawn_client,
-                attach_client,
-                world,
-            ),
+        let tree = match saved_world(saved_session.as_ref(), saving.projects.as_ref()) {
+            Some(world_tree) => {
+                let mut tree = NodeTree::restore(world_tree, spawn_client, attach_client, world);
+                if let Some(saved) = &saved_session {
+                    restore_old_focus(&mut tree, saved);
+                }
+                tree
+            }
             None => NodeTree::new(root_initializer, spawn_client, attach_client, world),
         };
         let monitor_focus = saved_session
@@ -2282,29 +2282,23 @@ fn register_own_spawners(registry: &mut BTreeMap<String, AppletSpawner>) {
     registry.insert("help".to_string(), ManPageApplet::get_applet_spawner());
 }
 
-/// The world from the root project's work space (#112), else (saved before projects) the session
-fn restore_tree(
-    saved: &Session,
-    projects: Option<&ProjectStore>,
-    spawn_client: SpawnClient,
-    attach_client: AttachClient,
-    world: World,
-) -> NodeTree {
-    let world_tree = projects
-        .and_then(project_link::load_root)
-        .unwrap_or_else(|| {
-            let mut world_tree = saved.tree.clone();
-            project_link::mark_ancestors(&mut world_tree, &[ProjectId::ROOT]);
-            world_tree
-        });
-    let mut tree = NodeTree::restore(world_tree, spawn_client, attach_client, world);
+/// The world from the root project's work space (#112), else (saved before projects) the session's
+fn saved_world(saved: Option<&Session>, projects: Option<&ProjectStore>) -> Option<SavedTree> {
+    projects.and_then(project_link::load_root).or_else(|| {
+        let mut world_tree = saved?.tree.clone();
+        project_link::mark_ancestors(&mut world_tree, &[ProjectId::ROOT]);
+        Some(world_tree)
+    })
+}
+
+/// Focus from a session saved before monitors had names (#158)
+fn restore_old_focus(tree: &mut NodeTree, saved: &Session) {
     if saved.monitor_focus.is_empty() {
         match saved.screen_focus.first() {
             Some(chain) => tree.focus_chain(0, chain),
             None => tree.focus_path(&saved.focus),
         }
     }
-    tree
 }
 
 #[cfg(test)]
@@ -2314,7 +2308,7 @@ mod tests {
         AppletContext, AppletSpawner, AppletSpawnerTrait, NodularAppletInitializer, StandardApplet,
     };
     use calloop::EventLoop;
-    use sonamu_common::sap::session::{SavedApplet, SavedTree};
+    use sonamu_common::sap::session::SavedApplet;
     use sonamu_ui::ui_element::PrimitiveScene;
 
     #[test]
