@@ -1,6 +1,6 @@
 use sonamu_common::{
     command::{self, Value},
-    sap::packets::StandardRequest,
+    sap::packets::{OpenApplet, StandardRequest},
     settings,
 };
 use sonamu_ui::ui_event::UIEvent;
@@ -235,6 +235,11 @@ impl KeybindCommand {
             ("spawn", [Value::String(program)]) => NodeRequest::Run(program.clone()),
             ("spawn_sibling", [Value::String(program)]) => NodeRequest::RunSibling(program.clone()),
             ("swap_sibling", [Value::Number(offset)]) => NodeRequest::SwapSibling(*offset as isize),
+            // eg `projects`; also what makes it a keybind (`is_keybind`), so a wl tile doesn't take the key
+            ("add_child", [Value::String(applet)]) => NodeRequest::Open(OpenApplet {
+                applet: applet.clone(),
+                args: Vec::new(),
+            }),
             _ => return None,
         })
     }
