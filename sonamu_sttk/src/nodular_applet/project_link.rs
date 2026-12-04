@@ -254,3 +254,103 @@ fn broken_spawner() -> AppletSpawner {
     }
     Box::new(Spawner)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn id(n: u64) -> ProjectId {
+        format!("{n:016x}").parse().unwrap()
+    }
+
+    fn link(n: u64, inner: Option<SavedTree>) -> SavedTree {
+        SavedTree {
+            main: Some(saved(id(n), inner)),
+            ..SavedTree::default()
+        }
+    }
+
+    fn group(children: Vec<SavedTree>) -> SavedTree {
+        SavedTree {
+            main: Some(session::saved_with_inner(
+                GroupApplet::SPAWNER,
+                Vec::new(),
+                SavedTree {
+                    children,
+                    ..SavedTree::default()
+                },
+            )),
+            ..SavedTree::default()
+        }
+    }
+
+    fn args(tree: &SavedTree) -> Vec<String> {
+        match &tree.main {
+            Some(SavedApplet::Spawner { name, args, .. }) => {
+                std::iter::once(name.clone()).chain(args.clone()).collect()
+            }
+            _ => Vec::new(),
+        }
+    }
+
+    /// Links inside links, also in a group, go to the store and leave just the link
+    #[test]
+    fn flush_writes_nested_links() {
+        let inner = SavedTree {
+            label: Some("b".into()),
+            children: vec![link(2, Some(SavedTree::default()))],
+            ..SavedTree::default()
+        };
+        let mut tree = SavedTree {
+            children: vec![group(vec![link(1, Some(inner))])],
+            ..SavedTree::default()
+        };
+        let mut written = Vec::new();
+        flush_tree_with(&mut tree, &mut |id, meta, workspace| {
+            written.push((id.to_string(), meta.name, workspace.children.len()));
+        });
+        assert_eq!(
+            written,
+            [
+                ("0000000000000002".to_string(), String::new(), 0),
+                ("0000000000000001".to_string(), "b".to_string(), 1),
+            ]
+        );
+        let mut expected = SavedTree {
+            children: vec![group(vec![link(1, None)])],
+            ..SavedTree::default()
+        };
+        assert_eq!(tree, expected);
+        flush_tree_with(&mut expected, &mut |_, _, _| {
+            panic!("nothing left to write")
+        });
+    }
+
+    /// Links to the projects a work space is in break; others learn them
+    #[test]
+    fn links_to_ancestors_break() {
+        let mut tree = SavedTree {
+            children: vec![link(1, None), group(vec![link(2, None)]), link(3, None)],
+            ..SavedTree::default()
+        };
+        let [one, two] = [id(1), id(2)];
+        mark_ancestors(&mut tree, &[two, one]);
+        assert_eq!(args(&tree.children[0]), ["broken_link"]);
+        let SavedApplet::Spawner {
+            inner: Some(inner), ..
+        } = tree.children[1].main.as_ref().unwrap()
+        else {
+            panic!()
+        };
+        assert_eq!(args(&inner.children[0]), ["broken_link"]);
+        assert_eq!(
+            args(&tree.children[2]),
+            [
+                "link",
+                "0000000000000003",
+                &two.to_string(),
+                &one.to_string()
+            ]
+        );
+    }
+}
