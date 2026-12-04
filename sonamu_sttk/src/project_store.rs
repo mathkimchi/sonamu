@@ -215,3 +215,114 @@ fn keep_found(nodes: Vec<ProjectTree>, found: &mut BTreeSet<ProjectId>) -> Vec<P
         })
         .collect()
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn store(name: &str) -> ProjectStore {
+        let dir =
+            std::env::temp_dir().join(format!("sonamu-projects-{name}-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        ProjectStore::new(dir)
+    }
+
+    fn leaf(id: ProjectId) -> ProjectTree {
+        ProjectTree {
+            id,
+            children: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn ids_are_16_lowercase_hex_digits() {
+        let id = ProjectId(0xab);
+        assert_eq!(id.to_string(), "00000000000000ab");
+        assert_eq!("00000000000000ab".parse(), Ok(id));
+        assert_eq!(serde_json::to_string(&id).unwrap(), "\"00000000000000ab\"");
+        assert_eq!(
+            serde_json::from_str::<ProjectId>("\"00000000000000ab\"").unwrap(),
+            id
+        );
+        for bad in [
+            "00000000000000AB",
+            "ab",
+            "+0000000000000ab",
+            "0000000000000000ab",
+        ] {
+            assert!(bad.parse::<ProjectId>().is_err(), "{bad}");
+        }
+        assert_ne!(ProjectId::random(), ProjectId::random());
+    }
+
+    #[test]
+    fn no_tree_is_just_the_root() {
+        assert_eq!(store("empty").load_tree(), ProjectTree::default());
+    }
+
+    #[test]
+    fn created_projects_reload() {
+        let store = store("create");
+        let mut tree = store.load_tree();
+        let meta = ProjectMeta {
+            name: "a".into(),
+            directory: Some("/tmp".into()),
+            icon: Some("x".into()),
+            color: None,
+        };
+        let a = store.create(&mut tree, ProjectId::ROOT, &meta).unwrap();
+        let b = store.create(&mut tree, a, &ProjectMeta::default()).unwrap();
+        assert!(store.create(&mut tree, ProjectId(1), &meta).is_err());
+        let workspace = SavedTree {
+            label: Some("a".into()),
+            ..Default::default()
+        };
+        store.save_workspace(a, &workspace).unwrap();
+
+        let mut a_tree = leaf(a);
+        a_tree.children.push(leaf(b));
+        assert_eq!(tree.children, vec![a_tree]);
+        assert_eq!(store.load_tree(), tree);
+        assert_eq!(store.load_meta(a), Some(meta));
+        assert_eq!(store.load_meta(b), Some(ProjectMeta::default()));
+        assert_eq!(store.load_workspace(a), Some(workspace));
+        assert_eq!(store.load_workspace(b), None);
+    }
+
+    #[test]
+    fn orphans_are_adopted_and_missing_folders_dropped() {
+        let store = store("repair");
+        let (gone, kept, orphan) = (ProjectId(1), ProjectId(2), ProjectId(3));
+        for id in [ProjectId::ROOT, kept, orphan] {
+            store.save_meta(id, &ProjectMeta::default()).unwrap();
+        }
+        let mut gone_tree = leaf(gone);
+        gone_tree.children.push(leaf(kept));
+        let tree = ProjectTree {
+            children: vec![gone_tree, leaf(kept)],
+            ..Default::default()
+        };
+        store.save_tree(&tree).unwrap();
+
+        let repaired = ProjectTree {
+            children: vec![leaf(kept), leaf(orphan)],
+            ..Default::default()
+        };
+        assert_eq!(store.load_tree(), repaired);
+    }
+
+    #[test]
+    fn unparsable_files_are_moved_aside() {
+        let store = store("bad");
+        fs::create_dir_all(store.folder(ProjectId(1))).unwrap();
+        fs::write(store.tree_path(), "{").unwrap();
+        fs::write(store.folder(ProjectId(1)).join("project.json"), "{").unwrap();
+
+        let mut tree = ProjectTree::default();
+        tree.children.push(leaf(ProjectId(1)));
+        assert_eq!(store.load_tree(), tree);
+        assert!(store.dir.join("tree.json.bad").exists());
+        assert_eq!(store.load_meta(ProjectId(1)), None);
+        assert!(store.folder(ProjectId(1)).join("project.json.bad").exists());
+    }
+}
