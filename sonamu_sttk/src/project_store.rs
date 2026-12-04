@@ -92,6 +92,14 @@ impl ProjectTree {
         Some(removed)
     }
 
+    /// The project whose child `id` is
+    pub fn parent_of(&self, id: ProjectId) -> Option<&Self> {
+        if self.children.iter().any(|child| child.id == id) {
+            return Some(self);
+        }
+        self.children.iter().find_map(|child| child.parent_of(id))
+    }
+
     /// Ids under it, depth first
     pub fn descendants(&self) -> Vec<ProjectId> {
         self.children

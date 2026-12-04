@@ -38,7 +38,13 @@ use sonamu_ui::{
     ui_element::{Style, UIElement, UITree, font_size},
     ui_event::{KeyModifiers, KeySymbol, MouseEvent, MouseEventKind, UIEvent},
 };
-use std::{cell::RefCell, collections::HashMap, path::PathBuf, rc::Rc};
+use std::{
+    cell::RefCell,
+    collections::HashMap,
+    path::PathBuf,
+    rc::Rc,
+    time::{Duration, Instant},
+};
 
 /// Its name until it is renamed: its inner tree root's label
 const LABEL: &str = "Group";
@@ -52,6 +58,10 @@ const COLOR_ROW: usize = 3;
 const HINT_ROW: usize = 4;
 /// Rows before `NEW_ROWS` (or the directory or icon options, while setting one)
 const OPTIONS_ROW: usize = 5;
+/// A project's hierarchy view's toggle, below `NEW_ROWS`; its lines follow
+const HIERARCHY_ROW: usize = OPTIONS_ROW + 1;
+/// How often a shown hierarchy view reads the store again
+const HIERARCHY_AGE: Duration = Duration::from_secs(2);
 // The color row (#76), while picking: `color:`, a button for none (plain), then a hue slider to the row's end, in
 // font sizes
 const PLAIN_LEFT: f32 = 5.0;
@@ -185,6 +195,8 @@ pub struct GroupApplet {
     dissolved: bool,
     /// A stored project's work space (#112): its node is a link, closing it closes it
     project: Option<project_link::Loaded>,
+    /// A project's overview shows its parent, itself and its descendants below the new rows, unless collapsed (`h`)
+    hierarchy: Hierarchy,
     name: String,
     /// The new name being typed (empty keeps the old one)
     renaming: Option<String>,
@@ -210,6 +222,58 @@ pub struct GroupApplet {
     hovered: Option<[f64; 2]>,
     size: DisplayContainerSize,
 }
+#[derive(Default)]
+struct Hierarchy {
+    collapsed: bool,
+    lines: Vec<(String, Color)>,
+    /// When `lines` were read (`None`: read them on the next update)
+    read: Option<Instant>,
+}
+
+/// The project's parent, itself and its descendants, indented, each with its icon in its color
+fn hierarchy_lines(id: ProjectId) -> Vec<(String, Color)> {
+    let Some(store) = project_link::store() else {
+        return Vec::new();
+    };
+    let tree = store.load_tree();
+    let Some(parent) = tree.parent_of(id) else {
+        return Vec::new();
+    };
+    let line = |id: ProjectId, depth: usize| {
+        let meta = store.load_meta(id).unwrap_or_default();
+        let icon = meta.icon.unwrap_or_else(|| GROUP_ICON.to_string());
+        let color = meta.color.unwrap_or(settings::get().palette.fg);
+        (
+            format!("{}{icon}  {}", "    ".repeat(depth), meta.name),
+            color,
+        )
+    };
+    let mut lines = vec![line(parent.id, 0)];
+    let mut stack: Vec<_> = parent
+        .children
+        .iter()
+        .filter(|child| child.id == id)
+        .map(|child| (child, 1))
+        .collect();
+    while let Some((project, depth)) = stack.pop() {
+        let (text, color) = line(project.id, depth);
+        let text = if project.id == id {
+            format!("{text}  (this)")
+        } else {
+            text
+        };
+        lines.push((text, color));
+        stack.extend(
+            project
+                .children
+                .iter()
+                .rev()
+                .map(|child| (child, depth + 1)),
+        );
+    }
+    lines
+}
+
 impl GroupApplet {
     /// Makes a group holding a subtree (`NodeRequest::Wrap`), under its inner root,
     /// in the directory of the tree it is made in
@@ -378,6 +442,7 @@ impl GroupApplet {
             dragging_hue: false,
             hovered: None,
             project: None,
+            hierarchy: Hierarchy::default(),
             options_scroll: 0,
             options_scrolled: ui::ScrollSteps::default(),
             // until it gets one
@@ -399,7 +464,52 @@ impl GroupApplet {
         if self.setting_directory.is_some() || self.picking_icon.is_some() {
             return None;
         }
-        Some(PAD + (OPTIONS_ROW + 1) as f32 * row_height() + PAD)
+        let rows = OPTIONS_ROW + 1 + self.hierarchy_rows().len();
+        Some(PAD + rows as f32 * row_height() + PAD)
+    }
+
+    /// A project's hierarchy view: a row toggling it, then its lines
+    fn hierarchy_rows(&self) -> Vec<(String, Color)> {
+        if self.project.is_none() {
+            return Vec::new();
+        }
+        let toggle = if self.hierarchy.collapsed {
+            '▸'
+        } else {
+            '▾'
+        };
+        let toggle = (format!("{toggle} hierarchy  (h)"), hint());
+        let lines = (!self.hierarchy.collapsed).then_some(&self.hierarchy.lines);
+        std::iter::once(toggle)
+            .chain(lines.into_iter().flatten().cloned())
+            .collect()
+    }
+
+    /// Reads a shown hierarchy view's projects again, now and then (others may change them, eg the selector)
+    fn update_hierarchy(&mut self) {
+        let Some(project) = &self.project else {
+            return;
+        };
+        if self.hierarchy.collapsed
+            || !self.at_root()
+            || self
+                .hierarchy
+                .read
+                .is_some_and(|read| read.elapsed() < HIERARCHY_AGE)
+        {
+            return;
+        }
+        self.hierarchy.read = Some(Instant::now());
+        let lines = hierarchy_lines(project.id());
+        if lines != self.hierarchy.lines {
+            self.hierarchy.lines = lines;
+            self.hook.damage_window();
+        }
+    }
+
+    fn toggle_hierarchy(&mut self) {
+        self.hierarchy.collapsed = !self.hierarchy.collapsed;
+        self.hierarchy.read = None;
     }
 
     /// Starts typing a new directory, from the current one (the runner's if it has none)
@@ -827,6 +937,7 @@ impl GroupApplet {
                     self.add_new(index);
                 }
             }
+            Some(HIERARCHY_ROW) if self.project.is_some() => self.toggle_hierarchy(),
             Some(_) => self.picking_color = None,
         }
         self.hook.damage_window();
@@ -885,6 +996,11 @@ impl GroupApplet {
             }
             (None, KeySymbol::Char('c')) if modifiers == KeyModifiers::NONE => {
                 self.start_picking_color();
+            }
+            (None, KeySymbol::Char('h'))
+                if modifiers == KeyModifiers::NONE && self.project.is_some() =>
+            {
+                self.toggle_hierarchy();
             }
             (None, KeySymbol::Char(key_char))
                 if modifiers == KeyModifiers::NONE
@@ -968,9 +1084,14 @@ impl GroupApplet {
                 (self.hint_text(), hint()),
             ),
         };
-        let below = self.overview_options();
-        let count = OPTIONS_ROW + below.len().max(1);
+        let mut below = self.overview_options();
         let options = !below.is_empty();
+        if !options {
+            // the new rows' line, then a project's hierarchy
+            below.push((String::new(), text));
+            below.extend(self.hierarchy_rows());
+        }
+        let count = OPTIONS_ROW + below.len();
         let rows = [
             (title, self.color.unwrap_or(text)),
             directory,
@@ -991,7 +1112,7 @@ impl GroupApplet {
                     ui::text(text, color),
                     layout.style(index, PAD, (width - PAD).max(0.0)),
                 );
-                if index == HINT_ROW {
+                if index == HINT_ROW || (!options && index > HIERARCHY_ROW) {
                     row
                 } else {
                     row.with_pointer()
@@ -1059,6 +1180,7 @@ impl GroupApplet {
         let layout = overview_rows();
         let row = layout.row_at(y).filter(|&row| row < count)?;
         if row == HINT_ROW
+            || (!options && row > HIERARCHY_ROW)
             || (row == COLOR_ROW && self.picking_color.is_some())
             || self.selected_option_row() == Some(row)
         {
@@ -1480,6 +1602,7 @@ impl StandardApplet for GroupApplet {
             self.hook.damage_window();
         }
         self.holder.update_wl_focus();
+        self.update_hierarchy();
     }
 
     /// `always_frame` may change `frames_itself`
