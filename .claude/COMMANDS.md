@@ -4,7 +4,7 @@ Emacs-like: every action is a named command; keybinds, hub, buffer line and sock
 
 ## Core (`sonamu_common::command`)
 
-- `NodeUid` (global `AtomicU64`), registry uid → (world sender, `NodeId`). Registered on insert, dropped on close/unwrap; carried in `DetachedTree::uid`; not saved. Mains learn theirs via `StandardEvent::NodeUid` (`AppletContext::uid`).
+- `NodeUid` (random, nonzero, below 2^53 so JSON stays exact; retried if live), registry uid → (world sender, `NodeId`). Registered on insert, dropped on close/unwrap; carried in `DetachedTree::uid`; saved as `SavedTree::id` (`.claude/SESSIONS.md`). Mains learn theirs via `StandardEvent::NodeUid` (`AppletContext::uid`).
 - `NodeCall { uid, name, args, reply }` on the owning world's channel → `NodeHolder::handle_node_call` (root: `RootNodeApplet::handle_node_call`; projects: `StandardApplet::handle_node_call`). Tree commands (`focus`, `root`, `spawn`, `open`, `quit`, `reload_settings`), node commands, else `StandardEvent::Command` to the applet (`StandardApplet::command`, sync, `Value` in/out).
 - Signatures: `AppletSpawnerTrait::commands` → `command::declare`; checked in the node's world (`command::check`). Clashes with `NODE_COMMANDS` dropped.
 - Type: derived when asked (`NodeTree::applet_type`), not stored. Right after `add_child` it's `applet` until the first publish.

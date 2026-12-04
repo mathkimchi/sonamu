@@ -83,23 +83,6 @@ pub struct SavedTree {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub color: Option<sonamu_ui::color::Color>,
 }
-impl SavedTree {
-    /// New nodes don't take its ids, also those inside its applets (eg a hibernating project's)
-    pub fn reserve_ids(&self) {
-        if let Some(id) = self.id {
-            id.reserve();
-        }
-        if let Some(SavedApplet::Spawner {
-            inner: Some(inner), ..
-        }) = &self.main
-        {
-            inner.reserve_ids();
-        }
-        for child in &self.children {
-            child.reserve_ids();
-        }
-    }
-}
 
 /// How to make a node's main again
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

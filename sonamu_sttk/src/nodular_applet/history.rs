@@ -231,17 +231,6 @@ pub fn load() {
             return;
         }
     };
-    for entry in &entries {
-        entry.tree.reserve_ids();
-        for uid in entry
-            .ancestors
-            .iter()
-            .chain(&entry.prev)
-            .chain(&entry.children)
-        {
-            uid.reserve();
-        }
-    }
     let mut history = history();
     history.next_id = entries
         .iter()

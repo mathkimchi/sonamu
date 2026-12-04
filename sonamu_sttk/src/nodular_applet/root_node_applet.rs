@@ -2261,7 +2261,6 @@ fn restore_tree(
     attach_client: AttachClient,
     world: World,
 ) -> NodeTree {
-    saved.tree.reserve_ids();
     let mut tree = NodeTree::restore(saved.tree.clone(), spawn_client, attach_client, world);
     if saved.monitor_focus.is_empty() {
         match saved.screen_focus.first() {

@@ -6,6 +6,7 @@
 use std::{
     collections::{BTreeMap, HashMap},
     fmt,
+    hash::{BuildHasher, RandomState},
     sync::{
         LazyLock, Mutex, PoisonError,
         atomic::{AtomicU64, Ordering},
@@ -19,15 +20,18 @@ use std::{
     Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, serde::Serialize, serde::Deserialize,
 )]
 pub struct NodeUid(u64);
-static NEXT_UID: AtomicU64 = AtomicU64::new(1);
 impl NodeUid {
+    /// Random, so ids saved in separate files (sessions, projects, #112) don't collide in any load order; below 2^53
+    /// so JSON readers with float numbers (eg socket clients) keep them exact
     pub fn new() -> Self {
-        Self(NEXT_UID.fetch_add(1, Ordering::Relaxed))
-    }
-
-    /// New uids come after this one (eg a restored node's, #158)
-    pub fn reserve(self) {
-        NEXT_UID.fetch_max(self.0 + 1, Ordering::Relaxed);
+        static CALLS: AtomicU64 = AtomicU64::new(0);
+        loop {
+            let random = RandomState::new().hash_one(CALLS.fetch_add(1, Ordering::Relaxed));
+            let uid = Self(random & ((1 << 53) - 1));
+            if uid.0 != 0 && !is_alive(uid) {
+                return uid;
+            }
+        }
     }
 }
 impl Default for NodeUid {
