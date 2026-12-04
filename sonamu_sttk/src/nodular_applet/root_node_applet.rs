@@ -52,7 +52,7 @@ use sonamu_ui::{
 };
 use std::{
     cell::Cell,
-    collections::{BTreeMap, HashMap},
+    collections::{BTreeMap, HashMap, HashSet},
     path::PathBuf,
     sync::{Arc, RwLock, atomic::Ordering},
     time::{Duration, Instant},
@@ -1943,8 +1943,10 @@ fn view_tree_rows(
 ) -> Vec<TreeviewRow> {
     let mut rows = uncolored_rows(tree, view_path, screen, up);
     let colors: HashMap<_, _> = tree.treeview_colors().into_iter().collect();
+    let links: HashSet<_> = tree.treeview_links().into_iter().collect();
     for row in &mut rows {
         row.color = colors.get(&row.path).copied();
+        row.link = links.contains(&row.path);
     }
     rows
 }

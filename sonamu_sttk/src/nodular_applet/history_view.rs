@@ -2,12 +2,11 @@
 
 use super::{
     history::{self, Closed},
-    status_bar::char_width,
     treeview::close_width,
 };
 use crate::{
     session::saved_label,
-    ui::{self, BTN_LEFT, PAD, Rows, row_height, with_opacity},
+    ui::{self, BTN_LEFT, PAD, Rows, char_width, row_height, with_opacity},
 };
 use sonamu_common::settings::{self, HistoryMode, Settings};
 use sonamu_ui::{

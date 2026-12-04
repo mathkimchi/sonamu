@@ -16,7 +16,9 @@ mod system;
 mod tray;
 mod widgets;
 
-use crate::ui::{self, BTN_LEFT, BTN_MIDDLE, BTN_RIGHT, POPUP_PAD};
+use crate::ui::{
+    self, BTN_LEFT, BTN_MIDDLE, BTN_RIGHT, POPUP_PAD, char_width, columns, text_width,
+};
 use chrono::{Local, NaiveDate};
 use controls::Controls;
 use icons::Icons;
@@ -45,21 +47,6 @@ pub fn height() -> u32 {
     ui::row_height().ceil().to_px()
 }
 
-/// A character's advance in the monospace font (0.6 em, eg Noto Sans Mono's)
-pub(super) fn char_width() -> f32 {
-    font_size() * 0.6
-}
-
-/// Character cells `text` takes: Nerd Font icons (private use areas, from the symbols font) are about 1.5 wide, so 2
-fn columns(text: &str) -> usize {
-    text.chars()
-        .map(|c| match u32::from(c) {
-            0xe000..=0xf8ff | 0xf0000.. => 2,
-            _ => 1,
-        })
-        .sum()
-}
-
 /// `text` cut to `max` columns, with `…` if cut
 fn cut(text: &str, max: usize) -> String {
     if columns(text) <= max {
@@ -81,11 +68,6 @@ fn justified(width: usize, left: &str, right: &str) -> String {
     let left = cut(left, width.saturating_sub(columns(right) + 1));
     let pad = width.saturating_sub(columns(&left) + columns(right));
     format!("{left}{}{right}", " ".repeat(pad))
-}
-
-/// The width of `text` in the monospace font (at least)
-fn text_width(text: &str) -> f32 {
-    columns(text) as f32 * char_width()
 }
 
 /// Runs of text, each in its color

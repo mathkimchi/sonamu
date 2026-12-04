@@ -3881,6 +3881,32 @@ impl NodeTree {
         colors
     }
 
+    /// Paths that are links to stored projects (`Treeview::links`): its own, and its applets'
+    pub fn treeview_links(&self) -> Vec<WorldTreePath> {
+        let mut links = Vec::new();
+        for (id, node) in &self.nodes {
+            let (Some(main), Some(path)) = (&node.main, self.path_of(id)) else {
+                continue;
+            };
+            let published = main.get_treeview();
+            if published
+                .saved
+                .as_ref()
+                .and_then(project_link::target)
+                .is_some()
+            {
+                links.push(WorldTreePath::from_tree_path(&path));
+            }
+            links.extend(
+                published
+                    .links
+                    .iter()
+                    .map(|inner| WorldTreePath::join(&path, inner)),
+            );
+        }
+        links
+    }
+
     /// Like `get_window`, for the screen (an inactive one shows no focus)
     pub fn get_screen_window(&self, screen: usize) -> UITree {
         if screen == self.active_screen {
@@ -4043,8 +4069,6 @@ fn group_color(saved: Option<&SavedApplet>) -> Option<Color> {
 
 /// A group's icon until one is picked
 pub(crate) const GROUP_ICON: char = '\u{f0b1}';
-/// A link's to a stored project (#112), unless it picked one
-pub(crate) const LINK_ICON: char = '\u{f0c1}';
 
 /// A Nerd Font icon for the applet, by how it is saved (`None`: no icon, eg the help).
 /// A group's is the one it picked, if any.
@@ -4054,14 +4078,13 @@ fn icon(saved: Option<&SavedApplet>) -> Option<String> {
             name,
             inner: Some(contents),
             ..
-        } if GroupApplet::is_spawner(name) => {
+        } if GroupApplet::is_spawner(name) || name == project_link::SPAWNER => {
             return contents.icon.clone().or(Some(GROUP_ICON.to_string()));
         }
-        SavedApplet::Spawner { name, inner, .. } if name == project_link::SPAWNER => {
-            return inner
-                .as_ref()
-                .and_then(|contents| contents.icon.clone())
-                .or(Some(LINK_ICON.to_string()));
+        // a link's project's, while it isn't loaded
+        SavedApplet::Spawner { name, .. } if name == project_link::SPAWNER => {
+            return project_link::icon(project_link::target(saved?)?)
+                .or(Some(GROUP_ICON.to_string()));
         }
         SavedApplet::Spawner { name, .. } => match name.as_str() {
             "projects" => '\u{f0e8}',

@@ -47,6 +47,8 @@ pub struct TreeviewRow {
     label: String,
     /// Its text's color (`Treeview::colors`), else the palette's
     pub color: Option<Color>,
+    /// A link to a stored project (`Treeview::links`, #112): underlined
+    pub link: bool,
     /// Has a close button (shown while hovered): not the root, nor a `‹` row
     closable: bool,
 }
@@ -73,6 +75,7 @@ pub fn treeview_rows(
                 depth: 0,
                 label: format!("‹ {label}"),
                 color: None,
+                link: false,
                 closable: false,
             },
         );
@@ -109,6 +112,7 @@ fn push_rows(
             depth: row_depth,
             label: value.get_root_value().clone(),
             color: None,
+            link: false,
             closable,
         });
         push_rows(value, &full_path, row_depth, true, rows);
@@ -650,6 +654,9 @@ impl TreeviewPointer {
         } else {
             row.label.clone()
         };
+        if row.link {
+            parts.push(underline(&label, text_left, text_color, &rows));
+        }
         parts.push(rows.text(
             ui::text(label, text_color),
             text_left,
@@ -740,6 +747,15 @@ fn is_inactive(row: &TreeviewRow) -> bool {
     row.label
         .trim_start_matches(['▾', '▸', ' '])
         .starts_with(INACTIVE_MARK.trim_end())
+}
+
+/// A line under a row's label from `left`, past its `▾`/`▸` and inactive mark
+fn underline(label: &str, left: f32, color: Color, rows: &Rows) -> UITree {
+    let text = label.trim_start_matches(['▾', '▸', ' ']);
+    let text = text.strip_prefix(INACTIVE_MARK).unwrap_or(text);
+    let start = left + ui::text_width(&label[..label.len() - text.len()]);
+    let top = rows.text_top() + font_size() * 1.15;
+    rect(color, [start, top], [ui::text_width(text), 1.0])
 }
 
 /// Its label starts with a `▾`/`▸` that collapses or expands it when clicked

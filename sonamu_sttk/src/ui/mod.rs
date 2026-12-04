@@ -122,6 +122,26 @@ pub fn frame(color: Color, radius: f32, width: f32, style: Style, children: Vec<
     )
 }
 
+/// A character's advance in the monospace font (0.6 em, eg Noto Sans Mono's)
+pub fn char_width() -> f32 {
+    font_size() * 0.6
+}
+
+/// Character cells `text` takes: Nerd Font icons (private use areas, from the symbols font) are about 1.5 wide, so 2
+pub fn columns(text: &str) -> usize {
+    text.chars()
+        .map(|c| match u32::from(c) {
+            0xe000..=0xf8ff | 0xf0000.. => 2,
+            _ => 1,
+        })
+        .sum()
+}
+
+/// The width of `text` in the monospace font (at least)
+pub fn text_width(text: &str) -> f32 {
+    columns(text) as f32 * char_width()
+}
+
 /// A vertical list of equal rows from `top`, the first `scroll` of them scrolled away.
 ///
 /// Indices are the list's (not the shown rows'), for both drawing (`style`, `row`) and hit-testing (`row_at`).

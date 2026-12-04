@@ -16,6 +16,7 @@ use sonamu_common::{
 use std::{
     collections::{BTreeMap, HashMap},
     sync::{LazyLock, Mutex, PoisonError},
+    time::{Duration, Instant},
 };
 
 /// A link's spawner name; args: its project's id, then (while restoring, `mark_ancestors`) the projects it is in
@@ -98,7 +99,28 @@ pub fn target(saved: &SavedApplet) -> Option<ProjectId> {
 
 /// The project's name in the store
 pub fn name(id: ProjectId) -> Option<String> {
-    Some(store()?.load_meta(id)?.name)
+    Some(meta(id)?.name)
+}
+
+/// The project's icon in the store, if it picked one
+pub fn icon(id: ProjectId) -> Option<String> {
+    meta(id)?.icon
+}
+
+/// Read again after `META_AGE`, since the treeview asks often (eg for an unloaded link's icon)
+fn meta(id: ProjectId) -> Option<ProjectMeta> {
+    type Read = HashMap<ProjectId, (Instant, Option<ProjectMeta>)>;
+    static READ: LazyLock<Mutex<Read>> = LazyLock::new(Default::default);
+    const META_AGE: Duration = Duration::from_secs(2);
+    let mut read = READ.lock().unwrap_or_else(PoisonError::into_inner);
+    if let Some((at, meta)) = read.get(&id)
+        && at.elapsed() < META_AGE
+    {
+        return meta.clone();
+    }
+    let meta = store()?.load_meta(id);
+    read.insert(id, (Instant::now(), meta.clone()));
+    meta
 }
 
 /// `flush`es every saved applet in the tree

@@ -98,6 +98,11 @@ pub trait StandardApplet {
         Vec::new()
     }
 
+    /// Paths of its inner tree that are links (`Treeview::links`)
+    fn treeview_links(&self) -> Vec<WorldTreePath> {
+        Vec::new()
+    }
+
     /// Where going in (4 fingers down) goes from its focus, in its inner tree (`Treeview::zoom_focus`, #145)
     fn zoom_focus(&self) -> Option<WorldTreePath> {
         None
@@ -668,6 +673,7 @@ impl RawClientInitializer<NodeRequest> for AppletClient {
                         shown_at_once: state.applet.shown_at_once(),
                         zoom_focus: state.applet.zoom_focus(),
                         colors: state.applet.treeview_colors(),
+                        links: state.applet.treeview_links(),
                     },
                     &state.request_sender,
                 );

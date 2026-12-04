@@ -94,6 +94,8 @@ pub struct Treeview {
     pub zoom_focus: Option<WorldTreePath>,
     /// Paths of `tree` whose treeview rows are in a color (eg groups', #76)
     pub colors: Vec<(WorldTreePath, Color)>,
+    /// Paths of `tree` that are links to stored projects, underlined (#112)
+    pub links: Vec<WorldTreePath>,
 }
 impl Treeview {
     /// Focus inside the root, not traversing, not saved
@@ -113,6 +115,7 @@ impl Treeview {
             shown_at_once: Vec::new(),
             zoom_focus: None,
             colors: Vec::new(),
+            links: Vec::new(),
         }
     }
 }
