@@ -97,11 +97,10 @@
   ],
   "terminal": "alacritty",
   "browser": "firefox",
-  "startup": [
-    "touch \"$XDG_RUNTIME_DIR/sonamu-hide-beeper\"; exec beeper --no-sandbox",
-    "exec xwayland-satellite :1"
-  ],
-  "env": {"DISPLAY": ":1"},
+  "startup": ["touch \"$XDG_RUNTIME_DIR/sonamu-hide-beeper\"; exec beeper --no-sandbox", "exec xwayland-satellite :1"],
+  "env": {
+    "DISPLAY": ":1"
+  },
   "zoom_out": {
     "view": "free"
   },
@@ -109,5 +108,8 @@
   "wallpaper": {
     "image": "~/Pictures/Wallpapers/carina_nebula_4k_wallpaper.webp"
   },
-  "always_frame": false
+  "always_frame": false,
+  "history": {
+    "mode": "session"
+  }
 }
