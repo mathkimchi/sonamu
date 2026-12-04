@@ -6,7 +6,9 @@ use crate::{
         Answer, AppletContext, AppletSpawner, AppletSpawnerTrait, EmbeddedId, NodeRequest,
         NodularAppletInitializer, StandardApplet, WrapInitializer,
         node_holder::NodeHolder,
-        node_tree::{AttachClient, GROUP_ICON, NodeId, NodeTree, SpawnClient, root_label_mut},
+        node_tree::{
+            AttachClient, GROUP_ICON, LINK_ICON, NodeId, NodeTree, SpawnClient, root_label_mut,
+        },
         project_link,
     },
     session,
@@ -614,7 +616,12 @@ impl GroupApplet {
 
     /// Its icon as shown
     fn shown_icon(&self) -> String {
-        self.icon.clone().unwrap_or_else(|| GROUP_ICON.to_string())
+        let default = if self.project.is_some() {
+            LINK_ICON
+        } else {
+            GROUP_ICON
+        };
+        self.icon.clone().unwrap_or_else(|| default.to_string())
     }
 
     /// Focus is on its inner root (the group itself), so it shows the overview

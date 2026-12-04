@@ -4043,6 +4043,8 @@ fn group_color(saved: Option<&SavedApplet>) -> Option<Color> {
 
 /// A group's icon until one is picked
 pub(crate) const GROUP_ICON: char = '\u{f0b1}';
+/// A link's to a stored project (#112), unless it picked one
+pub(crate) const LINK_ICON: char = '\u{f0c1}';
 
 /// A Nerd Font icon for the applet, by how it is saved (`None`: no icon, eg the help).
 /// A group's is the one it picked, if any.
@@ -4052,10 +4054,17 @@ fn icon(saved: Option<&SavedApplet>) -> Option<String> {
             name,
             inner: Some(contents),
             ..
-        } if GroupApplet::is_spawner(name) || name == project_link::SPAWNER => {
+        } if GroupApplet::is_spawner(name) => {
             return contents.icon.clone().or(Some(GROUP_ICON.to_string()));
         }
+        SavedApplet::Spawner { name, inner, .. } if name == project_link::SPAWNER => {
+            return inner
+                .as_ref()
+                .and_then(|contents| contents.icon.clone())
+                .or(Some(LINK_ICON.to_string()));
+        }
         SavedApplet::Spawner { name, .. } => match name.as_str() {
+            "projects" => '\u{f0e8}',
             "command_hub" => '\u{f054}',
             "file_manager" => '\u{f07b}',
             "code_editor" => '\u{f121}',
