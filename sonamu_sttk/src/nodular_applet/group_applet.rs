@@ -7,6 +7,7 @@ use crate::{
         NodularAppletInitializer, StandardApplet, WrapInitializer,
         node_holder::NodeHolder,
         node_tree::{AttachClient, GROUP_ICON, NodeId, NodeTree, SpawnClient, root_label_mut},
+        project_link,
     },
     session,
     standard_keybinds::{browser, terminal},
@@ -177,6 +178,8 @@ pub struct GroupApplet {
     nodes: Rc<RefCell<HashMap<EmbeddedId, NodeId>>>,
     /// Its contents were given back, so its tree is empty
     dissolved: bool,
+    /// A stored project's work space (#112): its node is a link, closing it closes it
+    project: Option<project_link::Loaded>,
     name: String,
     /// The new name being typed (empty keeps the old one)
     renaming: Option<String>,
@@ -216,7 +219,14 @@ impl GroupApplet {
     }
 
     /// Makes a saved group again, holding its saved contents
-    pub fn restorer(mut contents: SavedTree) -> NodularAppletInitializer {
+    pub fn restorer(contents: SavedTree) -> NodularAppletInitializer {
+        Self::restoring(contents, None)
+    }
+
+    fn restoring(
+        mut contents: SavedTree,
+        project: Option<project_link::Loaded>,
+    ) -> NodularAppletInitializer {
         NodularAppletInitializer::holding_children(move |hook| {
             let name = contents.label.take().unwrap_or_else(|| LABEL.to_string());
             let directory = contents.directory.take();
@@ -229,8 +239,14 @@ impl GroupApplet {
             group.icon = icon;
             group.color = color;
             group.holder.directory = directory;
+            group.project = project;
             Box::new(group) as Box<dyn StandardApplet>
         })
+    }
+
+    /// A stored project's work space (`project_link`), its look on `contents`' root
+    pub fn project(loaded: project_link::Loaded, contents: SavedTree) -> NodularAppletInitializer {
+        Self::restoring(contents, Some(loaded))
     }
 
     /// Makes a group again around placed contents (`NodeTree::restore_closed`), with the look saved in `inner`
@@ -356,6 +372,7 @@ impl GroupApplet {
             plain_from: None,
             dragging_hue: false,
             hovered: None,
+            project: None,
             options_scroll: 0,
             options_scrolled: ui::ScrollSteps::default(),
             // until it gets one
@@ -1321,8 +1338,11 @@ impl StandardApplet for GroupApplet {
         Answer::Later
     }
 
-    /// It closes into its contents
+    /// A group closes into its contents
     fn close_requested(&mut self) -> bool {
+        if self.project.is_some() {
+            return true;
+        }
         self.holder.dissolve = true;
         false
     }
@@ -1356,11 +1376,10 @@ impl StandardApplet for GroupApplet {
         contents.directory.clone_from(&self.holder.directory);
         contents.icon.clone_from(&self.icon);
         contents.color = self.color;
-        Some(session::saved_with_inner(
-            Self::SPAWNER,
-            Vec::new(),
-            contents,
-        ))
+        Some(match &self.project {
+            Some(project) => project_link::saved(project.id(), Some(contents)),
+            None => session::saved_with_inner(Self::SPAWNER, Vec::new(), contents),
+        })
     }
 
     fn awaiting_wl(&self) -> Vec<AwaitedWl> {

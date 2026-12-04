@@ -1,0 +1,256 @@
+//! Links to stored projects (#112, `.claude/SESSIONS.md`). While loaded, a link's node holds the project's work
+//! space (a `GroupApplet` with its id), saved as `Spawner { SPAWNER, [id], inner }`; `flush` moves the inner tree
+//! to the store. A project is loaded by at most one link: others show a placeholder.
+
+use crate::{
+    nodular_applet::{
+        AppletSpawner, AppletSpawnerTrait, NodularAppletInitializer, group_applet::GroupApplet,
+    },
+    project_store::{ProjectId, ProjectMeta, ProjectStore, projects_path},
+    session,
+};
+use sonamu_common::sap::session::{SavedApplet, SavedTree};
+use std::{
+    collections::{BTreeMap, HashMap, HashSet},
+    sync::{LazyLock, Mutex, PoisonError},
+};
+
+/// A link's spawner name; args: its project's id, then (while restoring, `mark_ancestors`) the projects it is in
+pub const SPAWNER: &str = "link";
+/// A link that would have been inside its own project
+pub const BROKEN_SPAWNER: &str = "broken_link";
+const BROKEN_LABEL: &str = "Link replaced to break cycle";
+
+/// Projects some link has loaded
+static LOADED: LazyLock<Mutex<HashSet<ProjectId>>> = LazyLock::new(Default::default);
+/// What was last written for each project, so unchanged ones aren't written again
+static WRITTEN: LazyLock<Mutex<HashMap<ProjectId, (ProjectMeta, SavedTree)>>> =
+    LazyLock::new(Default::default);
+
+pub fn store() -> Option<ProjectStore> {
+    projects_path().map(ProjectStore::new)
+}
+
+/// A loaded project, held by its work space's applet; dropping it unloads the project
+#[derive(Debug)]
+pub struct Loaded(ProjectId);
+impl Loaded {
+    /// `None` if another link already loaded it
+    fn take(id: ProjectId) -> Option<Self> {
+        LOADED
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .insert(id)
+            .then_some(Self(id))
+    }
+
+    pub const fn id(&self) -> ProjectId {
+        self.0
+    }
+}
+impl Drop for Loaded {
+    fn drop(&mut self) {
+        LOADED
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .remove(&self.0);
+    }
+}
+
+/// A link to `id`, with its work space if loaded
+pub fn saved(id: ProjectId, inner: Option<SavedTree>) -> SavedApplet {
+    SavedApplet::Spawner {
+        name: SPAWNER.to_string(),
+        args: vec![id.to_string()],
+        inner: inner.map(Box::new),
+    }
+}
+
+/// The project a saved link is to
+pub fn target(saved: &SavedApplet) -> Option<ProjectId> {
+    match saved {
+        SavedApplet::Spawner { name, args, .. } if name == SPAWNER => args.first()?.parse().ok(),
+        _ => None,
+    }
+}
+
+/// The project's name in the store
+pub fn name(id: ProjectId) -> Option<String> {
+    Some(store()?.load_meta(id)?.name)
+}
+
+/// `flush`es every saved applet in the tree
+pub fn flush_tree(tree: &mut SavedTree) {
+    flush_tree_with(tree, &mut write);
+}
+
+/// Writes a saved link's work space (and its project's name, directory, icon, color) to the store and takes it
+/// out, leaving the link alone; also those of links inside it (eg in a group)
+pub fn flush(saved: &mut SavedApplet) {
+    flush_with(saved, &mut write);
+}
+
+type Write<'a> = &'a mut dyn FnMut(ProjectId, ProjectMeta, SavedTree);
+
+fn flush_tree_with(tree: &mut SavedTree, write: Write) {
+    if let Some(main) = &mut tree.main {
+        flush_with(main, write);
+    }
+    for child in &mut tree.children {
+        flush_tree_with(child, write);
+    }
+}
+
+fn flush_with(saved: &mut SavedApplet, write: Write) {
+    let SavedApplet::Spawner { name, args, inner } = saved else {
+        return;
+    };
+    let Some(contents) = inner.as_deref_mut() else {
+        return;
+    };
+    flush_tree_with(contents, write);
+    if name != SPAWNER {
+        return;
+    }
+    let Some(id) = args.first().and_then(|id| id.parse().ok()) else {
+        return;
+    };
+    args.truncate(1);
+    let mut workspace = *inner.take().unwrap();
+    let meta = ProjectMeta {
+        name: workspace.label.take().unwrap_or_default(),
+        directory: workspace.directory.take(),
+        icon: workspace.icon.take(),
+        color: workspace.color.take(),
+    };
+    write(id, meta, workspace);
+}
+
+fn write(id: ProjectId, meta: ProjectMeta, workspace: SavedTree) {
+    let mut written = WRITTEN.lock().unwrap_or_else(PoisonError::into_inner);
+    if written.get(&id) == Some(&(meta.clone(), workspace.clone())) {
+        return;
+    }
+    let Some(store) = store() else {
+        return;
+    };
+    let result = store
+        .save_meta(id, &meta)
+        .and_then(|()| store.save_workspace(id, &workspace));
+    match result {
+        Ok(()) => {
+            written.insert(id, (meta, workspace));
+        }
+        Err(err) => log::warn!("Couldn't save project {id}: {err}"),
+    }
+}
+
+/// Before restoring a work space inside `ancestors` (innermost first): its links to them become broken links,
+/// the others learn them (args after the id), through groups but not other links
+pub fn mark_ancestors(tree: &mut SavedTree, ancestors: &[ProjectId]) {
+    if let Some(main) = &mut tree.main {
+        match target(main) {
+            Some(id) if ancestors.contains(&id) => *main = broken(),
+            Some(_) => {
+                if let SavedApplet::Spawner { args, .. } = main {
+                    args.truncate(1);
+                    args.extend(ancestors.iter().map(ToString::to_string));
+                }
+            }
+            None => {
+                if let SavedApplet::Spawner {
+                    inner: Some(inner), ..
+                } = main
+                {
+                    mark_ancestors(inner, ancestors);
+                }
+            }
+        }
+    }
+    for child in &mut tree.children {
+        mark_ancestors(child, ancestors);
+    }
+}
+
+fn broken() -> SavedApplet {
+    SavedApplet::Spawner {
+        name: BROKEN_SPAWNER.to_string(),
+        args: Vec::new(),
+        inner: None,
+    }
+}
+
+/// Loads the project (from `inner` if given, else the store) unless a link already did: then a placeholder
+fn load(args: &[&str], inner: Option<SavedTree>) -> Option<NodularAppletInitializer> {
+    let mut ids = args.iter().map(|id| id.parse::<ProjectId>().ok());
+    let id = ids.next()??;
+    let ancestors: Vec<ProjectId> = ids.flatten().collect();
+    if ancestors.contains(&id) {
+        return Some(session::placeholder(broken(), BROKEN_LABEL.to_string()));
+    }
+    let Some(loaded) = Loaded::take(id) else {
+        let label = format!(
+            "{} is open elsewhere",
+            name(id).unwrap_or_else(|| id.to_string())
+        );
+        return Some(session::placeholder(saved(id, None), label));
+    };
+    let mut contents = if let Some(inner) = inner {
+        inner
+    } else {
+        let store = store()?;
+        let meta = store.load_meta(id)?;
+        SavedTree {
+            label: Some(meta.name),
+            directory: meta.directory,
+            icon: meta.icon,
+            color: meta.color,
+            ..store.load_workspace(id).unwrap_or_default()
+        }
+    };
+    let within: Vec<ProjectId> = std::iter::once(id).chain(ancestors).collect();
+    mark_ancestors(&mut contents, &within);
+    Some(GroupApplet::project(loaded, contents))
+}
+
+/// Lets saved links (and broken ones) be made again
+pub fn register(registry: &mut BTreeMap<String, AppletSpawner>) {
+    registry.insert(SPAWNER.to_string(), spawner());
+    registry.insert(BROKEN_SPAWNER.to_string(), broken_spawner());
+}
+
+fn spawner() -> AppletSpawner {
+    struct Spawner;
+    impl AppletSpawnerTrait for Spawner {
+        fn create_initializer(&self, args: &[&str]) -> Option<NodularAppletInitializer> {
+            load(args, None)
+        }
+
+        fn restore_initializer(
+            &self,
+            args: &[&str],
+            inner: SavedTree,
+        ) -> Option<NodularAppletInitializer> {
+            load(args, Some(inner))
+        }
+
+        fn duplicate(&self) -> AppletSpawner {
+            Box::new(Self)
+        }
+    }
+    Box::new(Spawner)
+}
+
+fn broken_spawner() -> AppletSpawner {
+    struct Spawner;
+    impl AppletSpawnerTrait for Spawner {
+        fn create_initializer(&self, _args: &[&str]) -> Option<NodularAppletInitializer> {
+            Some(session::placeholder(broken(), BROKEN_LABEL.to_string()))
+        }
+
+        fn duplicate(&self) -> AppletSpawner {
+            Box::new(Self)
+        }
+    }
+    Box::new(Spawner)
+}

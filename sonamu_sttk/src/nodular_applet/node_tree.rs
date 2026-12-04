@@ -4,7 +4,7 @@ use crate::{
         NodeRequest, NodularAppletInitializer,
         group_applet::GroupApplet,
         history::{self, Closed},
-        swipe,
+        project_link, swipe,
         traversal::Traversal,
         treeview::{Menu, MenuEvent, MenuItem, node_items},
     },
@@ -1152,8 +1152,10 @@ impl NodeTree {
                 self.send_event(id, StandardEvent::CloseRequest);
                 saved
             }
-            Some(saved) => {
+            Some(mut saved) => {
                 self.send_event(id, StandardEvent::Deactivate);
+                // a link's project is saved to the store, to be loaded from there when it wakes
+                project_link::flush(&mut saved);
                 saved
             }
             None => return,
@@ -1721,13 +1723,15 @@ impl NodeTree {
     /// Remembers the node, if its main saves, to restore it (`restore_closed`).
     /// Its ancestors end at this tree's root (the root completes them, `history::complete_ancestors`).
     fn record_closed(&self, id: NodeId) {
-        let Some(saved) = self.nodes[id]
+        let Some(mut saved) = self.nodes[id]
             .main
             .as_ref()
             .and_then(|main| main.get_treeview().saved)
         else {
             return;
         };
+        // a closed link's project is saved to the store (and restored from there)
+        project_link::flush(&mut saved);
         self.record(id, saved, Vec::new());
     }
 
@@ -4048,7 +4052,7 @@ fn icon(saved: Option<&SavedApplet>) -> Option<String> {
             name,
             inner: Some(contents),
             ..
-        } if GroupApplet::is_spawner(name) => {
+        } if GroupApplet::is_spawner(name) || name == project_link::SPAWNER => {
             return contents.icon.clone().or(Some(GROUP_ICON.to_string()));
         }
         SavedApplet::Spawner { name, .. } => match name.as_str() {

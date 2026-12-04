@@ -32,6 +32,7 @@ pub mod history;
 mod history_view;
 pub mod node_holder;
 pub mod node_tree;
+pub mod project_link;
 pub mod root_node_applet;
 pub mod status_bar;
 pub mod swipe;

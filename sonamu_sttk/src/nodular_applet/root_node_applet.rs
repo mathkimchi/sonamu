@@ -8,6 +8,7 @@ use crate::{
         history_view::{HistoryAction, HistoryPointer, HistoryResponse},
         node_holder::{NodeHolder, client_spawners},
         node_tree::{AttachClient, NodeId, NodeTree, SpawnClient},
+        project_link,
         swipe::{Settle, Strip, Swipe},
         traversal::{self, Traversal},
         treeview::{
@@ -510,8 +511,10 @@ impl RootNodeApplet {
             return;
         }
         self.remember_screen_focus();
+        let mut tree = self.holder.tree.save();
+        project_link::flush_tree(&mut tree);
         let session = Session {
-            tree: self.holder.tree.save(),
+            tree,
             monitor_focus: self.monitor_focus.clone(),
             brightness: self.brightness.clone(),
             screen_focus: Vec::new(),
@@ -665,6 +668,7 @@ impl RootNodeApplet {
         for name in [GroupApplet::SPAWNER, GroupApplet::OLD_SPAWNER] {
             applet_spawner_registry.insert(name.to_string(), GroupApplet::get_applet_spawner());
         }
+        project_link::register(&mut applet_spawner_registry);
         // Super+? opens it
         applet_spawner_registry.insert("help".to_string(), ManPageApplet::get_applet_spawner());
         for (name, spawner) in &applet_spawner_registry {

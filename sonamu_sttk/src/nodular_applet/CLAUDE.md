@@ -24,6 +24,13 @@
 - `frames_itself` (published): a group showing panes isn't framed by its holder; its tree frames its panes. Not when its tree leaves a lone pane unframed (`always_frame` off, `NodeTree::frames_panes`, #159): then the holder frames it.
 - Gaps: dissolving inside the file manager drops contents; panes in an unfocused group still draw focused borders; dissolving with a pending pluck/place inside loses the answer; each nesting level adds an ack round trip.
 
+## Links (#112, `nodular_applet/project_link.rs`)
+
+- A link's node holds a stored project's work space (`project_store`): a `GroupApplet` with `project: Some(Loaded)`, saved as `link [id]` with its tree as inner. Closing closes it (no dissolving).
+- `flush` (root's session save, `NodeTree::deactivate`, `record_closed`) writes a link's inner to the store (`project.json` from its root's label/directory/icon/color, the rest `workspace.json`; unchanged ones skipped, `WRITTEN`) and strips it; a stripped link loads from the store.
+- One link loads a project (`LOADED`); others show a placeholder ("open elsewhere"). Restoring a work space gives its links the projects it's in (args after the id, `mark_ancestors`); a link to one of those becomes `broken_link` ("Link replaced to break cycle").
+- Gaps: one live view per project (no per-link views yet); a link woken inside its own project shows "open elsewhere", not broken.
+
 ## Focus
 
 - Each node: `FocusIndex::Here` (focus ends at it: inside its main, else the node's selector) or `Child(i)`. Path built bottom-up; `Here` appends the main's published focus. No separate "selected" state (#145).
