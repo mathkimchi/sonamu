@@ -32,6 +32,7 @@ pub mod history;
 mod history_view;
 pub mod node_holder;
 pub mod node_tree;
+pub mod project_host;
 pub mod project_link;
 pub mod project_manager;
 pub mod root_node_applet;
@@ -470,6 +471,11 @@ impl AppletContext {
     pub fn get_applet_spawners(&self) -> BTreeMap<String, AppletSpawner> {
         self.applet_spawners.read().unwrap().clone()
     }
+    /// For clients it runs outside its own loop (eg a project's host)
+    pub(crate) fn applet_spawner_registry(&self) -> AppletSpawnerRegistry {
+        Arc::clone(&self.applet_spawners)
+    }
+
     pub fn find_applet_spawner(&self, name: &str) -> Option<AppletSpawner> {
         self.applet_spawners.read().unwrap().get(name).cloned()
     }

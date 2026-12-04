@@ -1,3 +1,6 @@
+// `project_host`'s hosts hold `SharedState<UITree>`s, whose `Sync` goes deep into wgpu types
+#![recursion_limit = "256"]
+
 pub mod command_hub;
 pub mod creatable_applet;
 pub mod man_page;

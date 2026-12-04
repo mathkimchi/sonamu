@@ -7,7 +7,7 @@ use crate::{
         NodularAppletInitializer, StandardApplet, WrapInitializer,
         node_holder::NodeHolder,
         node_tree::{AttachClient, GROUP_ICON, NodeId, NodeTree, SpawnClient, root_label_mut},
-        project_link,
+        project_link::{self, WorldParent},
         project_manager::ProjectManagerApplet,
     },
     project_store::ProjectId,
@@ -194,7 +194,7 @@ pub struct GroupApplet {
     /// Its contents were given back, so its tree is empty
     dissolved: bool,
     /// A stored project's work space (#112): its node is a link, closing it closes it
-    project: Option<project_link::Loaded>,
+    project: Option<ProjectId>,
     /// A project's overview shows its parent, itself and its descendants below the new rows, unless collapsed (`h`)
     hierarchy: Hierarchy,
     name: String,
@@ -292,10 +292,7 @@ impl GroupApplet {
         Self::restoring(contents, None)
     }
 
-    fn restoring(
-        mut contents: SavedTree,
-        project: Option<project_link::Loaded>,
-    ) -> NodularAppletInitializer {
+    fn restoring(mut contents: SavedTree, project: Option<ProjectId>) -> NodularAppletInitializer {
         NodularAppletInitializer::holding_children(move |hook| {
             let name = contents.label.take().unwrap_or_else(|| LABEL.to_string());
             let directory = contents.directory.take();
@@ -314,8 +311,8 @@ impl GroupApplet {
     }
 
     /// A stored project's work space (`project_link`), its look on `contents`' root
-    pub fn project(loaded: project_link::Loaded, contents: SavedTree) -> NodularAppletInitializer {
-        Self::restoring(contents, Some(loaded))
+    pub fn project(id: ProjectId, contents: SavedTree) -> NodularAppletInitializer {
+        Self::restoring(contents, Some(id))
     }
 
     /// Makes a group again around placed contents (`NodeTree::restore_closed`), with the look saved in `inner`
@@ -500,7 +497,7 @@ impl GroupApplet {
             return;
         }
         self.hierarchy.read = Some(Instant::now());
-        let lines = hierarchy_lines(project.id());
+        let lines = hierarchy_lines(*project);
         if lines != self.hierarchy.lines {
             self.hierarchy.lines = lines;
             self.hook.damage_window();
@@ -753,11 +750,9 @@ impl GroupApplet {
                 return;
             }
             New::Group => Self::empty(self.holder.directory.clone()),
-            New::Project => ProjectManagerApplet::initializer(
-                self.project
-                    .as_ref()
-                    .map_or(ProjectId::ROOT, project_link::Loaded::id),
-            ),
+            New::Project => {
+                ProjectManagerApplet::initializer(self.project.unwrap_or(ProjectId::ROOT))
+            }
         };
         if let Some(id) = self.holder.tree.add_child(root, initializer) {
             self.holder.tree.focus(id, true);
@@ -1516,7 +1511,7 @@ impl StandardApplet for GroupApplet {
         contents.icon.clone_from(&self.icon);
         contents.color = self.color;
         Some(match &self.project {
-            Some(project) => project_link::saved(project.id(), Some(contents)),
+            Some(project) => project_link::saved(*project, Some(contents)),
             None => session::saved_with_inner(Self::SPAWNER, Vec::new(), contents),
         })
     }
@@ -1589,8 +1584,13 @@ impl StandardApplet for GroupApplet {
         if std::mem::take(&mut self.holder.quit) {
             self.hook.quit();
         }
-        if let (Some(project), Some(uid)) = (&self.project, self.hook.uid()) {
-            project.set_node(uid);
+        // a project's tree is its work space; a group's is in the world its node is in
+        let parent = match self.project {
+            Some(project) => Some(WorldParent::Project(project)),
+            None => self.hook.uid().map(WorldParent::Node),
+        };
+        if let Some(parent) = parent {
+            project_link::set_world_parent(self.holder.tree.world_id(), parent);
         }
         self.holder.tree.update_view_root();
         if self.holder.tree.take_damage() {

@@ -1,10 +1,10 @@
-//! Links to stored projects (#112, `.claude/SESSIONS.md`). While loaded, a link's node holds the project's work
-//! space (a `GroupApplet` with its id), saved as `Spawner { SPAWNER, [id], inner }`; `flush` moves the inner tree
-//! to the store. A project is loaded by at most one link: others show a placeholder.
+//! Links to stored projects (#112, `.claude/SESSIONS.md`): a link's node is a view (`project_host::LinkView`) of its
+//! loaded project. Saved as `Spawner { SPAWNER, [id] }`; the project's work space (a `GroupApplet` with its id,
+//! saved with its tree as inner) goes to the store (`flush`). Also where nodes are (`inside`), to break cycles.
 
 use crate::{
     nodular_applet::{
-        AppletSpawner, AppletSpawnerTrait, NodularAppletInitializer, group_applet::GroupApplet,
+        AppletSpawner, AppletSpawnerTrait, NodularAppletInitializer, project_host::LinkView,
     },
     project_store::{ProjectId, ProjectMeta, ProjectStore, projects_path},
     session,
@@ -26,7 +26,7 @@ pub const BROKEN_SPAWNER: &str = "broken_link";
 const BROKEN_LABEL: &str = "Link replaced to break cycle";
 const ROOT_NAME: &str = "Root";
 
-/// Projects some link has loaded, with the link's node once known
+/// Loaded projects (`project_host`), with the node of the link used last once known
 static LOADED: LazyLock<Mutex<HashMap<ProjectId, Option<NodeUid>>>> =
     LazyLock::new(Default::default);
 /// What was last written for each project, so unchanged ones aren't written again
@@ -37,41 +37,102 @@ pub fn store() -> Option<ProjectStore> {
     projects_path().map(ProjectStore::new)
 }
 
-/// A loaded project, held by its work space's applet; dropping it unloads the project
-#[derive(Debug)]
-pub struct Loaded(ProjectId);
-impl Loaded {
-    /// `None` if another link already loaded it
-    fn take(id: ProjectId) -> Option<Self> {
-        let mut loaded = LOADED.lock().unwrap_or_else(PoisonError::into_inner);
-        (!loaded.contains_key(&id)).then(|| {
-            loaded.insert(id, None);
-            Self(id)
-        })
-    }
-
-    /// Its link is this node
-    pub fn set_node(&self, uid: NodeUid) {
-        LOADED
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .insert(self.0, Some(uid));
-    }
-
-    pub const fn id(&self) -> ProjectId {
-        self.0
-    }
-}
-impl Drop for Loaded {
-    fn drop(&mut self) {
-        LOADED
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .remove(&self.0);
-    }
+/// What holds a world (a tree of nodes): a project (its work space; the root's world is the root project's), or
+/// the node whose applet holds it (eg a group's)
+#[derive(Debug, Clone, Copy)]
+pub enum WorldParent {
+    Project(ProjectId),
+    Node(NodeUid),
 }
 
-/// Whether a link loaded the project, and its node if known
+/// Where nodes are, for `inside`
+#[derive(Default)]
+struct Worlds {
+    /// Each node's world (`NodeTree::world_id`)
+    node_world: HashMap<NodeUid, u64>,
+    parents: HashMap<u64, WorldParent>,
+    /// Links' nodes, with their projects
+    links: HashMap<NodeUid, ProjectId>,
+}
+static WORLDS: LazyLock<Mutex<Worlds>> = LazyLock::new(Default::default);
+
+fn worlds() -> std::sync::MutexGuard<'static, Worlds> {
+    WORLDS.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// The node is in the world now
+pub fn enter_world(uid: NodeUid, world: u64) {
+    worlds().node_world.insert(uid, world);
+}
+
+pub fn leave_world(uid: NodeUid) {
+    worlds().node_world.remove(&uid);
+}
+
+pub fn set_world_parent(world: u64, parent: WorldParent) {
+    worlds().parents.insert(world, parent);
+}
+
+pub fn forget_world(world: u64) {
+    worlds().parents.remove(&world);
+}
+
+/// The node is a link to the project (`None`: no longer)
+pub fn set_link(uid: NodeUid, project: Option<ProjectId>) {
+    let mut worlds = worlds();
+    match project {
+        Some(project) => worlds.links.insert(uid, project),
+        None => worlds.links.remove(&uid),
+    };
+}
+
+/// Whether the node is in the project's work space: up through the worlds it's in, and every link showing a project
+/// on the way (a link in its own project would show it inside itself, without end)
+pub fn inside(uid: NodeUid, project: ProjectId) -> bool {
+    let worlds = worlds();
+    let mut stack = vec![uid];
+    let mut seen = Vec::new();
+    while let Some(uid) = stack.pop() {
+        let Some(parent) = worlds
+            .node_world
+            .get(&uid)
+            .and_then(|world| worlds.parents.get(world))
+        else {
+            continue;
+        };
+        match *parent {
+            WorldParent::Node(holder) => stack.push(holder),
+            WorldParent::Project(id) if id == project => return true,
+            WorldParent::Project(id) if !seen.contains(&id) => {
+                seen.push(id);
+                stack.extend(
+                    (worlds.links.iter())
+                        .filter(|&(_, &target)| target == id)
+                        .map(|(&link, _)| link),
+                );
+            }
+            WorldParent::Project(_) => {}
+        }
+    }
+    false
+}
+
+/// The project is loaded, with the node of the link used last if known
+pub(crate) fn set_loaded(id: ProjectId, node: Option<NodeUid>) {
+    LOADED
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .insert(id, node);
+}
+
+pub(crate) fn set_unloaded(id: ProjectId) {
+    LOADED
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .remove(&id);
+}
+
+/// Whether the project is loaded, and the node of the link used last if known
 pub fn loaded(id: ProjectId) -> Option<Option<NodeUid>> {
     LOADED
         .lock()
@@ -251,38 +312,41 @@ fn broken() -> SavedApplet {
     }
 }
 
-/// Loads the project (from `inner` if given, else the store) unless a link already did: then a placeholder
+/// A link to the project, loading it (from `inner` if given, else the store) unless it is.
+/// Args after its id: the projects it is in (`mark_ancestors`), so a link to one of them is broken instead.
 fn load(args: &[&str], inner: Option<SavedTree>) -> Option<NodularAppletInitializer> {
     let mut ids = args.iter().map(|id| id.parse::<ProjectId>().ok());
     let id = ids.next()??;
     let ancestors: Vec<ProjectId> = ids.flatten().collect();
     // the root project's work space is the world, which everything is in
     if id == ProjectId::ROOT || ancestors.contains(&id) {
-        return Some(session::placeholder(broken(), BROKEN_LABEL.to_string()));
+        return Some(broken_initializer());
     }
-    let Some(loaded) = Loaded::take(id) else {
-        let label = format!(
-            "{} is open elsewhere",
-            name(id).unwrap_or_else(|| id.to_string())
-        );
-        return Some(session::placeholder(saved(id, None), label));
+    let contents = move || {
+        let mut contents = inner.or_else(|| load_contents(id))?;
+        let within: Vec<ProjectId> = std::iter::once(id).chain(ancestors).collect();
+        mark_ancestors(&mut contents, &within);
+        Some(contents)
     };
-    let mut contents = if let Some(inner) = inner {
-        inner
-    } else {
-        let store = store()?;
-        let meta = store.load_meta(id)?;
-        SavedTree {
-            label: Some(meta.name),
-            directory: meta.directory,
-            icon: meta.icon,
-            color: meta.color,
-            ..store.load_workspace(id).unwrap_or_default()
-        }
-    };
-    let within: Vec<ProjectId> = std::iter::once(id).chain(ancestors).collect();
-    mark_ancestors(&mut contents, &within);
-    Some(GroupApplet::project(loaded, contents))
+    Some(LinkView::initializer(id, contents))
+}
+
+/// The project's work space in the store, its look on its root
+fn load_contents(id: ProjectId) -> Option<SavedTree> {
+    let store = store()?;
+    let meta = store.load_meta(id)?;
+    Some(SavedTree {
+        label: Some(meta.name),
+        directory: meta.directory,
+        icon: meta.icon,
+        color: meta.color,
+        ..store.load_workspace(id).unwrap_or_default()
+    })
+}
+
+/// In place of a link that would be in its own project
+pub fn broken_initializer() -> NodularAppletInitializer {
+    session::placeholder(broken(), BROKEN_LABEL.to_string())
 }
 
 /// A new link to the project (placed by the project manager)
@@ -322,7 +386,7 @@ fn broken_spawner() -> AppletSpawner {
     struct Spawner;
     impl AppletSpawnerTrait for Spawner {
         fn create_initializer(&self, _args: &[&str]) -> Option<NodularAppletInitializer> {
-            Some(session::placeholder(broken(), BROKEN_LABEL.to_string()))
+            Some(broken_initializer())
         }
 
         fn duplicate(&self) -> AppletSpawner {
@@ -335,6 +399,7 @@ fn broken_spawner() -> AppletSpawner {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::nodular_applet::group_applet::GroupApplet;
 
     fn id(n: u64) -> ProjectId {
         format!("{n:016x}").parse().unwrap()

@@ -115,6 +115,11 @@ impl ClientHandle {
         self.event_queue.send(event).map_err(|err| err.0)
     }
 
+    /// Its published state, for another thread to show it too (eg links to a project, #112); readers ack themselves
+    pub fn shared(&self) -> (SharedState<UITree>, SharedState<Treeview>) {
+        (self.surface.clone(), self.treeview.clone())
+    }
+
     pub fn get_surface(&self) -> UITree {
         self.get_and_ack(&self.surface)
     }

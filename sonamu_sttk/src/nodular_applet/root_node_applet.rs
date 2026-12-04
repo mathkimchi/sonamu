@@ -8,7 +8,8 @@ use crate::{
         history_view::{HistoryAction, HistoryPointer, HistoryResponse},
         node_holder::{NodeHolder, client_spawners},
         node_tree::{NodeId, NodeTree},
-        project_link,
+        project_host,
+        project_link::{self, WorldParent},
         project_manager::{self, ProjectManagerApplet},
         swipe::{Settle, Strip, Swipe},
         traversal::{self, Traversal},
@@ -519,6 +520,7 @@ impl RootNodeApplet {
             return;
         }
         self.remember_screen_focus();
+        project_host::save_all();
         let mut tree = self.holder.tree.save();
         match &self.saving.projects {
             Some(projects) => project_link::save_root(projects, std::mem::take(&mut tree)),
@@ -690,16 +692,11 @@ impl RootNodeApplet {
         );
         let saved_session = saving.session.as_deref().and_then(session::load);
         history::load();
-        let tree = match saved_world(saved_session.as_ref(), saving.projects.as_ref()) {
-            Some(world_tree) => {
-                let mut tree = NodeTree::restore(world_tree, spawn_client, attach_client, world);
-                if let Some(saved) = &saved_session {
-                    restore_old_focus(&mut tree, saved);
-                }
-                tree
-            }
+        let mut tree = match saved_world(saved_session.as_ref(), saving.projects.as_ref()) {
+            Some(world_tree) => NodeTree::restore(world_tree, spawn_client, attach_client, world),
             None => NodeTree::new(root_initializer, spawn_client, attach_client, world),
         };
+        root_world(&mut tree, saved_session.as_ref());
         let monitor_focus = saved_session
             .as_ref()
             .map_or_default(|saved| saved.monitor_focus.clone());
@@ -2282,6 +2279,14 @@ fn register_own_spawners(registry: &mut BTreeMap<String, AppletSpawner>) {
         ProjectManagerApplet::get_applet_spawner(),
     );
     registry.insert("help".to_string(), ManPageApplet::get_applet_spawner());
+}
+
+/// The world is the root project's work space (for `project_link::inside`), focused as an old session was
+fn root_world(tree: &mut NodeTree, saved: Option<&Session>) {
+    project_link::set_world_parent(tree.world_id(), WorldParent::Project(ProjectId::ROOT));
+    if let Some(saved) = saved {
+        restore_old_focus(tree, saved);
+    }
 }
 
 /// The world from the root project's work space (#112), else (saved before projects) the session's

@@ -38,7 +38,12 @@ use sonamu_ui::{
     ui_element::{Style, UIElement, UITree, font_size},
     ui_event::{KeySymbol, MouseEvent, MouseEventKind, PinchPhase, UIEvent},
 };
-use std::{cell::Cell, collections::HashMap, time::Instant};
+use std::{
+    cell::Cell,
+    collections::HashMap,
+    sync::atomic::{AtomicU64, Ordering},
+    time::Instant,
+};
 
 #[derive(Debug, Clone, Copy)]
 enum FocusIndex {
@@ -135,6 +140,8 @@ pub struct NodeTree {
     attach_client: AttachClient,
     /// Where commands for its nodes go (`command::register`): the holder's thread
     world: World,
+    /// Tells its nodes' world apart (`project_link::enter_world`)
+    world_id: u64,
     /// Set when the tree changed in a way that needs a redraw
     damaged: bool,
     /// A standard keybind pressed on the selected node (in the treeview selector), for the holder to do as if from it
@@ -199,9 +206,16 @@ pub struct NodeTree {
 impl Drop for NodeTree {
     fn drop(&mut self) {
         for node in self.nodes.values() {
-            command::unregister(node.uid);
+            unregister(node.uid);
         }
+        project_link::forget_world(self.world_id);
     }
+}
+
+/// The node is gone: no more commands for it
+fn unregister(uid: NodeUid) {
+    command::unregister(uid);
+    project_link::leave_world(uid);
 }
 
 /// A press in the zoom-out view (`NodeTree::zoom_button`)
@@ -395,6 +409,10 @@ impl NodeTree {
             spawn_client,
             attach_client,
             world,
+            world_id: {
+                static NEXT: AtomicU64 = AtomicU64::new(0);
+                NEXT.fetch_add(1, Ordering::Relaxed)
+            },
             damaged: true,
             keybind_request: None,
             view_root: NodeId::default(),
@@ -431,6 +449,11 @@ impl NodeTree {
         tree
     }
 
+    /// What its world is to `project_link` (whose parent its holder sets)
+    pub const fn world_id(&self) -> u64 {
+        self.world_id
+    }
+
     pub const fn root(&self) -> NodeId {
         self.root
     }
@@ -439,6 +462,7 @@ impl NodeTree {
     fn register(&self, id: NodeId) {
         let node = &self.nodes[id];
         command::register(node.uid, self.world.clone());
+        project_link::enter_world(node.uid, self.world_id);
         if let Some(main) = &node.main {
             main.send_event(StandardEvent::NodeUid(node.uid));
         }
@@ -950,7 +974,7 @@ impl NodeTree {
             self.view_root = new;
         }
         let old = self.nodes.remove(id).unwrap();
-        command::unregister(old.uid);
+        unregister(old.uid);
         for &child in &old.children {
             self.nodes[child].parent = Some(new);
         }
@@ -969,7 +993,7 @@ impl NodeTree {
             }
             (None, &[only]) => {
                 if let Some(removed) = self.nodes.remove(new) {
-                    command::unregister(removed.uid);
+                    unregister(removed.uid);
                 }
                 self.nodes[only].parent = None;
                 self.root = only;
@@ -1931,7 +1955,7 @@ impl NodeTree {
         }
         self.record_closed(id);
         let closed = self.nodes.remove(id).unwrap();
-        command::unregister(closed.uid);
+        unregister(closed.uid);
         sonamu_script::emit("close", vec![Value::Node(closed.uid)]);
         for &orphan in &closed.children {
             self.nodes[orphan].parent = Some(parent_id);
@@ -3922,7 +3946,7 @@ impl NodeTree {
     fn window(&self, panes: &[Pane], focused: Option<NodeId>, screen: usize) -> UITree {
         let settings = settings::get();
         // the history view has the keys: no pane shows focus
-        let history_keys = sonamu_common::HISTORY_KEYS.load(std::sync::atomic::Ordering::Relaxed);
+        let history_keys = sonamu_common::HISTORY_KEYS.load(Ordering::Relaxed);
         let panes = panes
             .iter()
             .filter(|pane| self.nodes.contains_key(pane.node))
