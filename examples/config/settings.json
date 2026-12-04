@@ -36,6 +36,7 @@
       {"mods": ["logo", "shift"], "key": "n", "command": "spawn_browser_sibling"},
       {"mods": ["logo"], "key": "w", "command": "close"},
       {"mods": ["logo"], "key": "g", "command": "wrap_group"},
+      {"mods": ["logo"], "key": "p", "command": "projects"},
       {"mods": ["logo"], "key": "f", "command": "toggle_half"},
       {"mods": ["logo"], "key": "r", "command": "restore_closed"}
     ],

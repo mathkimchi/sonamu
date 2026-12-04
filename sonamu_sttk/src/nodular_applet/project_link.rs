@@ -9,9 +9,12 @@ use crate::{
     project_store::{ProjectId, ProjectMeta, ProjectStore, projects_path},
     session,
 };
-use sonamu_common::sap::session::{SavedApplet, SavedTree};
+use sonamu_common::{
+    command::NodeUid,
+    sap::session::{SavedApplet, SavedTree},
+};
 use std::{
-    collections::{BTreeMap, HashMap, HashSet},
+    collections::{BTreeMap, HashMap},
     sync::{LazyLock, Mutex, PoisonError},
 };
 
@@ -22,8 +25,9 @@ pub const BROKEN_SPAWNER: &str = "broken_link";
 const BROKEN_LABEL: &str = "Link replaced to break cycle";
 const ROOT_NAME: &str = "Root";
 
-/// Projects some link has loaded
-static LOADED: LazyLock<Mutex<HashSet<ProjectId>>> = LazyLock::new(Default::default);
+/// Projects some link has loaded, with the link's node once known
+static LOADED: LazyLock<Mutex<HashMap<ProjectId, Option<NodeUid>>>> =
+    LazyLock::new(Default::default);
 /// What was last written for each project, so unchanged ones aren't written again
 static WRITTEN: LazyLock<Mutex<HashMap<ProjectId, (ProjectMeta, SavedTree)>>> =
     LazyLock::new(Default::default);
@@ -38,11 +42,19 @@ pub struct Loaded(ProjectId);
 impl Loaded {
     /// `None` if another link already loaded it
     fn take(id: ProjectId) -> Option<Self> {
+        let mut loaded = LOADED.lock().unwrap_or_else(PoisonError::into_inner);
+        (!loaded.contains_key(&id)).then(|| {
+            loaded.insert(id, None);
+            Self(id)
+        })
+    }
+
+    /// Its link is this node
+    pub fn set_node(&self, uid: NodeUid) {
         LOADED
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
-            .insert(id)
-            .then_some(Self(id))
+            .insert(self.0, Some(uid));
     }
 
     pub const fn id(&self) -> ProjectId {
@@ -56,6 +68,15 @@ impl Drop for Loaded {
             .unwrap_or_else(PoisonError::into_inner)
             .remove(&self.0);
     }
+}
+
+/// Whether a link loaded the project, and its node if known
+pub fn loaded(id: ProjectId) -> Option<Option<NodeUid>> {
+    LOADED
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .get(&id)
+        .copied()
 }
 
 /// A link to `id`, with its work space if loaded
@@ -239,6 +260,11 @@ fn load(args: &[&str], inner: Option<SavedTree>) -> Option<NodularAppletInitiali
     let within: Vec<ProjectId> = std::iter::once(id).chain(ancestors).collect();
     mark_ancestors(&mut contents, &within);
     Some(GroupApplet::project(loaded, contents))
+}
+
+/// A new link to the project (placed by the project manager)
+pub fn link(id: ProjectId) -> Option<NodularAppletInitializer> {
+    load(&[&id.to_string()], None)
 }
 
 /// Lets saved links (and broken ones) be made again

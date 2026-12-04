@@ -75,6 +75,31 @@ pub struct ProjectTree {
     pub children: Vec<Self>,
 }
 impl ProjectTree {
+    /// Takes the project out (`None`: not under the root), with its children or (`keep_children`) leaving them in
+    /// its place
+    fn remove(&mut self, id: ProjectId, keep_children: bool) -> Option<Self> {
+        let Some(index) = self.children.iter().position(|child| child.id == id) else {
+            return self
+                .children
+                .iter_mut()
+                .find_map(|child| child.remove(id, keep_children));
+        };
+        let removed = self.children.remove(index);
+        if keep_children {
+            self.children
+                .splice(index..index, removed.children.iter().cloned());
+        }
+        Some(removed)
+    }
+
+    /// Ids under it, depth first
+    pub fn descendants(&self) -> Vec<ProjectId> {
+        self.children
+            .iter()
+            .flat_map(|child| std::iter::once(child.id).chain(child.descendants()))
+            .collect()
+    }
+
     pub fn find_mut(&mut self, id: ProjectId) -> Option<&mut Self> {
         if self.id == id {
             return Some(self);
@@ -188,6 +213,34 @@ impl ProjectStore {
         });
         self.save_tree(tree)?;
         Ok(id)
+    }
+
+    /// Moves a project's folder to `.trash/`, with its sub-projects' (`with_children`) or moving them up to its
+    /// parent; saves `tree`
+    pub fn trash(
+        &self,
+        tree: &mut ProjectTree,
+        id: ProjectId,
+        with_children: bool,
+    ) -> io::Result<()> {
+        let Some(removed) = tree.remove(id, !with_children) else {
+            return Err(io::Error::new(io::ErrorKind::NotFound, "no such project"));
+        };
+        let trash = self.dir.join(".trash");
+        fs::create_dir_all(&trash)?;
+        let mut ids = vec![id];
+        if with_children {
+            ids.extend(removed.descendants());
+        }
+        for id in ids {
+            let to = trash.join(id.to_string());
+            let _ = fs::remove_dir_all(&to);
+            match fs::rename(self.folder(id), to) {
+                Err(err) if err.kind() != io::ErrorKind::NotFound => return Err(err),
+                _ => {}
+            }
+        }
+        self.save_tree(tree)
     }
 
     /// Ids of the project folders

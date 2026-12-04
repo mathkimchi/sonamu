@@ -5,7 +5,9 @@ use sonamu_common::{
 };
 use sonamu_ui::ui_event::UIEvent;
 
-use crate::nodular_applet::{AppletContext, NodeRequest, group_applet::GroupApplet};
+use crate::nodular_applet::{
+    AppletContext, NodeRequest, group_applet::GroupApplet, project_manager,
+};
 
 /// Tried in order when neither the settings nor `$TERMINAL` give an installed terminal
 const TERMINALS: [&str; 8] = [
@@ -179,6 +181,10 @@ pub const KEYBIND_COMMANDS: &[CommandSpec] = &[
         args: ArgKind::None,
     },
     CommandSpec {
+        name: "projects",
+        args: ArgKind::None,
+    },
+    CommandSpec {
         name: "toggle_half",
         args: ArgKind::None,
     },
@@ -277,6 +283,11 @@ pub fn standard_keybind(ui_event: &UIEvent) -> Option<KeybindCommand> {
         "spawn_terminal_sibling" => spawn("spawn_sibling", terminal()),
         "spawn_browser" => spawn("spawn", browser()),
         "spawn_browser_sibling" => spawn("spawn_sibling", browser()),
+        // the project manager, where new things go (#112)
+        "projects" => KeybindCommand {
+            name: "add_child".to_owned(),
+            args: vec![Value::String(project_manager::SPAWNER.to_owned())],
+        },
         "quit" | "wrap_group" | "close" | "toggle_half" | "spawn" | "spawn_sibling"
         | "swap_sibling" => KeybindCommand {
             args: args.into_iter().map(Value::from).collect(),

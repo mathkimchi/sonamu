@@ -1450,6 +1450,9 @@ impl StandardApplet for GroupApplet {
         if std::mem::take(&mut self.holder.quit) {
             self.hook.quit();
         }
+        if let (Some(project), Some(uid)) = (&self.project, self.hook.uid()) {
+            project.set_node(uid);
+        }
         self.holder.tree.update_view_root();
         if self.holder.tree.take_damage() {
             self.hook.damage_window();

@@ -9,6 +9,7 @@ use crate::{
         node_holder::{NodeHolder, client_spawners},
         node_tree::{AttachClient, NodeId, NodeTree, SpawnClient},
         project_link,
+        project_manager::{self, ProjectManagerApplet},
         swipe::{Settle, Strip, Swipe},
         traversal::{self, Traversal},
         treeview::{
@@ -2274,6 +2275,10 @@ fn register_own_spawners(registry: &mut BTreeMap<String, AppletSpawner>) {
         registry.insert(name.to_string(), GroupApplet::get_applet_spawner());
     }
     project_link::register(registry);
+    registry.insert(
+        project_manager::SPAWNER.to_string(),
+        ProjectManagerApplet::get_applet_spawner(),
+    );
     registry.insert("help".to_string(), ManPageApplet::get_applet_spawner());
 }
 
