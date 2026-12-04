@@ -8,7 +8,9 @@ use crate::{
         node_holder::NodeHolder,
         node_tree::{AttachClient, GROUP_ICON, NodeId, NodeTree, SpawnClient, root_label_mut},
         project_link,
+        project_manager::ProjectManagerApplet,
     },
+    project_store::ProjectId,
     session,
     standard_keybinds::{browser, terminal},
     ui::{
@@ -132,10 +134,13 @@ const MAX_OPTIONS: usize = 20;
 enum New {
     /// An empty group, in this one's directory
     Group,
+    /// A project selector (#112), making new projects under this project if it is one
+    Project,
     Program(fn() -> String),
 }
 /// Cells on a line that add to it: label, key, and what it adds
-const NEW_ROWS: [(&str, char, New); 3] = [
+const NEW_ROWS: [(&str, char, New); 4] = [
+    ("+ project  (p)", 'p', New::Project),
     ("+ group  (g)", 'g', New::Group),
     ("+ terminal  (t)", 't', New::Program(terminal)),
     ("+ browser  (b)", 'b', New::Program(browser)),
@@ -170,7 +175,7 @@ fn overview_rows() -> Rows {
 /// Closing it (`CloseRequest`, eg Ctrl+W on its node) gives its contents back to its node, which they replace.
 ///
 /// While focus is at its inner root, it shows an overview instead of its panes: its name (`r` renames it), its directory (`d` sets it),
-/// and rows that add to it (`NEW_ROWS`: a group, terminal or browser).
+/// and rows that add to it (`NEW_ROWS`: a project selector, group, terminal or browser).
 pub struct GroupApplet {
     holder: NodeHolder,
     hook: AppletContext,
@@ -638,6 +643,11 @@ impl GroupApplet {
                 return;
             }
             New::Group => Self::empty(self.holder.directory.clone()),
+            New::Project => ProjectManagerApplet::initializer(
+                self.project
+                    .as_ref()
+                    .map_or(ProjectId::ROOT, project_link::Loaded::id),
+            ),
         };
         if let Some(id) = self.holder.tree.add_child(root, initializer) {
             self.holder.tree.focus(id, true);

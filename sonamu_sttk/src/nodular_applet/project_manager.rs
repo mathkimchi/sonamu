@@ -4,7 +4,7 @@
 use crate::{
     nodular_applet::{
         AppletContext, AppletSpawner, AppletSpawnerTrait, NodeRequest, NodularAppletInitializer,
-        StandardApplet, project_link,
+        StandardApplet, node_tree::GROUP_ICON, project_link,
     },
     project_store::{ProjectId, ProjectMeta, ProjectStore, ProjectTree},
     standard_keybinds::handle_standard_keybinds,
@@ -17,6 +17,7 @@ use sonamu_common::{
     utils::tree::world_tree::WorldTree,
 };
 use sonamu_ui::{
+    color::Color,
     display_units::DisplayContainerSize,
     ui_element::{UIElement, UITree},
     ui_event::{KeyModifiers, KeySymbol, MouseEvent, MouseEventKind, UIEvent},
@@ -44,7 +45,9 @@ pub struct ProjectManagerApplet {
     hook: AppletContext,
     store: Option<ProjectStore>,
     tree: ProjectTree,
-    names: HashMap<ProjectId, String>,
+    metas: HashMap<ProjectId, ProjectMeta>,
+    /// New projects go under it (eg the project it was opened in), unless under the selected one (Ctrl+N)
+    parent: ProjectId,
     /// Typed text: shows the projects whose name has it (and their parents)
     filter: TextInput,
     rows: Vec<Row>,
@@ -59,13 +62,15 @@ pub struct ProjectManagerApplet {
     size: DisplayContainerSize,
 }
 impl ProjectManagerApplet {
-    pub fn initializer() -> NodularAppletInitializer {
-        NodularAppletInitializer::new(|hook| {
+    /// New projects go under `parent`
+    pub fn initializer(parent: ProjectId) -> NodularAppletInitializer {
+        NodularAppletInitializer::new(move |hook| {
             let mut manager = Self {
                 hook,
                 store: project_link::store(),
                 tree: ProjectTree::default(),
-                names: HashMap::new(),
+                metas: HashMap::new(),
+                parent,
                 filter: TextInput::new(String::new()),
                 rows: Vec::new(),
                 selected: 0,
@@ -84,8 +89,14 @@ impl ProjectManagerApplet {
     pub fn get_applet_spawner() -> AppletSpawner {
         struct Spawner;
         impl AppletSpawnerTrait for Spawner {
-            fn create_initializer(&self, _args: &[&str]) -> Option<NodularAppletInitializer> {
-                Some(ProjectManagerApplet::initializer())
+            /// Args: the project new ones go under (none: the root)
+            fn create_initializer(&self, args: &[&str]) -> Option<NodularAppletInitializer> {
+                let parent = match args {
+                    [] => ProjectId::ROOT,
+                    [parent] => parent.parse().ok()?,
+                    _ => return None,
+                };
+                Some(ProjectManagerApplet::initializer(parent))
             }
 
             fn duplicate(&self) -> AppletSpawner {
@@ -102,15 +113,16 @@ impl ProjectManagerApplet {
             return;
         };
         self.tree = store.load_tree();
-        self.names = self
+        self.metas = self
             .tree
             .descendants()
             .into_iter()
             .map(|id| {
-                let name = store
-                    .load_meta(id)
-                    .map_or_else(|| id.to_string(), |meta| meta.name);
-                (id, name)
+                let meta = store.load_meta(id).unwrap_or_else(|| ProjectMeta {
+                    name: id.to_string(),
+                    ..ProjectMeta::default()
+                });
+                (id, meta)
             })
             .collect();
         self.update_rows();
@@ -136,7 +148,7 @@ impl ProjectManagerApplet {
                 id: project.id,
                 depth,
             });
-            let matches = self.names[&project.id].to_lowercase().contains(filter);
+            let matches = self.metas[&project.id].name.to_lowercase().contains(filter);
             if self.push_rows(&project.children, depth + 1, filter) || matches {
                 any = true;
             } else {
@@ -203,7 +215,7 @@ impl ProjectManagerApplet {
         };
         match store.create(&mut self.tree, parent, &meta) {
             Ok(id) => {
-                self.names.insert(id, meta.name);
+                self.metas.insert(id, meta);
                 Some(id)
             }
             Err(err) => {
@@ -227,12 +239,12 @@ impl ProjectManagerApplet {
             return;
         };
         let meta = ProjectMeta {
-            name: name.clone(),
+            name,
             ..store.load_meta(id).unwrap_or_default()
         };
         match store.save_meta(id, &meta) {
             Ok(()) => {
-                self.names.insert(id, name);
+                self.metas.insert(id, meta);
             }
             Err(err) => self.message = Some(format!("Couldn't rename it: {err}")),
         }
@@ -303,7 +315,7 @@ impl ProjectManagerApplet {
             KeySymbol::Enter => match selected {
                 Some(id) => self.open(id),
                 None => {
-                    if let Some(id) = self.create(ProjectId::ROOT) {
+                    if let Some(id) = self.create(self.parent) {
                         self.open(id);
                     }
                 }
@@ -312,7 +324,7 @@ impl ProjectManagerApplet {
                 self.hook.request(NodeRequest::Close);
             }
             KeySymbol::Char('n') if modifiers.ctrl => {
-                if let Some(id) = self.create(selected.unwrap_or(ProjectId::ROOT)) {
+                if let Some(id) = self.create(selected.unwrap_or(self.parent)) {
                     self.filter = TextInput::new(String::new());
                     self.update_rows();
                     self.selected = self
@@ -320,14 +332,14 @@ impl ProjectManagerApplet {
                         .iter()
                         .position(|row| *row == self.row_of(id))
                         .unwrap_or(0);
-                    self.renaming = Some(TextInput::new(self.names[&id].clone()));
+                    self.renaming = Some(TextInput::new(self.metas[&id].name.clone()));
                 }
             }
             KeySymbol::Char('r') if modifiers.ctrl => match selected {
                 Some(id) if self.open_in(id, false) => {
                     self.message = Some("It's open: rename it in its overview (r)".to_string());
                 }
-                Some(id) => self.renaming = Some(TextInput::new(self.names[&id].clone())),
+                Some(id) => self.renaming = Some(TextInput::new(self.metas[&id].name.clone())),
                 None => {}
             },
             _ if modifiers.ctrl || modifiers.alt || modifiers.logo => {}
@@ -371,23 +383,27 @@ impl ProjectManagerApplet {
         }
     }
 
-    fn row_label(&self, row: Row) -> (f32, String) {
+    /// Its indent, text and (a project's) color
+    fn row_label(&self, row: Row) -> (f32, String, Option<Color>) {
         match row {
-            Row::New if self.filter.text.trim().is_empty() => (0.0, "+ New project".to_string()),
+            Row::New if self.filter.text.trim().is_empty() => {
+                (0.0, "+ New project".to_string(), None)
+            }
             Row::New => (
                 0.0,
                 format!("+ New project \u{201c}{}\u{201d}", self.filter.text.trim()),
+                None,
             ),
             Row::Project { id, depth } => {
+                let meta = &self.metas[&id];
+                let icon = meta.icon.clone().unwrap_or_else(|| GROUP_ICON.to_string());
                 let open = if project_link::loaded(id).is_some() {
                     "  \u{25cf}"
                 } else {
                     ""
                 };
-                (
-                    depth as f32 * ui::INDENT,
-                    format!("{}{open}", self.names[&id]),
-                )
+                let label = format!("{icon} {}{open}", meta.name);
+                (depth as f32 * ui::INDENT, label, meta.color)
             }
         }
     }
@@ -449,10 +465,10 @@ impl StandardApplet for ProjectManagerApplet {
         let shown = self.shown();
         for (index, &row) in self.rows.iter().enumerate().skip(self.scroll).take(shown) {
             let selected = index == self.selected;
-            let (indent, label) = self.row_label(row);
+            let (indent, label, color) = self.row_label(row);
             let label = match &self.renaming {
                 Some(renaming) if selected => renaming.element(true, &palette),
-                _ => ui::text(label, palette.fg),
+                _ => ui::text(label, color.map_or(palette.fg, ui::with_opacity)),
             };
             children.push(list.row(
                 index,
@@ -477,9 +493,14 @@ impl StandardApplet for ProjectManagerApplet {
     }
 
     fn save(&self) -> Option<SavedApplet> {
+        let args = if self.parent == ProjectId::ROOT {
+            Vec::new()
+        } else {
+            vec![self.parent.to_string()]
+        };
         Some(SavedApplet::Spawner {
             name: SPAWNER.to_string(),
-            args: Vec::new(),
+            args,
             inner: None,
         })
     }
