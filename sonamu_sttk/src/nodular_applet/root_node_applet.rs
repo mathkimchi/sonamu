@@ -16,6 +16,7 @@ use crate::{
             treeview_rows,
         },
     },
+    project_store::{ProjectId, ProjectStore},
     session,
     standard_keybinds::standard_keybind_request,
     ui,
@@ -64,6 +65,13 @@ const KEY_LEFTALT: u32 = 56;
 const KEY_RIGHTALT: u32 = 100;
 const KEY_DELETE: u32 = 111;
 
+/// Where the root saves: the session, and the world as the root project's work space (#112; else in the session)
+#[derive(Default)]
+pub struct Saving {
+    pub session: Option<PathBuf>,
+    pub projects: Option<ProjectStore>,
+}
+
 /// Holds the tree of nodes, is held by a Basic Applet runner (applet runner).
 ///
 /// Every applet in the tree is a client of this, on its own thread.
@@ -99,8 +107,7 @@ pub struct RootNodeApplet {
     view_path_focus: Option<WorldTreePath>,
     /// The applets' area's left edge and width, as last sent to them
     applet_area: [u32; 2],
-    /// Where the session is saved, if anywhere
-    session_path: Option<PathBuf>,
+    saving: Saving,
     /// The last one written, so unchanged ones aren't written again
     saved_session: Option<Session>,
     /// Each monitor's brightness, saved in the session (#158; set by the runner)
@@ -507,12 +514,15 @@ impl RootNodeApplet {
     fn save_session(&mut self) {
         self.complete_history();
         history::save();
-        if self.session_path.is_none() {
+        if self.saving.session.is_none() {
             return;
         }
         self.remember_screen_focus();
         let mut tree = self.holder.tree.save();
-        project_link::flush_tree(&mut tree);
+        match &self.saving.projects {
+            Some(projects) => project_link::save_root(projects, std::mem::take(&mut tree)),
+            None => project_link::flush_tree(&mut tree),
+        }
         let session = Session {
             tree,
             monitor_focus: self.monitor_focus.clone(),
@@ -525,7 +535,7 @@ impl RootNodeApplet {
         if self.saved_session.as_ref() == Some(&session) {
             return;
         }
-        let Some(path) = &self.session_path else {
+        let Some(path) = &self.saving.session else {
             return;
         };
         match session::write(path, &session) {
@@ -642,7 +652,7 @@ impl RootNodeApplet {
     fn new(
         root_initializer: NodularAppletInitializer,
         mut applet_spawner_registry: BTreeMap<String, AppletSpawner>,
-        session_path: Option<PathBuf>,
+        saving: Saving,
         surface: SharedState<UITree>,
         request_sender: Sender<StandardRequest>,
         event_loop: &LoopHandle<'static, Self>,
@@ -664,13 +674,7 @@ impl RootNodeApplet {
         });
         let echo_waker = Arc::clone(&repl_waker);
         sonamu_script::on_message(move || echo_waker());
-        // saved groups are made again by these
-        for name in [GroupApplet::SPAWNER, GroupApplet::OLD_SPAWNER] {
-            applet_spawner_registry.insert(name.to_string(), GroupApplet::get_applet_spawner());
-        }
-        project_link::register(&mut applet_spawner_registry);
-        // Super+? opens it
-        applet_spawner_registry.insert("help".to_string(), ManPageApplet::get_applet_spawner());
+        register_own_spawners(&mut applet_spawner_registry);
         for (name, spawner) in &applet_spawner_registry {
             command::declare(name, spawner.commands());
         }
@@ -683,10 +687,16 @@ impl RootNodeApplet {
                 root.handle_node_request(id, request);
             },
         );
-        let saved_session = session_path.as_deref().and_then(session::load);
+        let saved_session = saving.session.as_deref().and_then(session::load);
         history::load();
         let tree = match &saved_session {
-            Some(saved) => restore_tree(saved, spawn_client, attach_client, world),
+            Some(saved) => restore_tree(
+                saved,
+                saving.projects.as_ref(),
+                spawn_client,
+                attach_client,
+                world,
+            ),
             None => NodeTree::new(root_initializer, spawn_client, attach_client, world),
         };
         let monitor_focus = saved_session
@@ -723,7 +733,7 @@ impl RootNodeApplet {
             view_path: None,
             view_path_focus: None,
             applet_area: [0, 800],
-            session_path,
+            saving,
             saved_session,
             brightness,
             pointer_screen: None,
@@ -757,17 +767,16 @@ impl RootNodeApplet {
         root
     }
 
-    /// Restores the session at `session_path` if there is one (else starts with `root_initializer` at the root),
-    /// and keeps it saved there
+    /// Restores the session if there is one (else starts with `root_initializer` at the root), and keeps it saved
     pub fn get_initializer(
         root_initializer: NodularAppletInitializer,
         applet_spawner_registry: BTreeMap<String, AppletSpawner>,
-        session_path: Option<PathBuf>,
+        saving: Saving,
     ) -> Box<dyn RawClientInitializer> {
         struct Initializer {
             root_initializer: NodularAppletInitializer,
             applet_spawner_registry: BTreeMap<String, AppletSpawner>,
-            session_path: Option<PathBuf>,
+            saving: Saving,
         }
         impl RawClientInitializer for Initializer {
             fn init(
@@ -830,7 +839,7 @@ impl RootNodeApplet {
                 let mut root = RootNodeApplet::new(
                     self.root_initializer,
                     self.applet_spawner_registry,
-                    self.session_path,
+                    self.saving,
                     surface,
                     request_sender,
                     &event_loop.handle(),
@@ -848,7 +857,7 @@ impl RootNodeApplet {
         Box::new(Initializer {
             root_initializer,
             applet_spawner_registry,
-            session_path,
+            saving,
         })
     }
 
@@ -2259,13 +2268,31 @@ fn buffer_line(
 
 /// The saved tree, with focus from before monitors had names; else each monitor's comes once they're known
 /// (`set_screens`)
+/// The root's own applets: saved groups and links are made again by these, Super+? opens help
+fn register_own_spawners(registry: &mut BTreeMap<String, AppletSpawner>) {
+    for name in [GroupApplet::SPAWNER, GroupApplet::OLD_SPAWNER] {
+        registry.insert(name.to_string(), GroupApplet::get_applet_spawner());
+    }
+    project_link::register(registry);
+    registry.insert("help".to_string(), ManPageApplet::get_applet_spawner());
+}
+
+/// The world from the root project's work space (#112), else (saved before projects) the session
 fn restore_tree(
     saved: &Session,
+    projects: Option<&ProjectStore>,
     spawn_client: SpawnClient,
     attach_client: AttachClient,
     world: World,
 ) -> NodeTree {
-    let mut tree = NodeTree::restore(saved.tree.clone(), spawn_client, attach_client, world);
+    let world_tree = projects
+        .and_then(project_link::load_root)
+        .unwrap_or_else(|| {
+            let mut world_tree = saved.tree.clone();
+            project_link::mark_ancestors(&mut world_tree, &[ProjectId::ROOT]);
+            world_tree
+        });
+    let mut tree = NodeTree::restore(world_tree, spawn_client, attach_client, world);
     if saved.monitor_focus.is_empty() {
         match saved.screen_focus.first() {
             Some(chain) => tree.focus_chain(0, chain),
@@ -2309,7 +2336,7 @@ mod tests {
                 vec![tab("0", Vec::new()), tab("1", Vec::new())],
             )),
             BTreeMap::from([("tab".to_string(), Box::new(TabSpawner) as AppletSpawner)]),
-            None,
+            Saving::default(),
             surface,
             request_sender,
             &event_loop.handle(),
@@ -2661,7 +2688,7 @@ mod tests {
         let mut root = RootNodeApplet::new(
             GroupApplet::restorer(container(Some("p"), vec![tab("0", Vec::new())])),
             BTreeMap::from([("tab".to_string(), Box::new(TabSpawner) as AppletSpawner)]),
-            None,
+            Saving::default(),
             surface,
             request_sender,
             &event_loop.handle(),
@@ -2718,7 +2745,7 @@ mod tests {
             let mut root = RootNodeApplet::new(
                 GroupApplet::restorer(container(Some("p"), children)),
                 BTreeMap::from([("tab".to_string(), Box::new(TabSpawner) as AppletSpawner)]),
-                None,
+                Saving::default(),
                 surface.clone(),
                 request_sender,
                 &event_loop.handle(),
@@ -2788,7 +2815,10 @@ mod tests {
                     ],
                 )),
                 BTreeMap::from([("tab".to_string(), Box::new(TabSpawner) as AppletSpawner)]),
-                Some(session.clone()),
+                Saving {
+                    session: Some(session.clone()),
+                    projects: None,
+                },
                 SharedState::new(StateKind::Surface, UITree::leaf(UIElement::Nothing)),
                 request_sender,
                 &event_loop.handle(),
@@ -2890,7 +2920,7 @@ mod tests {
                 vec![tab("pointed 0", Vec::new()), tab("pointed 1", Vec::new())],
             )),
             BTreeMap::from([("tab".to_string(), Box::new(TabSpawner) as AppletSpawner)]),
-            None,
+            Saving::default(),
             SharedState::new(StateKind::Surface, UITree::leaf(UIElement::Nothing)),
             request_sender,
             &event_loop.handle(),
@@ -2951,7 +2981,7 @@ mod tests {
                 (0..3).map(|i| tab(&i.to_string(), Vec::new())).collect(),
             )),
             BTreeMap::from([("tab".to_string(), Box::new(TabSpawner) as AppletSpawner)]),
-            None,
+            Saving::default(),
             SharedState::new(StateKind::Surface, UITree::leaf(UIElement::Nothing)),
             request_sender,
             &event_loop.handle(),
@@ -3004,7 +3034,7 @@ mod tests {
         let mut root = RootNodeApplet::new(
             GroupApplet::restorer(container(Some("p"), vec![outer, tab("0", Vec::new())])),
             BTreeMap::from([("tab".to_string(), Box::new(TabSpawner) as AppletSpawner)]),
-            None,
+            Saving::default(),
             surface,
             request_sender,
             &event_loop.handle(),

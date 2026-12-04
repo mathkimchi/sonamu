@@ -8,9 +8,10 @@ use sonamu_sttk::{
     man_page::ManPageApplet,
     nodular_applet::{
         group_applet::GroupApplet,
-        root_node_applet::{self, RootNodeApplet},
+        root_node_applet::{self, RootNodeApplet, Saving},
         status_bar::applet::StatusBarApplet,
     },
+    project_store::{self, ProjectStore},
     session,
 };
 use std::collections::BTreeMap;
@@ -51,7 +52,10 @@ fn main() {
                     SettingsEditorApplet::get_applet_spawner(),
                 ),
             ]),
-            session::session_path(),
+            Saving {
+                session: session::session_path(),
+                projects: project_store::projects_path().map(ProjectStore::new),
+            },
         ),
         StatusBarApplet::get_initializer(),
         root_node_applet::is_keybind,

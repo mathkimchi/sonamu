@@ -20,6 +20,7 @@ pub const SPAWNER: &str = "link";
 /// A link that would have been inside its own project
 pub const BROKEN_SPAWNER: &str = "broken_link";
 const BROKEN_LABEL: &str = "Link replaced to break cycle";
+const ROOT_NAME: &str = "Root";
 
 /// Projects some link has loaded
 static LOADED: LazyLock<Mutex<HashSet<ProjectId>>> = LazyLock::new(Default::default);
@@ -85,7 +86,7 @@ pub fn flush_tree(tree: &mut SavedTree) {
 }
 
 /// Writes a saved link's work space (and its project's name, directory, icon, color) to the store and takes it
-/// out, leaving the link alone; also those of links inside it (eg in a group)
+/// out, leaving the link alone (`[id]`); also those of links inside it (eg in a group)
 pub fn flush(saved: &mut SavedApplet) {
     flush_with(saved, &mut write);
 }
@@ -105,6 +106,10 @@ fn flush_with(saved: &mut SavedApplet, write: Write) {
     let SavedApplet::Spawner { name, args, inner } = saved else {
         return;
     };
+    if name == SPAWNER {
+        // the projects it's in are only for restoring (`mark_ancestors`)
+        args.truncate(1);
+    }
     let Some(contents) = inner.as_deref_mut() else {
         return;
     };
@@ -115,7 +120,6 @@ fn flush_with(saved: &mut SavedApplet, write: Write) {
     let Some(id) = args.first().and_then(|id| id.parse().ok()) else {
         return;
     };
-    args.truncate(1);
     let mut workspace = *inner.take().unwrap();
     let meta = ProjectMeta {
         name: workspace.label.take().unwrap_or_default(),
@@ -127,13 +131,16 @@ fn flush_with(saved: &mut SavedApplet, write: Write) {
 }
 
 fn write(id: ProjectId, meta: ProjectMeta, workspace: SavedTree) {
+    if let Some(store) = store() {
+        write_to(&store, id, meta, workspace);
+    }
+}
+
+fn write_to(store: &ProjectStore, id: ProjectId, meta: ProjectMeta, workspace: SavedTree) {
     let mut written = WRITTEN.lock().unwrap_or_else(PoisonError::into_inner);
     if written.get(&id) == Some(&(meta.clone(), workspace.clone())) {
         return;
     }
-    let Some(store) = store() else {
-        return;
-    };
     let result = store
         .save_meta(id, &meta)
         .and_then(|()| store.save_workspace(id, &workspace));
@@ -143,6 +150,27 @@ fn write(id: ProjectId, meta: ProjectMeta, workspace: SavedTree) {
         }
         Err(err) => log::warn!("Couldn't save project {id}: {err}"),
     }
+}
+
+/// The root project's work space is the world (the root's tree); its links' projects are saved too
+pub fn save_root(store: &ProjectStore, mut world: SavedTree) {
+    flush_tree_with(&mut world, &mut |id, meta, workspace| {
+        write_to(store, id, meta, workspace);
+    });
+    let meta = store
+        .load_meta(ProjectId::ROOT)
+        .unwrap_or_else(|| ProjectMeta {
+            name: ROOT_NAME.to_string(),
+            ..ProjectMeta::default()
+        });
+    write_to(store, ProjectId::ROOT, meta, world);
+}
+
+/// The world saved by `save_root`, ready to restore
+pub fn load_root(store: &ProjectStore) -> Option<SavedTree> {
+    let mut world = store.load_workspace(ProjectId::ROOT)?;
+    mark_ancestors(&mut world, &[ProjectId::ROOT]);
+    Some(world)
 }
 
 /// Before restoring a work space inside `ancestors` (innermost first): its links to them become broken links,

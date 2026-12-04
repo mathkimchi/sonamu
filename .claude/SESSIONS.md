@@ -3,6 +3,7 @@
 Sonamu owns the session (apps' own restore should be off).
 
 - Form (`sap/session.rs`): `Session { tree: SavedTree, monitor_focus, brightness, side_view }` (`side_view`: the pinned `SideView`, `tree` or `history`; sessions from before it have `treeview_pinned`, read by `Session::pinned`, no longer written) (`brightness`: by monitor name, #158, `sonamu_sar/CLAUDE.md`); `SavedApplet` = `Spawner { name, args, inner }` or `Wl(SavedWl { argv, cwd, app_id, title, running })`. Inner trees (groups, file manager documents) go in `inner` (`saved_with_inner`, `AppletSpawnerTrait::restore_initializer`).
+- World (#112): with a store (`RootNodeApplet::Saving::projects`), `tree` is left empty and the world is the root project's `workspace.json` (`project_link::{save_root, load_root}`); a session saved before falls back to its `tree`. Links in it are restored knowing they're in the root (`mark_ancestors`).
 - Publishing: every applet publishes `StandardApplet::save()` as `Treeview::saved` (`None` leaves the node out). Spawner names in each `save` must match `sonamu_sde/src/main.rs`. Saved paths are absolute.
 - Writing (`RootNodeApplet::save_session`): every 2 s if changed, and before quit; atomic. `$SONAMU_SESSION` (empty: none), else `$XDG_STATE_HOME/sonamu/session.json`. Unparsable → `.json.bad`. No session: an empty group with the help.
 - Node ids (#158): `SavedTree::id` is the node's `NodeUid`, kept on restore; random (`NodeUid::new`), so files loaded in any order don't collide; none for applet-owned inner nodes (eg file manager documents).
