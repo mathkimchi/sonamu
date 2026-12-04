@@ -1,0 +1,217 @@
+//! Projects on disk, one folder each (#112, see `.claude/SESSIONS.md`). Not used yet.
+
+use crate::session::{load_json, write_json};
+use serde::{Deserialize, Deserializer, Serialize, Serializer};
+use sonamu_common::sap::session::SavedTree;
+use std::{
+    collections::BTreeSet,
+    fmt, fs,
+    hash::{BuildHasher, RandomState},
+    io,
+    path::PathBuf,
+    str::FromStr,
+    time::SystemTime,
+};
+
+/// `$SONAMU_PROJECTS` (set but empty: none), else `$XDG_DATA_HOME/sonamu/projects` (`~/.local/share` by default)
+pub fn projects_path() -> Option<PathBuf> {
+    if let Some(path) = std::env::var_os("SONAMU_PROJECTS") {
+        return (!path.is_empty()).then(|| path.into());
+    }
+    let data = std::env::var_os("XDG_DATA_HOME")
+        .filter(|dir| !dir.is_empty())
+        .map(PathBuf::from)
+        .or_else(|| {
+            std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".local/share"))
+        })?;
+    Some(data.join("sonamu/projects"))
+}
+
+/// Random, written as 16 lowercase hex digits (also its folder's name)
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Default)]
+pub struct ProjectId(u64);
+impl ProjectId {
+    /// Reserved for the root project
+    pub const ROOT: Self = Self(0);
+
+    fn random() -> Self {
+        Self(RandomState::new().hash_one(SystemTime::now()))
+    }
+}
+impl fmt::Display for ProjectId {
+    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
+        write!(f, "{:016x}", self.0)
+    }
+}
+impl FromStr for ProjectId {
+    type Err = ();
+
+    fn from_str(text: &str) -> Result<Self, ()> {
+        let hex = text.len() == 16 && text.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'));
+        hex.then(|| u64::from_str_radix(text, 16).ok())
+            .flatten()
+            .map(Self)
+            .ok_or(())
+    }
+}
+impl Serialize for ProjectId {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.collect_str(self)
+    }
+}
+impl<'de> Deserialize<'de> for ProjectId {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let text = String::deserialize(deserializer)?;
+        text.parse()
+            .map_err(|()| serde::de::Error::custom(format!("not a project id: {text}")))
+    }
+}
+
+/// `tree.json`: the projects' hierarchy, the only place parents are kept; its root is `ProjectId::ROOT`
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct ProjectTree {
+    pub id: ProjectId,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub children: Vec<Self>,
+}
+impl ProjectTree {
+    pub fn find_mut(&mut self, id: ProjectId) -> Option<&mut Self> {
+        if self.id == id {
+            return Some(self);
+        }
+        self.children
+            .iter_mut()
+            .find_map(|child| child.find_mut(id))
+    }
+}
+
+/// `<id>/project.json`: what `SavedTree::{label, directory, icon, color}` hold on a project's inner root
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct ProjectMeta {
+    pub name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub directory: Option<PathBuf>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub icon: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub color: Option<sonamu_ui::color::Color>,
+}
+
+/// The projects folder (`projects_path`): `tree.json`, then `<id>/project.json` and `<id>/workspace.json` (its
+/// `SavedTree`). Writes are atomic; unparsable files are moved aside (`.json.bad`).
+pub struct ProjectStore {
+    dir: PathBuf,
+}
+impl ProjectStore {
+    pub fn new(dir: PathBuf) -> Self {
+        Self { dir }
+    }
+
+    fn folder(&self, id: ProjectId) -> PathBuf {
+        self.dir.join(id.to_string())
+    }
+
+    fn tree_path(&self) -> PathBuf {
+        self.dir.join("tree.json")
+    }
+
+    /// Ids without a folder are dropped (their children move up); folders not in it are adopted by the root.
+    /// None: just the root.
+    pub fn load_tree(&self) -> ProjectTree {
+        let path = self.tree_path();
+        let mut tree: ProjectTree = load_json(&path).unwrap_or_default();
+        if tree.id != ProjectId::ROOT {
+            log::warn!("{} has no root project", path.display());
+            let _ = fs::rename(&path, path.with_extension("json.bad"));
+            tree = ProjectTree::default();
+        }
+        let mut folders = self.folders();
+        folders.remove(&ProjectId::ROOT);
+        tree.children = keep_found(std::mem::take(&mut tree.children), &mut folders);
+        tree.children
+            .extend(folders.into_iter().map(|id| ProjectTree {
+                id,
+                children: Vec::new(),
+            }));
+        tree
+    }
+
+    pub fn save_tree(&self, tree: &ProjectTree) -> io::Result<()> {
+        write_json(&self.tree_path(), tree)
+    }
+
+    pub fn load_meta(&self, id: ProjectId) -> Option<ProjectMeta> {
+        load_json(&self.folder(id).join("project.json"))
+    }
+
+    pub fn save_meta(&self, id: ProjectId, meta: &ProjectMeta) -> io::Result<()> {
+        write_json(&self.folder(id).join("project.json"), meta)
+    }
+
+    pub fn load_workspace(&self, id: ProjectId) -> Option<SavedTree> {
+        load_json(&self.folder(id).join("workspace.json"))
+    }
+
+    pub fn save_workspace(&self, id: ProjectId, workspace: &SavedTree) -> io::Result<()> {
+        write_json(&self.folder(id).join("workspace.json"), workspace)
+    }
+
+    /// A new project (its folder and `project.json`) as `parent`'s last child; saves `tree`
+    pub fn create(
+        &self,
+        tree: &mut ProjectTree,
+        parent: ProjectId,
+        meta: &ProjectMeta,
+    ) -> io::Result<ProjectId> {
+        let Some(parent) = tree.find_mut(parent) else {
+            return Err(io::Error::new(
+                io::ErrorKind::NotFound,
+                "no such parent project",
+            ));
+        };
+        fs::create_dir_all(&self.dir)?;
+        let id = loop {
+            let id = ProjectId::random();
+            if id == ProjectId::ROOT {
+                continue;
+            }
+            match fs::create_dir(self.folder(id)) {
+                Ok(()) => break id,
+                Err(err) if err.kind() != io::ErrorKind::AlreadyExists => return Err(err),
+                Err(_) => {}
+            }
+        };
+        self.save_meta(id, meta)?;
+        parent.children.push(ProjectTree {
+            id,
+            children: Vec::new(),
+        });
+        self.save_tree(tree)?;
+        Ok(id)
+    }
+
+    /// Ids of the project folders
+    fn folders(&self) -> BTreeSet<ProjectId> {
+        let Ok(entries) = fs::read_dir(&self.dir) else {
+            return BTreeSet::new();
+        };
+        entries
+            .flatten()
+            .filter(|entry| entry.file_type().is_ok_and(|kind| kind.is_dir()))
+            .filter_map(|entry| entry.file_name().to_str()?.parse().ok())
+            .collect()
+    }
+}
+
+/// Keeps the nodes whose id is in `found` (taking it out, so a repeated id is dropped); others give way to their
+/// children
+fn keep_found(nodes: Vec<ProjectTree>, found: &mut BTreeSet<ProjectId>) -> Vec<ProjectTree> {
+    nodes
+        .into_iter()
+        .flat_map(|mut node| {
+            let kept = found.remove(&node.id);
+            node.children = keep_found(std::mem::take(&mut node.children), found);
+            if kept { vec![node] } else { node.children }
+        })
+        .collect()
+}

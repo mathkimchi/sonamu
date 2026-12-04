@@ -9,6 +9,7 @@ use crate::{
     standard_keybinds::standard_keybind_request,
     ui,
 };
+use serde::{Serialize, de::DeserializeOwned};
 use sonamu_common::{
     sap::{
         packets::{AwaitedWl, StandardEvent},
@@ -44,18 +45,29 @@ pub fn session_path() -> Option<PathBuf> {
 
 /// `None` if there is none. One that can't be read is moved aside (`.bad`), so the next save doesn't overwrite it.
 pub fn load(path: &Path) -> Option<Session> {
+    load_json(path)
+}
+
+/// Through a temporary file, so a crash mid-write keeps the old one
+pub fn write(path: &Path, session: &Session) -> io::Result<()> {
+    write_json(path, session)
+}
+
+/// `None` if there is none. One that can't be parsed is moved aside (`.json.bad`), so the next save doesn't
+/// overwrite it.
+pub fn load_json<T: DeserializeOwned>(path: &Path) -> Option<T> {
     let text = match fs::read_to_string(path) {
         Ok(text) => text,
         Err(err) if err.kind() == io::ErrorKind::NotFound => return None,
         Err(err) => {
-            log::warn!("Couldn't read the session {}: {err}", path.display());
+            log::warn!("Couldn't read {}: {err}", path.display());
             return None;
         }
     };
     match serde_json::from_str(&text) {
-        Ok(session) => Some(session),
+        Ok(value) => Some(value),
         Err(err) => {
-            log::warn!("Couldn't parse the session {}: {err}", path.display());
+            log::warn!("Couldn't parse {}: {err}", path.display());
             let _ = fs::rename(path, path.with_extension("json.bad"));
             None
         }
@@ -63,12 +75,12 @@ pub fn load(path: &Path) -> Option<Session> {
 }
 
 /// Through a temporary file, so a crash mid-write keeps the old one
-pub fn write(path: &Path, session: &Session) -> io::Result<()> {
+pub fn write_json<T: Serialize + ?Sized>(path: &Path, value: &T) -> io::Result<()> {
     if let Some(dir) = path.parent() {
         fs::create_dir_all(dir)?;
     }
     let temporary = path.with_extension("json.tmp");
-    fs::write(&temporary, serde_json::to_string_pretty(session)?)?;
+    fs::write(&temporary, serde_json::to_string_pretty(value)?)?;
     fs::rename(temporary, path)
 }
 
