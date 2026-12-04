@@ -234,7 +234,8 @@ fn load(args: &[&str], inner: Option<SavedTree>) -> Option<NodularAppletInitiali
     let mut ids = args.iter().map(|id| id.parse::<ProjectId>().ok());
     let id = ids.next()??;
     let ancestors: Vec<ProjectId> = ids.flatten().collect();
-    if ancestors.contains(&id) {
+    // the root project's work space is the world, which everything is in
+    if id == ProjectId::ROOT || ancestors.contains(&id) {
         return Some(session::placeholder(broken(), BROKEN_LABEL.to_string()));
     }
     let Some(loaded) = Loaded::take(id) else {
