@@ -378,4 +378,28 @@ mod tests {
         assert_eq!(store.load_meta(ProjectId(1)), None);
         assert!(store.folder(ProjectId(1)).join("project.json.bad").exists());
     }
+
+    /// Deleting moves the folder to the trash; its sub-projects move up, or go too
+    #[test]
+    fn trash_keeps_or_takes_sub_projects() {
+        let store = store("trash");
+        let mut tree = store.load_tree();
+        let meta = ProjectMeta::default();
+        let a = store.create(&mut tree, ProjectId::ROOT, &meta).unwrap();
+        let b = store.create(&mut tree, a, &meta).unwrap();
+        let c = store.create(&mut tree, b, &meta).unwrap();
+
+        store.trash(&mut tree, a, false).unwrap();
+        let mut b_tree = leaf(b);
+        b_tree.children.push(leaf(c));
+        assert_eq!(tree.children, vec![b_tree]);
+        assert!(store.dir.join(".trash").join(a.to_string()).exists());
+        assert_eq!(store.load_tree(), tree);
+
+        store.trash(&mut tree, b, true).unwrap();
+        assert_eq!(tree.children, Vec::new());
+        assert!(!store.folder(c).exists());
+        assert_eq!(store.load_tree(), tree);
+        assert!(store.trash(&mut tree, b, true).is_err());
+    }
 }
