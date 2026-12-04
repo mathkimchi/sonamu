@@ -88,7 +88,9 @@
       {"mods": ["ctrl", "logo"], "key": "left", "command": "swipe", "args": ["left"]},
       {"mods": ["ctrl", "logo"], "key": "right", "command": "swipe", "args": ["right"]},
       {"mods": ["ctrl", "logo"], "key": "up", "command": "swipe", "args": ["up"]},
-      {"mods": ["ctrl", "logo"], "key": "down", "command": "swipe", "args": ["down"]}
+      {"mods": ["ctrl", "logo"], "key": "down", "command": "swipe", "args": ["down"]},
+      {"mods": ["ctrl", "logo"], "key": "page_up", "command": "traverse", "args": ["select"]},
+      {"mods": ["ctrl", "logo"], "key": "page_down", "command": "traverse", "args": ["enter"]}
     ]
   },
   "restore_programs": [],
