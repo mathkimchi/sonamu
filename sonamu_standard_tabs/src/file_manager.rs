@@ -58,9 +58,9 @@ enum Pane {
     Document,
 }
 
-/// An element of its inner tree, selected in its own treeview selector
+/// An element of its inner tree, eg selected in its own treeview selector
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Selected {
+enum Element {
     /// The file manager itself (its inner root)
     Root,
     Document(usize),
@@ -130,14 +130,17 @@ pub struct FileManagerApplet {
     scroll: usize,
     /// Mouse scrolling not yet a row
     scrolled: ui::ScrollSteps,
-    /// Only the header (toggle button and title) shows, and the document takes the width under it
-    list_collapsed: bool,
+    /// Only the header (toggle button and title) shows, and the document takes the width under it.
+    /// `None` until the toggle is clicked: collapsed while focus is on a document
+    list_collapsed: Option<bool>,
+    /// Whether the documents were last sized for a collapsed list
+    sized_collapsed: bool,
 
     documents: Vec<Document>,
     active: Option<usize>,
     pane: Pane,
     /// `Some` while selecting an element of its inner tree (traversing), rather than taking input in `pane`
-    selecting: Option<Selected>,
+    selecting: Option<Element>,
     /// Shown instead of the header until the next key (eg a file that can't be opened)
     status: Option<String>,
     /// `root` is the directory of the tree it is in (eg a project's), rather than one it was given
@@ -171,7 +174,8 @@ impl CreatableNodularApplet<PathBuf> for FileManagerApplet {
             selected: 0,
             scroll: 0,
             scrolled: ui::ScrollSteps::default(),
-            list_collapsed: false,
+            list_collapsed: None,
+            sized_collapsed: false,
             documents: Vec::new(),
             active: None,
             pane: Pane::Files,
@@ -262,9 +266,36 @@ impl FileManagerApplet {
         (self.size.width as f32 * LIST_SPLIT).to_px()
     }
 
+    /// The element focus is on
+    fn page(&self) -> Element {
+        match (self.selecting, self.active) {
+            (Some(selecting), _) => selecting,
+            (None, Some(index)) if self.pane == Pane::Document => Element::Document(index),
+            _ => Element::Root,
+        }
+    }
+
+    /// The element at `path` in its inner tree
+    fn page_at(&self, path: &WorldTreePath) -> Option<Element> {
+        match *path.0.as_slice() {
+            [] => Some(Element::Root),
+            [Step::Child(index)] if index < self.documents.len() => Some(Element::Document(index)),
+            _ => None,
+        }
+    }
+
+    fn collapsed_on(&self, page: Element) -> bool {
+        self.list_collapsed
+            .unwrap_or(matches!(page, Element::Document(_)))
+    }
+
+    fn is_list_collapsed(&self) -> bool {
+        self.collapsed_on(self.page())
+    }
+
     /// Left of the document body: under the list's header when it is collapsed
     fn body_left(&self) -> u32 {
-        if self.list_collapsed {
+        if self.is_list_collapsed() {
             0
         } else {
             self.list_width()
@@ -309,12 +340,22 @@ impl FileManagerApplet {
         }
     }
 
+    /// Resizes the documents if the list collapsed or expanded since
+    fn fit_documents(&mut self) {
+        let collapsed = self.is_list_collapsed();
+        if collapsed != self.sized_collapsed {
+            self.sized_collapsed = collapsed;
+            self.resize_documents();
+        }
+    }
+
     fn toggle_list(&mut self) {
-        self.list_collapsed = !self.list_collapsed;
-        self.resize_documents();
-        if self.list_collapsed {
+        let collapsed = !self.is_list_collapsed();
+        self.list_collapsed = Some(collapsed);
+        if collapsed {
             self.set_pane(Pane::Document);
         }
+        self.fit_documents();
     }
 
     /// Selects the next entry (`down`) or the previous one
@@ -528,18 +569,58 @@ impl FileManagerApplet {
 
     /// What the document area shows: the previewed file's document, else the active one;
     /// `Err` shows a note instead
+    /// The swipe and the pages it is between (`page_at`)
+    fn swiped_pages(&self) -> Option<(&SwipeView, Element, Option<Element>)> {
+        let swipe = self.swipe.as_ref()?;
+        let to = match &swipe.to {
+            Some(to) => Some(self.page_at(to)?),
+            None => None,
+        };
+        Some((swipe, self.page_at(&swipe.from)?, to))
+    }
+
     /// The swipe and the documents it is between, if it is between documents (not eg the file manager itself)
     fn swiped_documents(&self) -> Option<(&SwipeView, &Document, Option<&Document>)> {
-        let swipe = self.swipe.as_ref()?;
-        let document = |path: &WorldTreePath| match path.0.as_slice() {
-            &[Step::Child(index)] => self.documents.get(index),
-            _ => None,
+        let document = |page| match page {
+            Element::Document(index) => Some(&self.documents[index]),
+            Element::Root => None,
         };
-        let to = match &swipe.to {
+        let (swipe, from, to) = self.swiped_pages()?;
+        let to = match to {
             Some(to) => Some(document(to)?),
             None => None,
         };
-        Some((swipe, document(&swipe.from)?, to))
+        Some((swipe, document(from)?, to))
+    }
+
+    /// The whole file manager with focus on `page`
+    fn render_page(&self, size: DisplayContainerSize, page: Element) -> UITree {
+        let collapsed = self.collapsed_on(page);
+        let list_width = self.list_width() as f32;
+        let list_height = if collapsed {
+            row_height()
+        } else {
+            size.height as f32
+        };
+        let body_left = if collapsed { 0.0 } else { list_width };
+        let documents_width = size.width as f32 - body_left;
+        UITree::new_styled(
+            // the page brought in by a swipe covers the other
+            UIElement::Backgrounded(ui::bg(&self.palette)),
+            Style::absolute([0.0, 0.0], [size.width as f32, size.height as f32]),
+            vec![
+                UITree::new_styled(
+                    UIElement::Nothing,
+                    Style::absolute([0.0, 0.0], [list_width, list_height]),
+                    vec![self.render_list(list_width, collapsed)],
+                ),
+                UITree::new_styled(
+                    UIElement::Nothing,
+                    Style::absolute([body_left, 0.0], [documents_width, size.height as f32]),
+                    vec![self.render_documents(documents_width, list_width - body_left, page)],
+                ),
+            ],
+        )
     }
 
     fn shown_document(&self) -> Result<&Document, &'static str> {
@@ -611,7 +692,8 @@ impl FileManagerApplet {
     }
 
     /// Tells the active document whether it has the keys, and the node which wl surface does
-    fn send_document_focus(&self) {
+    fn send_document_focus(&mut self) {
+        self.fit_documents();
         let has_keys = self.pane == Pane::Document && self.selecting.is_none();
         if let Some(document) = self.active_document() {
             document
@@ -629,8 +711,8 @@ impl FileManagerApplet {
     }
 
     /// Starts or stops selecting in its own selector
-    fn set_selecting(&mut self, selecting: Option<Selected>) {
-        if let Some(Selected::Document(index)) = selecting {
+    fn set_selecting(&mut self, selecting: Option<Element>) {
+        if let Some(Element::Document(index)) = selecting {
             self.set_active(Some(index));
         }
         self.selecting = selecting;
@@ -639,11 +721,11 @@ impl FileManagerApplet {
     }
 
     /// Enter: takes input in the selected element (the file list, or a document)
-    fn confirm(&mut self, selected: Selected) {
+    fn confirm(&mut self, selected: Element) {
         self.selecting = None;
         match selected {
-            Selected::Root => self.set_pane(Pane::Files),
-            Selected::Document(index) => {
+            Element::Root => self.set_pane(Pane::Files),
+            Element::Document(index) => {
                 self.set_active(Some(index));
                 self.set_pane(Pane::Document);
             }
@@ -651,13 +733,13 @@ impl FileManagerApplet {
     }
 
     /// A key in its own selector (its root, then one document per child); traversal keys are the root's
-    fn handle_selector_key(&mut self, selected: Selected, key: KeySymbol, ui_event: UIEvent) {
+    fn handle_selector_key(&mut self, selected: Element, key: KeySymbol, ui_event: UIEvent) {
         // on the selected element: a document closes here, the rest is the file manager's node's
         if let Some(request) = standard_keybind_request(&ui_event) {
             match (selected, request) {
-                (Selected::Document(index), NodeRequest::Close) => {
+                (Element::Document(index), NodeRequest::Close) => {
                     self.close_document(index);
-                    self.set_selecting(Some(Selected::Root));
+                    self.set_selecting(Some(Element::Root));
                 }
                 (_, request) => self.hook.request(request),
             }
@@ -766,7 +848,9 @@ impl FileManagerApplet {
         let list_width = f64::from(self.list_width());
         let [x, y] = mouse_event.position;
         let in_header = y < f64::from(row_height());
-        let in_list = x < list_width && (in_header || !self.list_collapsed);
+        let in_list = x < list_width && (in_header || !self.is_list_collapsed());
+        // before a press collapses the list
+        let body_left = f64::from(self.body_left());
 
         let row = (in_list && !in_header)
             .then(|| self.list_rows().row_at(y))
@@ -779,8 +863,7 @@ impl FileManagerApplet {
                 self.set_pane(Pane::Document);
             }
             if let Some(document) = self.active_document() {
-                mouse_event.position =
-                    [x - f64::from(self.body_left()), y - f64::from(row_height())];
+                mouse_event.position = [x - body_left, y - f64::from(row_height())];
                 document
                     .handle
                     .send_event(StandardEvent::UIEvent(UIEvent::Mouse(mouse_event)));
@@ -812,8 +895,8 @@ impl FileManagerApplet {
         }
     }
 
-    fn render_list(&self, width: f32) -> UITree {
-        let toggle = if self.list_collapsed { '▴' } else { '▾' };
+    fn render_list(&self, width: f32, collapsed: bool) -> UITree {
+        let toggle = if collapsed { '▴' } else { '▾' };
         let header_row = Rows::with_height(0.0, row_height());
         // the clickable area (`handle_mouse`)
         let toggle = header_row
@@ -835,7 +918,7 @@ impl FileManagerApplet {
             Some(ui::bg(&settings::get().palette)),
             vec![toggle, title],
         );
-        if self.list_collapsed {
+        if collapsed {
             return UITree::new_styled(UIElement::Nothing, Style::full_size(), vec![header]);
         }
         let list_rows = self.list_rows();
@@ -903,8 +986,13 @@ impl FileManagerApplet {
         )
     }
 
-    /// The open documents' names (right of `header_left`), then the active document
-    fn render_documents(&self, width: f32, header_left: f32) -> UITree {
+    /// The open documents' names (right of `header_left`), then the document `page` shows (focus's if it's the
+    /// file manager itself)
+    fn render_documents(&self, width: f32, header_left: f32, page: Element) -> UITree {
+        let highlighted = match page {
+            Element::Document(index) => Some(index),
+            Element::Root => self.active,
+        };
         let header = match &self.status {
             Some(status) => vec![(status.clone(), settings::ERROR)],
             None if self.documents.is_empty() => vec![(
@@ -917,7 +1005,7 @@ impl FileManagerApplet {
                 .enumerate()
                 .map(|(index, document)| {
                     let name = document.handle.get_treeview().tree.get_root_value().clone();
-                    let color = if Some(index) == self.active {
+                    let color = if Some(index) == highlighted {
                         self.palette.accent
                     } else {
                         self.palette.inactive
@@ -933,8 +1021,15 @@ impl FileManagerApplet {
             vec![header_row.text(ui::spans(header), PAD, width - header_left)],
         );
 
-        let size = self.document_size();
-        let body = if let Some((swipe, from, to)) = self.swiped_documents() {
+        let size = DisplayContainerSize::new(
+            width.to_px(),
+            self.size.height.saturating_sub(row_height().to_px()),
+        );
+        let body = if let Element::Document(index) = page
+            && page != self.page()
+        {
+            self.documents[index].handle.get_surface()
+        } else if let Some((swipe, from, to)) = self.swiped_documents() {
             let surface = |document: &Document| document.handle.get_surface();
             swipe::slide(
                 size,
@@ -1081,30 +1176,21 @@ impl StandardApplet for FileManagerApplet {
         }
     }
 
+    /// A swipe to or from the file manager itself slides whole pages; between documents, only them
+    /// (`render_documents`)
     fn get_window_standard_applet(&self, container_size: DisplayContainerSize) -> UITree {
-        let list_width = self.list_width() as f32;
-        let list_height = if self.list_collapsed {
-            row_height()
-        } else {
-            container_size.height as f32
-        };
-        let body_left = self.body_left() as f32;
-        let documents_width = container_size.width as f32 - body_left;
-        UITree::new_container(vec![
-            UITree::new_styled(
-                UIElement::Nothing,
-                Style::absolute([0.0, 0.0], [list_width, list_height]),
-                vec![self.render_list(list_width)],
-            ),
-            UITree::new_styled(
-                UIElement::Nothing,
-                Style::absolute(
-                    [body_left, 0.0],
-                    [documents_width, container_size.height as f32],
-                ),
-                vec![self.render_documents(documents_width, list_width - body_left)],
-            ),
-        ])
+        match self.swiped_pages() {
+            Some((swipe, from, to)) if from == Element::Root || to == Some(Element::Root) => {
+                swipe::slide(
+                    container_size,
+                    swipe.vertical,
+                    swipe.progress,
+                    self.render_page(container_size, from),
+                    to.map(|to| self.render_page(container_size, to)),
+                )
+            }
+            _ => self.render_page(container_size, self.page()),
+        }
     }
 
     /// The root is the file manager; each open document is a child
@@ -1148,7 +1234,7 @@ impl StandardApplet for FileManagerApplet {
     /// the keys, or inside the file manager itself (the file list)
     fn get_focus_path(&self) -> WorldTreePath {
         match (self.selecting, self.active_document()) {
-            (Some(Selected::Document(index)), _) => {
+            (Some(Element::Document(index)), _) => {
                 WorldTreePath::from_tree_path(&TreeNodePath(vec![index]))
             }
             (None, Some(document)) if self.pane == Pane::Document => WorldTreePath::join(
@@ -1171,16 +1257,16 @@ impl StandardApplet for FileManagerApplet {
                     && index < self.documents.len() =>
             {
                 match inner {
-                    None => self.set_selecting(Some(Selected::Document(index))),
+                    None => self.set_selecting(Some(Element::Document(index))),
                     Some(inner) => {
-                        self.confirm(Selected::Document(index));
+                        self.confirm(Element::Document(index));
                         self.documents[index]
                             .handle
                             .send_event(StandardEvent::Focus(inner));
                     }
                 }
             }
-            _ => self.set_selecting(Some(Selected::Root)),
+            _ => self.set_selecting(Some(Element::Root)),
         }
         self.hook.damage_window();
         self.hook.damage_treeview();
@@ -1194,7 +1280,7 @@ impl StandardApplet for FileManagerApplet {
         {
             self.close_document(index);
             if self.selecting.is_some() {
-                self.set_selecting(Some(Selected::Root));
+                self.set_selecting(Some(Element::Root));
             }
             self.hook.damage_window();
         }
