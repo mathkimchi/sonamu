@@ -565,8 +565,9 @@ impl StandardApplet for LinkView {
         }
     }
 
+    /// Only while the project draws one per screen too, else its one surface is the link's (`get_window_standard_applet`)
     fn screen_windows(&self) -> bool {
-        self.multi
+        self.multi && self.published.screen_windows
     }
 
     fn screen_frames_itself(&self) -> Vec<bool> {
