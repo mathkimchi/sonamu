@@ -14,7 +14,7 @@ use sonamu_common::{
     sap::session::{SavedApplet, SavedTree},
 };
 use std::{
-    collections::{BTreeMap, HashMap},
+    collections::{BTreeMap, HashMap, HashSet},
     sync::{LazyLock, Mutex, PoisonError},
     time::{Duration, Instant},
 };
@@ -26,9 +26,8 @@ pub const BROKEN_SPAWNER: &str = "broken_link";
 const BROKEN_LABEL: &str = "Link replaced to break cycle";
 const ROOT_NAME: &str = "Root";
 
-/// Loaded projects (`project_host`), with the node of the link used last once known
-static LOADED: LazyLock<Mutex<HashMap<ProjectId, Option<NodeUid>>>> =
-    LazyLock::new(Default::default);
+/// Loaded projects (`project_host`)
+static LOADED: LazyLock<Mutex<HashSet<ProjectId>>> = LazyLock::new(Default::default);
 /// What was last written for each project, so unchanged ones aren't written again
 static WRITTEN: LazyLock<Mutex<HashMap<ProjectId, (ProjectMeta, SavedTree)>>> =
     LazyLock::new(Default::default);
@@ -117,12 +116,11 @@ pub fn inside(uid: NodeUid, project: ProjectId) -> bool {
     false
 }
 
-/// The project is loaded, with the node of the link used last if known
-pub(crate) fn set_loaded(id: ProjectId, node: Option<NodeUid>) {
+pub(crate) fn set_loaded(id: ProjectId) {
     LOADED
         .lock()
         .unwrap_or_else(PoisonError::into_inner)
-        .insert(id, node);
+        .insert(id);
 }
 
 pub(crate) fn set_unloaded(id: ProjectId) {
@@ -132,13 +130,11 @@ pub(crate) fn set_unloaded(id: ProjectId) {
         .remove(&id);
 }
 
-/// Whether the project is loaded, and the node of the link used last if known
-pub fn loaded(id: ProjectId) -> Option<Option<NodeUid>> {
+pub fn loaded(id: ProjectId) -> bool {
     LOADED
         .lock()
         .unwrap_or_else(PoisonError::into_inner)
-        .get(&id)
-        .copied()
+        .contains(&id)
 }
 
 /// A link to `id`, with its work space if loaded

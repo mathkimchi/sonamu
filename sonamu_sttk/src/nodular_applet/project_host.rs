@@ -116,7 +116,7 @@ fn host(
         treeview,
     };
     hosts.insert(id, host.clone());
-    project_link::set_loaded(id, None);
+    project_link::set_loaded(id);
     Some(host)
 }
 
@@ -382,7 +382,6 @@ impl Host {
         if let Some(uid) = uid {
             self.send(StandardEvent::NodeUid(uid));
         }
-        project_link::set_loaded(self.id, uid);
     }
 
     /// Unloads the project unless a view comes back meanwhile

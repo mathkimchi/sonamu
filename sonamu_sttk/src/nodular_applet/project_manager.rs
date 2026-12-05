@@ -11,7 +11,6 @@ use crate::{
     ui::{self, PAD, Rows, fields::Edit, fields::TextInput, row_height},
 };
 use sonamu_common::{
-    command,
     sap::{packets::StandardEvent, session::SavedApplet},
     settings,
     utils::tree::world_tree::WorldTree,
@@ -187,18 +186,11 @@ impl ProjectManagerApplet {
             .min(ui::max_scroll(self.rows.len(), shown));
     }
 
-    /// Turns its tab into a link to the project, or goes to the link that has it open
+    /// Turns its tab into a link to the project
     fn open(&mut self, id: ProjectId) {
-        match project_link::loaded(id) {
-            Some(Some(uid)) => {
-                command::send(uid, "focus", Vec::new());
-                self.hook.request(NodeRequest::Close);
-            }
-            Some(None) => self.message = Some("It's still opening".to_string()),
-            None => match project_link::link(id) {
-                Some(link) => self.hook.request(NodeRequest::Replace(link)),
-                None => self.message = Some("Couldn't open it".to_string()),
-            },
+        match project_link::link(id) {
+            Some(link) => self.hook.request(NodeRequest::Replace(link)),
+            None => self.message = Some("Couldn't open it".to_string()),
         }
     }
 
@@ -231,7 +223,7 @@ impl ProjectManagerApplet {
         if with_children {
             ids.extend(subtree(&self.tree, id).map_or_else(Vec::new, ProjectTree::descendants));
         }
-        ids.into_iter().any(|id| project_link::loaded(id).is_some())
+        ids.into_iter().any(project_link::loaded)
     }
 
     fn rename(&mut self, id: ProjectId, name: String) {
@@ -397,7 +389,7 @@ impl ProjectManagerApplet {
             Row::Project { id, depth } => {
                 let meta = &self.metas[&id];
                 let icon = meta.icon.clone().unwrap_or_else(|| GROUP_ICON.to_string());
-                let open = if project_link::loaded(id).is_some() {
+                let open = if project_link::loaded(id) {
                     "  \u{25cf}"
                 } else {
                     ""
