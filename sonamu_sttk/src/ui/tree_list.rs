@@ -27,6 +27,8 @@ fn text_left(depth: usize) -> f32 {
 pub struct TreeRow<Id> {
     pub id: Id,
     pub depth: usize,
+    /// Before its text, not underlined (eg an inactive mark)
+    pub lead: String,
     /// Icon and label
     pub text: String,
     /// Else the palette's text color
@@ -38,6 +40,8 @@ pub struct TreeRow<Id> {
     pub underline: bool,
     /// After the text (eg `●`)
     pub mark: Option<(String, Color)>,
+    /// Kept free at its right end (eg for a close button over it)
+    pub cut: f32,
 }
 
 impl<Id> TreeRow<Id> {
@@ -46,14 +50,31 @@ impl<Id> TreeRow<Id> {
         Self {
             id,
             depth,
+            lead: String::new(),
             text: text.into(),
             color: None,
             expander: None,
             dim: false,
             underline: false,
             mark: None,
+            cut: 0.0,
         }
     }
+
+    /// Its expander and lead, before its text
+    fn head(&self) -> String {
+        let expander = match self.expander {
+            Some(true) => "▸ ",
+            Some(false) => "▾ ",
+            None => "",
+        };
+        format!("{expander}{}", self.lead)
+    }
+}
+
+/// Where a row's underline is, from where its text starts: `[start, width]`, under its text only
+fn underline_span<Id>(row: &TreeRow<Id>) -> [f32; 2] {
+    [super::text_width(&row.head()), super::text_width(&row.text)]
 }
 
 /// What a key or click asks the applet to do
@@ -356,28 +377,21 @@ impl<Id: Clone + PartialEq> TreeList<Id> {
                     None => with_opacity(palette.fg),
                 };
                 let left = text_left(row.depth);
-                let text = match row.expander {
-                    Some(true) => format!("▸ {}", row.text),
-                    Some(false) => format!("▾ {}", row.text),
-                    None => row.text.clone(),
-                };
+                let text = format!("{}{}", row.head(), row.text);
                 let text_end = left + super::text_width(&text);
                 if row.underline {
-                    let start = text_end - super::text_width(&row.text);
+                    let [start, width] = underline_span(row);
                     let top = layout.text_top() + font_size() * 1.15;
-                    parts.push(rect(
-                        color,
-                        [start, top],
-                        [super::text_width(&row.text), 1.0],
-                    ));
+                    parts.push(rect(color, [left + start, top], [width, 1.0]));
                 }
-                parts.push(layout.text(super::text(text, color), left, area.width));
+                let right = area.width - row.cut;
+                parts.push(layout.text(super::text(text, color), left, right));
                 if let Some((mark, mark_color)) = &row.mark {
                     let mark_left = text_end + super::char_width();
                     parts.push(layout.text(
                         super::text(mark.clone(), *mark_color),
                         mark_left,
-                        area.width,
+                        right,
                     ));
                 }
                 UITree::new_styled(

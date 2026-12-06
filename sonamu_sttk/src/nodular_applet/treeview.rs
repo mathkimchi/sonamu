@@ -472,7 +472,7 @@ impl TreeviewPointer {
         // the drop marker shows where
         if !matches!(event.kind, MouseEventKind::Button { .. }) {
             let dragging = self.press.as_ref().is_some_and(|press| press.dragging);
-            let list_rows = list_rows(rows, None);
+            let list_rows = list_rows(rows, None, None);
             let away = MouseEvent {
                 kind: MouseEventKind::Motion,
                 position: [-1.0; 2],
@@ -679,7 +679,10 @@ impl TreeviewPointer {
             .as_ref()
             .filter(|press| press.dragging)
             .map(|press| press.path.clone());
-        let list_rows = list_rows(rows, dragged.as_ref());
+        let closing = self
+            .hovered
+            .filter(|&index| dragged.is_none() && rows.get(index).is_some_and(|row| row.closable));
+        let list_rows = list_rows(rows, dragged.as_ref(), closing);
         let area = list_area([width, height]);
         if self.followed.as_ref() != Some(&focused_row) {
             self.list
@@ -720,10 +723,16 @@ fn list_area([width, height]: [f32; 2]) -> TreeArea {
     }
 }
 
-/// The rows as the list draws them: `▾`/`▸` as expanders, inactive (and `dragged`) ones dim, links underlined
-fn list_rows(rows: &[TreeviewRow], dragged: Option<&WorldTreePath>) -> Vec<TreeRow<WorldTreePath>> {
+/// The rows as the list draws them: `▾`/`▸` as expanders, inactive (and `dragged`) ones dim with their mark not
+/// underlined, links underlined; the one showing its close button (`closing`) keeps room for it
+fn list_rows(
+    rows: &[TreeviewRow],
+    dragged: Option<&WorldTreePath>,
+    closing: Option<usize>,
+) -> Vec<TreeRow<WorldTreePath>> {
     rows.iter()
-        .map(|row| {
+        .enumerate()
+        .map(|(index, row)| {
             let (expander, label) = match row.label.strip_prefix('▾') {
                 Some(label) => (Some(false), label),
                 None => match row.label.strip_prefix('▸') {
@@ -732,11 +741,21 @@ fn list_rows(rows: &[TreeviewRow], dragged: Option<&WorldTreePath>) -> Vec<TreeR
                 },
             };
             let label = label.strip_prefix(' ').unwrap_or(label);
+            let (lead, label) = match label.strip_prefix(INACTIVE_MARK) {
+                Some(label) => (INACTIVE_MARK.to_string(), label),
+                None => (String::new(), label),
+            };
             TreeRow {
+                lead,
                 color: row.color,
                 expander,
                 dim: is_inactive(row) || dragged == Some(&row.path),
                 underline: row.link,
+                cut: if closing == Some(index) {
+                    close_width()
+                } else {
+                    0.0
+                },
                 ..TreeRow::new(
                     row.path.clone(),
                     row.depth,
