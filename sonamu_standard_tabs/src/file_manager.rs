@@ -248,11 +248,8 @@ impl FileManagerApplet {
     fn rebuild_entries(&mut self) {
         self.entries.clear();
         push_entries(&self.root, 0, &self.expanded, &mut self.entries);
-        // keep the same file selected, else the first
         let rows = self.rows();
-        let selected = (self.list.selected().cloned())
-            .filter(|path| self.entries.iter().any(|entry| entry.path == *path))
-            .or_else(|| self.entries.first().map(|entry| entry.path.clone()));
+        let selected = kept_selection(self.list.selected().map(PathBuf::as_path), &self.entries);
         self.list.set_selected(selected, &rows, &self.list_area());
     }
 
@@ -1362,6 +1359,16 @@ fn saved_file(saved: &SavedApplet) -> Option<PathBuf> {
 }
 
 /// Directories first, then files, each sorted by name; hidden files are skipped
+/// The entry to select after the entries change from `old`'s: itself, else its folder that is still shown (eg collapsed
+/// over it), else the first
+fn kept_selection(old: Option<&Path>, entries: &[Entry]) -> Option<PathBuf> {
+    old.into_iter()
+        .flat_map(Path::ancestors)
+        .chain(entries.first().map(|entry| entry.path.as_path()))
+        .find(|path| entries.iter().any(|entry| entry.path == *path))
+        .map(Path::to_path_buf)
+}
+
 fn push_entries(dir: &Path, depth: usize, expanded: &HashSet<PathBuf>, entries: &mut Vec<Entry>) {
     let Ok(read_dir) = std::fs::read_dir(dir) else {
         return;
