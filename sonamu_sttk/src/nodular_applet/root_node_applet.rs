@@ -3187,6 +3187,41 @@ mod tests {
         assert_eq!(counts, [1]);
     }
 
+    /// The treeview has no row for the whole world's root: its children are the top level
+    #[test]
+    fn treeview_implies_the_root() {
+        let mut event_loop = EventLoop::<RootNodeApplet>::try_new().unwrap();
+        let (world, _calls) = calloop::channel::channel();
+        let (request_sender, _requests) = calloop::channel::channel();
+        let mut root = RootNodeApplet::new(
+            GroupApplet::restorer(container(
+                Some("p"),
+                vec![tab("0", vec![tab("1", Vec::new())])],
+            )),
+            BTreeMap::from([("tab".to_string(), Box::new(TabSpawner) as AppletSpawner)]),
+            Saving::default(),
+            SharedState::new(StateKind::Surface, UITree::leaf(UIElement::Nothing)),
+            request_sender,
+            &event_loop.handle(),
+            world,
+        );
+        send(
+            &mut event_loop,
+            &mut root,
+            StandardEvent::Screens(named(&[("A", [0, 0, 800, 600])])),
+        );
+        pump(&mut event_loop, &mut root, 200);
+        let (rows, _) = view_rows(&root.holder.tree, None, 0);
+        let depth = |steps: &[Step]| {
+            rows.iter()
+                .find(|row| row.path.0 == steps)
+                .map(|row| row.depth)
+        };
+        assert_eq!(depth(&[]), None);
+        assert_eq!(depth(&[Step::Inner(0)]), Some(0));
+        assert_eq!(depth(&[Step::Inner(0), Step::Child(0)]), Some(1));
+    }
+
     /// A world saved without its root group (dissolved before it couldn't be) gets one back around its contents
     #[test]
     fn rootless_world_is_regrouped() {
