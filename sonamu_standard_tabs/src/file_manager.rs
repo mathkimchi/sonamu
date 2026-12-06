@@ -29,7 +29,10 @@ use sonamu_sttk::{
     },
     session,
     standard_keybinds::{handle_standard_keybinds, pdf_viewer, standard_keybind_request},
-    ui::{self, INDENT, PAD, Rows, row_height},
+    ui::{
+        self, INDENT, PAD, Rows, row_height,
+        tree_list::{TreeAction, TreeArea, TreeList, TreeRow},
+    },
     wl_surface_applet::WlSurfaceApplet,
 };
 use sonamu_ui::{
@@ -125,11 +128,8 @@ pub struct FileManagerApplet {
     expanded: HashSet<PathBuf>,
     /// Visible rows, rebuilt when `expanded` changes
     entries: Vec<Entry>,
-    selected: usize,
-    /// First visible entry
-    scroll: usize,
-    /// Mouse scrolling not yet a row
-    scrolled: ui::ScrollSteps,
+    /// The entries' list: the selected one, scroll, hover
+    list: TreeList<PathBuf>,
     /// Only the header (toggle button and title) shows, and the document takes the width under it.
     /// `None` until the toggle is clicked: collapsed while focus is on a document
     list_collapsed: Option<bool>,
@@ -171,9 +171,7 @@ impl CreatableNodularApplet<PathBuf> for FileManagerApplet {
             root,
             expanded: HashSet::new(),
             entries: Vec::new(),
-            selected: 0,
-            scroll: 0,
-            scrolled: ui::ScrollSteps::default(),
+            list: TreeList::new(true),
             list_collapsed: None,
             sized_collapsed: false,
             documents: Vec::new(),
@@ -248,18 +246,51 @@ impl FileManagerApplet {
     }
 
     fn rebuild_entries(&mut self) {
-        let selected = self
-            .entries
-            .get(self.selected)
-            .map(|entry| entry.path.clone());
         self.entries.clear();
         push_entries(&self.root, 0, &self.expanded, &mut self.entries);
-        // keep the same file selected
-        self.selected = selected
-            .and_then(|path| self.entries.iter().position(|entry| entry.path == path))
-            .unwrap_or(0)
-            .min(self.entries.len().saturating_sub(1));
-        self.clamp_scroll();
+        // keep the same file selected, else the first
+        let rows = self.rows();
+        let selected = (self.list.selected().cloned())
+            .filter(|path| self.entries.iter().any(|entry| entry.path == *path))
+            .or_else(|| self.entries.first().map(|entry| entry.path.clone()));
+        self.list.set_selected(selected, &rows, &self.list_area());
+    }
+
+    /// The entries as the list's rows: directories with an arrow in their color, open files in the accent
+    fn rows(&self) -> Vec<TreeRow<PathBuf>> {
+        self.entries
+            .iter()
+            .map(|entry| {
+                let name = entry
+                    .path
+                    .file_name()
+                    .map_or_default(|name| name.to_string_lossy().into_owned());
+                let is_open = || {
+                    self.documents
+                        .iter()
+                        .any(|document| document.file.as_ref() == Some(&entry.path))
+                };
+                let (text, color, expander) = if entry.is_dir {
+                    (name, dir_text(), Some(!self.expanded.contains(&entry.path)))
+                } else if is_open() {
+                    // under directories' names
+                    (format!("  {name}"), self.palette.accent, None)
+                } else {
+                    (format!("  {name}"), self.palette.fg, None)
+                };
+                TreeRow {
+                    color: Some(color),
+                    expander,
+                    ..TreeRow::new(entry.path.clone(), entry.depth, text)
+                }
+            })
+            .collect()
+    }
+
+    /// The selected entry
+    fn selected_entry(&self) -> Option<&Entry> {
+        let selected = self.list.selected()?;
+        self.entries.iter().find(|entry| entry.path == *selected)
     }
 
     fn list_width(&self) -> u32 {
@@ -309,20 +340,14 @@ impl FileManagerApplet {
         )
     }
 
-    /// The entries' rows, under the header
-    fn list_rows(&self) -> Rows {
-        Rows::with_height(row_height(), row_height()).scrolled(self.scroll)
-    }
-
-    /// Entries that fit under the header
-    fn visible_rows(&self) -> usize {
-        self.list_rows().fitting(self.size.height as f32)
-    }
-
-    fn clamp_scroll(&mut self) {
-        let shown = self.visible_rows();
-        self.scroll = ui::scroll_to(self.scroll, self.selected, shown)
-            .min(ui::max_scroll(self.entries.len(), shown));
+    /// The entries' list, under the header
+    fn list_area(&self) -> TreeArea {
+        TreeArea {
+            left: 0.0,
+            top: row_height(),
+            width: self.list_width() as f32,
+            height: self.size.height as f32 - row_height(),
+        }
     }
 
     fn resize_documents(&self) {
@@ -358,45 +383,17 @@ impl FileManagerApplet {
         self.fit_documents();
     }
 
-    /// Selects the next entry (`down`) or the previous one
-    fn step(&mut self, down: bool) {
-        if let Some(index) = ui::step(Some(self.selected), down, self.entries.len()) {
-            self.select(index);
-        }
-    }
-
-    fn select(&mut self, index: usize) {
-        self.selected = index.min(self.entries.len().saturating_sub(1));
-        self.clamp_scroll();
-    }
-
-    /// A directory toggles, a file opens
-    fn activate_selected(&mut self) {
-        let Some(entry) = self.entries.get(self.selected) else {
-            return;
-        };
-        if entry.is_dir {
-            let path = entry.path.clone();
-            if !self.expanded.remove(&path) {
-                self.expanded.insert(path);
+    /// What the list asked: a directory toggles, a file opens
+    fn list_action(&mut self, action: TreeAction<PathBuf>) {
+        match action {
+            TreeAction::Ignored | TreeAction::Moved => {}
+            TreeAction::Open(path) if !path.is_dir() => self.open(path),
+            TreeAction::Open(path) | TreeAction::Toggle(path) => {
+                if !self.expanded.remove(&path) {
+                    self.expanded.insert(path);
+                }
+                self.rebuild_entries();
             }
-            self.rebuild_entries();
-        } else {
-            self.open(entry.path.clone());
-        }
-    }
-
-    /// Collapses the selected directory, or selects the parent directory
-    fn collapse_selected(&mut self) {
-        let Some(entry) = self.entries.get(self.selected) else {
-            return;
-        };
-        if entry.is_dir && self.expanded.remove(&entry.path) {
-            self.rebuild_entries();
-        } else if let Some(parent) = entry.path.parent()
-            && let Some(index) = self.entries.iter().position(|entry| entry.path == parent)
-        {
-            self.select(index);
         }
     }
 
@@ -524,10 +521,13 @@ impl FileManagerApplet {
     /// The file to show in place of the active document: under the mouse, else selected while the file list has
     /// the keys
     fn previewed(&self) -> Option<&Path> {
-        let index = self.hovered.or_else(|| {
-            (self.pane == Pane::Files && self.selecting.is_none()).then_some(self.selected)
-        })?;
-        let entry = self.entries.get(index)?;
+        let entry = match self.hovered {
+            Some(index) => self.entries.get(index)?,
+            None if self.pane == Pane::Files && self.selecting.is_none() => {
+                self.selected_entry()?
+            }
+            None => return None,
+        };
         (!entry.is_dir).then_some(entry.path.as_path())
     }
 
@@ -824,22 +824,20 @@ impl FileManagerApplet {
                 if self.handle_files_keybind(&ui_event) {
                     return;
                 }
-                match (key, modifiers) {
-                    (KeySymbol::ArrowKeyUp | KeySymbol::Char('k'), KeyModifiers::NONE) => {
-                        self.step(false);
-                    }
-                    (KeySymbol::ArrowKeyDown | KeySymbol::Char('j'), KeyModifiers::NONE) => {
-                        self.step(true);
-                    }
-                    (
-                        KeySymbol::Enter | KeySymbol::ArrowKeyRight | KeySymbol::Char('l'),
-                        KeyModifiers::NONE,
-                    ) => self.activate_selected(),
-                    (KeySymbol::ArrowKeyLeft | KeySymbol::Char('h'), KeyModifiers::NONE) => {
-                        self.collapse_selected();
-                    }
-                    _ => {}
+                if modifiers != KeyModifiers::NONE {
+                    return;
                 }
+                // vim's too
+                let key = match key {
+                    KeySymbol::Char('k') => KeySymbol::ArrowKeyUp,
+                    KeySymbol::Char('j') => KeySymbol::ArrowKeyDown,
+                    KeySymbol::Char('h') => KeySymbol::ArrowKeyLeft,
+                    KeySymbol::Char('l') => KeySymbol::ArrowKeyRight,
+                    key => key,
+                };
+                let (rows, area) = (self.rows(), self.list_area());
+                let action = self.list.handle_key(&rows, key, &area);
+                self.list_action(action);
             }
         }
     }
@@ -852,11 +850,20 @@ impl FileManagerApplet {
         // before a press collapses the list
         let body_left = f64::from(self.body_left());
 
-        let row = (in_list && !in_header)
-            .then(|| self.list_rows().row_at(y))
-            .flatten()
-            .filter(|&index| index < self.entries.len());
-        self.hovered = row;
+        let (rows, area) = (self.rows(), self.list_area());
+        let action = if in_list && !in_header {
+            self.list.handle_mouse(&rows, &mouse_event, &area)
+        } else {
+            // off the list: no row is hovered
+            let away = MouseEvent {
+                kind: MouseEventKind::Motion,
+                position: [-1.0, -1.0],
+                ..mouse_event
+            };
+            self.list.handle_mouse(&rows, &away, &area);
+            TreeAction::Ignored
+        };
+        self.hovered = self.list.hovered();
 
         if !in_list {
             if let MouseEventKind::Button { pressed: true, .. } = mouse_event.kind {
@@ -881,17 +888,11 @@ impl FileManagerApplet {
                     return;
                 }
                 self.set_pane(Pane::Files);
-                if let Some(index) = row {
-                    self.select(index);
-                    self.activate_selected();
-                }
+                self.list_action(action);
             }
-            MouseEventKind::Scroll { delta, v120, .. } => {
-                let max_scroll = ui::max_scroll(self.entries.len(), self.visible_rows());
-                let steps = self.scrolled.add(delta, v120) as isize;
-                self.scroll = self.scroll.saturating_add_signed(steps).min(max_scroll);
-            }
-            MouseEventKind::Button { .. } | MouseEventKind::Motion => {}
+            MouseEventKind::Button { .. }
+            | MouseEventKind::Motion
+            | MouseEventKind::Scroll { .. } => {}
         }
     }
 
@@ -921,64 +922,15 @@ impl FileManagerApplet {
         if collapsed {
             return UITree::new_styled(UIElement::Nothing, Style::full_size(), vec![header]);
         }
-        let list_rows = self.list_rows();
         let mut rows = vec![header];
-        for (index, entry) in self
-            .entries
-            .iter()
-            .enumerate()
-            .skip(self.scroll)
-            .take(self.visible_rows())
-        {
-            // like the treeview's rows
-            let background = if index != self.selected {
-                (self.hovered == Some(index)).then(|| ui::raised_bg(&settings::get().palette))
-            } else if self.pane == Pane::Files {
-                Some(ui::selected_bg(&settings::get().palette))
-            } else {
-                Some(ui::raised_bg(&settings::get().palette))
-            };
-            let name = entry
-                .path
-                .file_name()
-                .map_or_default(|name| name.to_string_lossy().into_owned());
-            let (label, color) = if entry.is_dir {
-                let arrow = if self.expanded.contains(&entry.path) {
-                    '▾'
-                } else {
-                    '▸'
-                };
-                (format!("{arrow} {name}"), dir_text())
-            } else {
-                let is_open = self
-                    .documents
-                    .iter()
-                    .any(|document| document.file.as_ref() == Some(&entry.path));
-                (
-                    format!("  {name}"),
-                    if is_open {
-                        self.palette.accent
-                    } else {
-                        self.palette.fg
-                    },
-                )
-            };
-            let label = list_rows.text(
-                ui::text(label, color),
-                PAD + entry.depth as f32 * INDENT,
-                width,
-            );
-            rows.push(list_rows.row(index, width, background, vec![label]));
-        }
-        let shown = self.visible_rows();
-        rows.extend(ui::scrollbar(
-            &self.palette,
-            ui::scrollbar_x(width),
-            [row_height(), shown as f32 * row_height()],
-            self.scroll,
-            shown,
-            self.entries.len(),
-        ));
+        let area = TreeArea {
+            width,
+            ..self.list_area()
+        };
+        rows.extend(
+            self.list
+                .draw(&self.rows(), &area, self.pane == Pane::Files),
+        );
         UITree::new_styled(
             UIElement::Backgrounded(ui::panel_bg(&settings::get().palette)),
             Style::full_size(),
@@ -1066,8 +1018,7 @@ impl StandardApplet for FileManagerApplet {
         Ok(match name {
             "root" => path(&self.root),
             "selected" => self
-                .entries
-                .get(self.selected)
+                .selected_entry()
                 .map_or(Value::Nil, |entry| path(&entry.path)),
             "open" => {
                 self.open(PathBuf::from(command::string_arg(&args, 0)?));
@@ -1082,7 +1033,6 @@ impl StandardApplet for FileManagerApplet {
         match standard_event {
             StandardEvent::UIEvent(UIEvent::WindowResized(size)) => {
                 self.size = size;
-                self.clamp_scroll();
                 self.resize_documents();
             }
             StandardEvent::UIEvent(UIEvent::Mouse(mouse_event)) => self.handle_mouse(mouse_event),
@@ -1105,7 +1055,6 @@ impl StandardApplet for FileManagerApplet {
     fn settings_changed(&mut self, settings: &Settings) {
         self.palette = settings.palette.clone();
         // the documents are under a header as tall as a row, which the font size sets
-        self.clamp_scroll();
         self.resize_documents();
     }
 
