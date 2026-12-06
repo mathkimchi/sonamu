@@ -773,10 +773,14 @@ impl WgpuData {
     }
 }
 
+/// How many scenes text not drawn stays shaped (2 s at 60 Hz)
+const TEXT_KEPT_SCENES: u8 = 120;
+
 /// Text shaped in earlier frames, since shaping every frame took most of the frame (#98)
 pub(super) struct TextCache {
-    /// The bool is whether it was drawn since `forget_undrawn`
-    buffers: HashMap<Vec<(String, AttrsOwned)>, (glyphon::Buffer, bool)>,
+    /// With the scenes since it was drawn: kept for `TEXT_KEPT_SCENES`, so text that cycles
+    /// (eg a spinner in a title) isn't shaped again each time
+    buffers: HashMap<Vec<(String, AttrsOwned)>, (glyphon::Buffer, u8)>,
     /// The font size they were shaped at
     size: f32,
     /// The font `Family::Monospace` resolves to. Asked by name, since cosmic-text
@@ -835,15 +839,18 @@ impl TextCache {
                 None,
             );
             buffer.shape_until_scroll(font_system, false);
-            self.buffers.insert(text.to_vec(), (buffer, false));
+            self.buffers.insert(text.to_vec(), (buffer, 0));
         }
-        let (buffer, drawn) = self.buffers.get_mut(text).expect("inserted above");
-        *drawn = true;
+        let (buffer, undrawn_scenes) = self.buffers.get_mut(text).expect("inserted above");
+        *undrawn_scenes = 0;
         buffer
     }
 
     fn forget_undrawn(&mut self) {
-        self.buffers.retain(|_, (_, drawn)| std::mem::take(drawn));
+        self.buffers.retain(|_, (_, undrawn_scenes)| {
+            *undrawn_scenes += 1;
+            *undrawn_scenes <= TEXT_KEPT_SCENES
+        });
     }
 }
 /// Textures of `UIElement::Image`s, uploaded when first drawn
