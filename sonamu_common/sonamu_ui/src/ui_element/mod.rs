@@ -131,7 +131,7 @@ pub struct TextureElement {
     pub opaque: bool,
     /// Its levels, drawn instead of `view` when drawn small
     pub mipmaps: Option<Arc<crate::mipmaps::Lazy>>,
-    /// Its content, copied in by the renderer before it's drawn
+    /// Fills it, done by the renderer before it's drawn
     pub pending: Option<Arc<Pending>>,
 }
 impl TextureElement {
@@ -151,16 +151,23 @@ impl TextureElement {
         }
     }
 
-    /// Filled by `copy` when first drawn
+    /// Filled by `work` when first drawn
     #[must_use]
-    pub fn with_pending(mut self, copy: PendingCopy) -> Self {
-        self.pending = Some(Arc::new(Pending(std::sync::Mutex::new(Some(copy)))));
+    pub fn with_pending(mut self, work: impl GpuWork + 'static) -> Self {
+        self.pending = Some(Arc::new(Pending(std::sync::Mutex::new(Some(Box::new(
+            work,
+        ))))));
         self
     }
 }
 
-/// A copy into a texture, done by the renderer in its own submission: submitting from another thread
-/// waits for the renderer's (eg while it presents)
+/// GPU work a texture needs before it's drawn, encoded by the renderer into its own submission: submitting
+/// from another thread waits for the renderer's (eg while it presents). Dropped once submitted.
+pub trait GpuWork: Send {
+    fn encode(&self, encoder: &mut wgpu::CommandEncoder);
+}
+
+/// A copy into a texture
 pub struct PendingCopy {
     pub source: wgpu::Texture,
     pub destination: wgpu::Texture,
@@ -169,9 +176,8 @@ pub struct PendingCopy {
     /// Kept until the copy is submitted (eg the client's buffer, released when dropped)
     pub keep: Box<dyn std::any::Any + Send + Sync>,
 }
-impl PendingCopy {
-    /// Records the copy; `keep` must live until `encoder` is submitted
-    pub fn encode(&self, encoder: &mut wgpu::CommandEncoder) {
+impl GpuWork for PendingCopy {
+    fn encode(&self, encoder: &mut wgpu::CommandEncoder) {
         for &([sx, sy], [dx, dy], [width, height]) in &self.regions {
             encoder.copy_texture_to_texture(
                 wgpu::TexelCopyTextureInfo {
@@ -196,8 +202,8 @@ impl PendingCopy {
     }
 }
 
-/// A `PendingCopy`, taken by the first renderer to draw it
-pub struct Pending(std::sync::Mutex<Option<PendingCopy>>);
+/// `GpuWork`, taken by the first renderer to draw it
+pub struct Pending(std::sync::Mutex<Option<Box<dyn GpuWork>>>);
 impl Pending {
     /// A renderer took it (to submit it)
     pub fn taken(&self) -> bool {
@@ -207,7 +213,7 @@ impl Pending {
             .is_none()
     }
 
-    pub fn take(&self) -> Option<PendingCopy> {
+    pub fn take(&self) -> Option<Box<dyn GpuWork>> {
         self.0
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)

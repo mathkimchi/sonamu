@@ -6,7 +6,7 @@ use sonamu_common::{
 };
 use sonamu_ui::{
     color::Color,
-    ui_element::{Image, Style, UIElement, UITree},
+    ui_element::{GpuWork, Image, Style, TextureElement, UIElement, UITree},
 };
 use std::{
     path::{Path, PathBuf},
@@ -244,6 +244,8 @@ struct Shader {
     /// A new frame is to be drawn: `next_frame` was called, or the target is new
     due: bool,
     frame: u32,
+    /// The target, with the last due frame's pass if not drawn yet
+    element: Option<TextureElement>,
 }
 impl Shader {
     fn new(setting: &ShaderWallpaper, path: &Path, device: &wgpu::Device) -> Result<Self, String> {
@@ -329,16 +331,17 @@ impl Shader {
             start: Instant::now(),
             due: true,
             frame: 0,
+            element: None,
         })
     }
 
-    /// Its texture's view, drawing a frame first if one is due; `window` is the window's size
+    /// Its texture, with a frame to draw first if one is due; `window` is the window's size
     fn view(
         &mut self,
         window: [u32; 2],
         device: &wgpu::Device,
         queue: &wgpu::Queue,
-    ) -> wgpu::TextureView {
+    ) -> TextureElement {
         #[expect(
             clippy::cast_possible_truncation,
             clippy::cast_sign_loss,
@@ -393,33 +396,44 @@ impl Shader {
                 .collect();
             queue.write_buffer(&self.globals, 0, &bytes);
             let target = texture.create_view(&wgpu::TextureViewDescriptor::default());
-            let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
-                label: Some("wallpaper"),
-            });
-            {
-                let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-                    label: Some("wallpaper"),
-                    color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                        view: &target,
-                        depth_slice: None,
-                        resolve_target: None,
-                        ops: wgpu::Operations {
-                            load: wgpu::LoadOp::Clear(wgpu::Color::BLACK),
-                            store: wgpu::StoreOp::Store,
-                        },
-                    })],
-                    depth_stencil_attachment: None,
-                    timestamp_writes: None,
-                    occlusion_query_set: None,
-                    multiview_mask: None,
-                });
-                pass.set_pipeline(&self.pipeline);
-                pass.set_bind_group(0, &self.bind_group, &[]);
-                pass.draw(0..3, 0..1);
-            }
-            queue.submit([encoder.finish()]);
+            self.element = Some(TextureElement::from(view.clone()).with_pending(Pass {
+                target,
+                pipeline: self.pipeline.clone(),
+                bind_group: self.bind_group.clone(),
+            }));
         }
-        view.clone()
+        // the same each call until the next frame, so whichever scene is drawn first draws the frame
+        self.element.clone().unwrap_or_else(|| view.clone().into())
+    }
+}
+
+/// A shader's frame, drawn by the renderer (`GpuWork`)
+struct Pass {
+    target: wgpu::TextureView,
+    pipeline: wgpu::RenderPipeline,
+    bind_group: wgpu::BindGroup,
+}
+impl GpuWork for Pass {
+    fn encode(&self, encoder: &mut wgpu::CommandEncoder) {
+        let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+            label: Some("wallpaper"),
+            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                view: &self.target,
+                depth_slice: None,
+                resolve_target: None,
+                ops: wgpu::Operations {
+                    load: wgpu::LoadOp::Clear(wgpu::Color::BLACK),
+                    store: wgpu::StoreOp::Store,
+                },
+            })],
+            depth_stencil_attachment: None,
+            timestamp_writes: None,
+            occlusion_query_set: None,
+            multiview_mask: None,
+        });
+        pass.set_pipeline(&self.pipeline);
+        pass.set_bind_group(0, &self.bind_group, &[]);
+        pass.draw(0..3, 0..1);
     }
 }
 
@@ -514,7 +528,7 @@ impl Wallpaper {
                 cover(image.size(), window),
             )),
             State::Shader(shader) => Some(UITree::leaf_styled(
-                UIElement::Texture(shader.view(size, device, queue).into()),
+                UIElement::Texture(shader.view(size, device, queue)),
                 full,
             )),
         }

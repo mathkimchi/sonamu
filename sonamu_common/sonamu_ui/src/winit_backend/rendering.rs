@@ -1756,11 +1756,11 @@ impl FrameCopy {
     }
 }
 
-/// Fills the scene's textures not yet filled (`TextureElement::pending`). Submitted on its own before the frame,
-/// since making mipmaps (while drawing) reads them.
-fn copy_pending(device: &Device, queue: &wgpu::Queue, content: &PrimitiveScene) {
+/// The scene's textures' `GpuWork` not yet done (`TextureElement::pending`). Submitted on its own before the
+/// frame, since making mipmaps (while drawing) reads them.
+fn do_pending(device: &Device, queue: &wgpu::Queue, content: &PrimitiveScene) {
     let start = profile::start();
-    let copies: Vec<_> = content
+    let works: Vec<_> = content
         .elements
         .iter()
         .filter_map(|(element, _, _)| match element {
@@ -1768,18 +1768,18 @@ fn copy_pending(device: &Device, queue: &wgpu::Queue, content: &PrimitiveScene) 
             _ => None,
         })
         .collect();
-    if copies.is_empty() {
+    if works.is_empty() {
         return;
     }
     let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
-        label: Some("pending_copies"),
+        label: Some("pending"),
     });
-    for copy in &copies {
-        copy.encode(&mut encoder);
+    for work in &works {
+        work.encode(&mut encoder);
     }
     queue.submit([encoder.finish()]);
-    profile::add("copies", copies.len() as f64);
-    profile::add_since("copy", start);
+    profile::add("pending", works.len() as f64);
+    profile::add_since("pending ms", start);
 }
 
 /// The frame's one pass, cleared to opaque black
@@ -1905,7 +1905,7 @@ impl UIDisplay {
         if let Some(gpu_timer) = gpu_timer.as_mut() {
             gpu_timer.collect(device, profile);
         }
-        copy_pending(device, queue, content);
+        do_pending(device, queue, content);
         instances.prepare(device, content.elements.len());
         text_renderers.start_frame(atlas);
         let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
