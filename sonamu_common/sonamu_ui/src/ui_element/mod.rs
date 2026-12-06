@@ -247,7 +247,7 @@ impl From<TextureView> for TextureElement {
 pub enum UIPrimitiveElement {
     RoundRect(RoundRect),
     /// And how much it is scaled (`UIElement::Scaled`)
-    Text(Vec<(String, Color)>, f32),
+    Text(Vec<crate::text::Span>, f32),
     CharGrid(CharGrid),
     /// Just general holder
     Texture(TextureElement),
@@ -754,7 +754,7 @@ pub enum UIElement {
     Backgrounded(Color),
 
     /// Monospace runs, each in its color (`crate::text`)
-    Text(Vec<(String, Color)>),
+    Text(Vec<crate::text::Span>),
 
     /// should display like a terminal
     ///
@@ -953,7 +953,7 @@ impl From<Option<Self>> for UIElement {
 }
 impl From<String> for UIElement {
     fn from(raw_content: String) -> Self {
-        Self::Text(vec![(raw_content, Color::WHITE)])
+        Self::Text(vec![crate::text::Span::new(raw_content, Color::WHITE)])
     }
 }
 

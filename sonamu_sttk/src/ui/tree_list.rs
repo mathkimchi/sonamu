@@ -8,6 +8,7 @@ use super::{INDENT, PAD, Rows, rect, with_opacity};
 use sonamu_common::settings;
 use sonamu_ui::{
     color::Color,
+    text::Span,
     ui_element::{Length, Style, UIElement, UITree, font_size},
     ui_event::{BTN_LEFT, KeySymbol, MouseEvent, MouseEventKind},
 };
@@ -76,9 +77,17 @@ impl<Id> TreeRow<Id> {
     }
 }
 
-/// Where a row's underline is, from where its text starts: `[start, width]`, under its text only
-fn underline_span<Id>(row: &TreeRow<Id>) -> [f32; 2] {
-    [super::text_width(&row.head()), super::text_width(&row.text)]
+/// A row's head (expander, lead) and its text, underlined if `underline`: its text only
+fn row_spans<Id>(row: &TreeRow<Id>, color: Color) -> [Span; 2] {
+    let text = Span::new(row.text.clone(), color);
+    [
+        Span::new(row.head(), color),
+        if row.underline {
+            text.underlined()
+        } else {
+            text
+        },
+    ]
 }
 
 /// What a key or click asks the applet to do
@@ -510,15 +519,9 @@ impl<Id: Clone + PartialEq> TreeList<Id> {
                     None => with_opacity(palette.fg),
                 };
                 let left = text_left(row.depth);
-                let text = format!("{}{}", row.head(), row.text);
-                let text_end = left + super::text_width(&text);
-                if row.underline {
-                    let [start, width] = underline_span(row);
-                    let top = layout.text_top() + font_size() * 1.15;
-                    parts.push(rect(color, [left + start, top], [width, 1.0]));
-                }
+                let text_end = left + super::text_width(&row.head()) + super::text_width(&row.text);
                 let right = area.width - row.cut;
-                parts.push(layout.text(super::text(text, color), left, right));
+                parts.push(layout.text(super::styled(row_spans(row, color)), left, right));
                 if let Some((mark, mark_color)) = &row.mark {
                     let mark_left = text_end + super::char_width();
                     parts.push(layout.text(
@@ -565,6 +568,7 @@ fn shown(area: &TreeArea) -> usize {
 mod tests {
     use super::*;
     use crate::ui::{char_width, row_height};
+    use sonamu_ui::ui_element::CharCellStyle;
 
     fn rows(depths: &[usize]) -> Vec<TreeRow<usize>> {
         (0..)
@@ -609,9 +613,15 @@ mod tests {
             underline: true,
             ..TreeRow::new(0, 0, "abc")
         };
-        let [start, width] = underline_span(&row);
-        assert!((start - crate::ui::text_width("▾ ☾ ")).abs() < 1e-3);
-        assert!((width - crate::ui::text_width("abc")).abs() < 1e-3);
+        let [head, text] = row_spans(&row, Color::WHITE);
+        assert_eq!(
+            (head.text.as_str(), head.style),
+            ("▾ ☾ ", CharCellStyle::UNSTYLED)
+        );
+        assert_eq!(
+            (text.text.as_str(), text.style),
+            ("abc", CharCellStyle::UNDERLINE)
+        );
     }
 
     #[test]

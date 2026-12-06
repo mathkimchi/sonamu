@@ -6,6 +6,7 @@ use sonamu_common::settings::Palette;
 use sonamu_ui::{
     color::Color,
     display_units::DisplayContainerSize,
+    text::Span,
     ui_element::{CharGrid, Length, Style, UIElement, UITree, cell_height, cell_width, font_size},
 };
 
@@ -79,11 +80,20 @@ pub const INDENT: f32 = 32.0;
 
 /// One run of text in one color
 pub fn text(text: impl Into<String>, color: Color) -> UIElement {
-    UIElement::Text(vec![(text.into(), color)])
+    UIElement::Text(vec![Span::new(text, color)])
 }
 
 /// Runs of text, each in its color
 pub fn spans(spans: impl IntoIterator<Item = (String, Color)>) -> UIElement {
+    styled(
+        spans
+            .into_iter()
+            .map(|(text, color)| Span::new(text, color)),
+    )
+}
+
+/// Runs of text, each in its color and style (eg underlined)
+pub fn styled(spans: impl IntoIterator<Item = Span>) -> UIElement {
     UIElement::Text(spans.into_iter().collect())
 }
 

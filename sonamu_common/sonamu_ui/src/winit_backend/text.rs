@@ -739,7 +739,7 @@ impl TextRenderer {
     fn text(
         &mut self,
         queue: &wgpu::Queue,
-        spans: &[(String, Color)],
+        spans: &[crate::text::Span],
         scale: f32,
         place: &ElementPlace,
     ) {
@@ -758,16 +758,22 @@ impl TextRenderer {
             {
                 continue;
             }
+            let style = placed.style;
             self.glyph(
                 queue,
                 placed.character,
-                0,
+                style.0 & (CharCellStyle::BOLD.0 | CharCellStyle::ITALIC.0),
                 placed.color,
                 [x, y],
                 cell,
                 placed.columns,
                 place,
             );
+            if style.contains(CharCellStyle::UNDERLINE) {
+                let [x, y] = [x.round(), y.round()];
+                let width = (x + placed.columns as f32 * cell[0]).round() - x;
+                self.underline([x, y, width], cell, placed.color, place);
+            }
         }
     }
 
@@ -822,7 +828,6 @@ impl TextRenderer {
                 }
             }
         }
-        let em = cell[0] / self.fonts.advance;
         for (row, column, char_cell) in cells() {
             let style = char_cell.style;
             let [x, y] = [edge(column, 0), edge(row, 1)];
@@ -854,15 +859,24 @@ impl TextRenderer {
                 );
             }
             if style.contains(CharCellStyle::UNDERLINE) {
-                let baseline = self.fonts.baseline(y, cell[1], em);
-                let thickness = (em / 14.0).round().max(1.0);
-                self.solid(
-                    [x, baseline + 1.0, edge(column + 1, 0) - x, thickness],
-                    char_cell.fg,
-                    place,
-                );
+                let width = edge(column + 1, 0) - x;
+                self.underline([x, y, width], cell, char_cell.fg, place);
             }
         }
+    }
+
+    /// A line under the cells at `[x, y]` (surface px), `width` wide
+    fn underline(
+        &mut self,
+        [x, y, width]: [f32; 3],
+        cell: [f32; 2],
+        color: Color,
+        place: &ElementPlace,
+    ) {
+        let em = cell[0] / self.fonts.advance;
+        let baseline = self.fonts.baseline(y, cell[1], em);
+        let thickness = (em / 14.0).round().max(1.0);
+        self.solid([x, baseline + 1.0, width, thickness], color, place);
     }
 
     /// `c`'s glyph in a cell at `[x, y]` (surface px), centered in its `columns` cells if narrower
