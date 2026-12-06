@@ -1783,7 +1783,48 @@ impl StandardApplet for GroupApplet {
 
 #[cfg(test)]
 mod tests {
-    use super::{hue_color, hue_of};
+    use super::{SubRow, hue_color, hue_of, sub_project_rows};
+    use crate::project_store::{ProjectId, ProjectMeta, ProjectTree};
+    use std::collections::{HashMap, HashSet};
+
+    /// A's sub-projects: all of its subtree, its children at the top, after the row that makes one
+    #[test]
+    fn sub_projects() {
+        let id = |n: u64| format!("{n:016x}").parse::<ProjectId>().unwrap();
+        let node = |n, children| ProjectTree {
+            id: id(n),
+            children,
+        };
+        let a = node(
+            1,
+            vec![node(2, vec![node(3, Vec::new())]), node(4, Vec::new())],
+        );
+        let metas: HashMap<_, _> = (1..=4)
+            .map(|n| {
+                let meta = ProjectMeta {
+                    name: format!("p{n}"),
+                    ..ProjectMeta::default()
+                };
+                (id(n), meta)
+            })
+            .collect();
+        let rows = sub_project_rows(&a, &metas, &HashSet::new());
+        let shown: Vec<_> = rows.iter().map(|row| (row.id, row.depth)).collect();
+        assert_eq!(
+            shown,
+            [
+                (SubRow::New, 0),
+                (SubRow::Project(id(2)), 0),
+                (SubRow::Project(id(3)), 1),
+                (SubRow::Project(id(4)), 0),
+            ]
+        );
+        assert_eq!(rows[1].expander, Some(false));
+        assert!(rows[2].text.ends_with("p3"));
+        let rows = sub_project_rows(&a, &metas, &HashSet::from([id(2)]));
+        assert_eq!(rows.len(), 3);
+        assert_eq!(rows[1].expander, Some(true));
+    }
 
     /// The slider's marker sits where it was clicked
     #[test]
