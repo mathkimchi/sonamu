@@ -12,7 +12,12 @@ use std::{
     fs, io,
     path::{Path, PathBuf},
     sync::{Mutex, MutexGuard, PoisonError},
+    time::{Duration, Instant},
 };
+
+/// How long after Close with children its nodes' closes still join its group;
+/// a node that refused (eg a wl client) and closes later is on its own
+const GROUP_TIME: Duration = Duration::from_secs(2);
 
 /// A closed node, to restore
 #[derive(Clone, Serialize, Deserialize, PartialEq)]
@@ -41,8 +46,8 @@ struct History {
     /// Being restored: taken by the world of the node it goes under
     pending: BTreeMap<u64, Closed>,
     next_id: u64,
-    /// Nodes about to be closed together to their group (not saved)
-    grouping: BTreeMap<NodeUid, u64>,
+    /// Nodes about to be closed together to their group and when it was made (not saved)
+    grouping: BTreeMap<NodeUid, (u64, Instant)>,
     /// Since it was last saved
     changed: bool,
     /// Bumped on every change (`revision`)
@@ -73,9 +78,13 @@ pub fn group(uids: impl IntoIterator<Item = NodeUid>) {
     let mut history = history();
     let group = history.next_id;
     history.next_id += 1;
+    let now = Instant::now();
     history
         .grouping
-        .extend(uids.into_iter().map(|uid| (uid, group)));
+        .retain(|_, &mut (_, made)| now - made < GROUP_TIME);
+    history
+        .grouping
+        .extend(uids.into_iter().map(|uid| (uid, (group, now))));
 }
 
 /// Remembers the closed node, unless the mode is `none`; the oldest go past `limit`
@@ -85,7 +94,12 @@ pub fn record(mut closed: Closed) {
         return;
     }
     let mut history = history();
-    closed.group = closed.tree.id.and_then(|uid| history.grouping.remove(&uid));
+    closed.group = closed
+        .tree
+        .id
+        .and_then(|uid| history.grouping.remove(&uid))
+        .filter(|&(_, made)| made.elapsed() < GROUP_TIME)
+        .map(|(group, _)| group);
     closed.id = history.next_id;
     history.next_id += 1;
     history.entries.push(closed);
