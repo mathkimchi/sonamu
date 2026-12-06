@@ -867,6 +867,11 @@ impl GroupApplet {
     }
 
     /// Focus is on its inner root (the group itself), so it shows the overview
+    /// Whether it is the whole world's root (the root's group), which never closes
+    fn is_world_root(&self) -> bool {
+        self.hook.uid().is_some_and(project_link::is_world_root)
+    }
+
     fn at_root(&self) -> bool {
         !self.dissolved && self.holder.tree.focused_node() == self.holder.tree.root()
     }
@@ -1671,6 +1676,9 @@ impl StandardApplet for GroupApplet {
 
     /// A group closes into its contents, or with them
     fn close_requested(&mut self, with_children: bool) -> bool {
+        if self.is_world_root() {
+            return false;
+        }
         if self.project.is_some() {
             return true;
         }
@@ -1779,6 +1787,10 @@ impl StandardApplet for GroupApplet {
         if self.holder.dissolve && self.project.is_some() {
             self.holder.dissolve = false;
             self.hook.request(NodeRequest::Close);
+        }
+        // the whole world's root stays
+        if self.holder.dissolve && self.is_world_root() {
+            self.holder.dissolve = false;
         }
         if self.holder.dissolve {
             let contents = self.holder.tree.detach_all();

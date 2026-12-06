@@ -18,6 +18,7 @@
 
 - Close: the node closes itself; its children go to its parent. A node holding inner children chooses: keep them (hand them to its parent, eg a group dissolves) or close with them.
 - Close with children: a standalone node closes itself and its owner closes its children too, children first. A node holding inner children just closes itself; they go with it.
+- The world's root (the root's group) never closes or dissolves, nor do its contents with it (`project_link::is_world_root`, set by the root each batch); a world saved without it (dissolved before) is put back in one on load (`regroup_root`).
 - Link: either close only severs it (like detaching): its project's contents aren't closed, other links to the project are unaffected. The project unloads after its last link goes (reference count). A close reaching the work space's root (eg Ctrl+W on the overview) closes the link used last instead of dissolving it (`GroupApplet::update`).
 
 ## Groups (`nodular_applet/group_applet.rs`)

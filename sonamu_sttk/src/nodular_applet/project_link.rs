@@ -53,6 +53,8 @@ struct Worlds {
     parents: HashMap<u64, WorldParent>,
     /// Links' nodes, with their projects
     links: HashMap<NodeUid, ProjectId>,
+    /// The root node of each top world (the root's, by its world id), which never closes
+    roots: HashMap<u64, NodeUid>,
 }
 static WORLDS: LazyLock<Mutex<Worlds>> = LazyLock::new(Default::default);
 
@@ -74,7 +76,19 @@ pub fn set_world_parent(world: u64, parent: WorldParent) {
 }
 
 pub fn forget_world(world: u64) {
-    worlds().parents.remove(&world);
+    let mut worlds = worlds();
+    worlds.parents.remove(&world);
+    worlds.roots.remove(&world);
+}
+
+/// The world (the root's) is the whole world: its root node never closes (`is_world_root`)
+pub fn set_world_root(world: u64, uid: NodeUid) {
+    worlds().roots.insert(world, uid);
+}
+
+/// Whether the node is the root of the whole world (eg the root's group, which mustn't dissolve)
+pub fn is_world_root(uid: NodeUid) -> bool {
+    worlds().roots.values().any(|&root| root == uid)
 }
 
 /// The node is a link to the project (`None`: no longer)

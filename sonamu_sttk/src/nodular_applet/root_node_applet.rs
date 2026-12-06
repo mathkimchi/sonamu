@@ -862,6 +862,8 @@ impl RootNodeApplet {
     /// After each batch of events, since any of them may move focus or damage
     fn after_batch(&mut self) {
         self.holder.finish();
+        let tree = &self.holder.tree;
+        project_link::set_world_root(tree.world_id(), tree.uid(tree.root()));
         if std::mem::take(&mut self.holder.quit) {
             self.ask_quit();
         }
@@ -2291,11 +2293,35 @@ fn root_world(tree: &mut NodeTree, saved: Option<&Session>) {
 
 /// The world from the root project's work space (#112), else (saved before projects) the session's
 fn saved_world(saved: Option<&Session>, projects: Option<&ProjectStore>) -> Option<SavedTree> {
-    projects.and_then(project_link::load_root).or_else(|| {
+    let world = projects.and_then(project_link::load_root).or_else(|| {
         let mut world_tree = saved?.tree.clone();
         project_link::mark_ancestors(&mut world_tree, &[ProjectId::ROOT]);
         Some(world_tree)
-    })
+    });
+    world.map(regroup_root)
+}
+
+/// The world's root is a group; one saved without (its group dissolved, before it couldn't) is put back in one
+fn regroup_root(mut world: SavedTree) -> SavedTree {
+    if world.main.is_some() {
+        return world;
+    }
+    let contents = SavedTree {
+        id: None,
+        main: None,
+        children: std::mem::take(&mut world.children),
+        half: false,
+        label: world.label.take(),
+        directory: world.directory.take(),
+        icon: world.icon.take(),
+        color: world.color.take(),
+    };
+    world.main = Some(session::saved_with_inner(
+        GroupApplet::SPAWNER,
+        Vec::new(),
+        contents,
+    ));
+    world
 }
 
 /// Focus from a session saved before monitors had names (#158)
