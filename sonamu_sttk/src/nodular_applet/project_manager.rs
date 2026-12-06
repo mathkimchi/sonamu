@@ -205,16 +205,13 @@ impl ProjectManagerApplet {
             name: name.to_string(),
             ..ProjectMeta::default()
         };
-        match store.create(&mut self.tree, parent, &meta) {
-            Ok(id) => {
-                self.metas.insert(id, meta);
-                Some(id)
-            }
-            Err(err) => {
-                self.message = Some(format!("Couldn't make it: {err}"));
-                None
-            }
-        }
+        // the store's latest tree, which another manager may have changed
+        let mut tree = store.load_tree();
+        let created = store.create(&mut tree, parent, &meta);
+        self.reload();
+        created
+            .inspect_err(|err| self.message = Some(format!("Couldn't make it: {err}")))
+            .ok()
     }
 
     /// Whether it or (`with_children`) a sub-project is open, which renaming or deleting it here would undo
@@ -236,6 +233,7 @@ impl ProjectManagerApplet {
         };
         match store.save_meta(id, &meta) {
             Ok(()) => {
+                project_link::forget_written(id);
                 self.metas.insert(id, meta);
             }
             Err(err) => self.message = Some(format!("Couldn't rename it: {err}")),
@@ -257,7 +255,7 @@ impl ProjectManagerApplet {
         let Some(store) = &self.store else {
             return;
         };
-        if let Err(err) = store.trash(&mut self.tree, id, with_children) {
+        if let Err(err) = store.trash(&mut store.load_tree(), id, with_children) {
             self.message = Some(format!("Couldn't delete it: {err}"));
         }
         self.reload();

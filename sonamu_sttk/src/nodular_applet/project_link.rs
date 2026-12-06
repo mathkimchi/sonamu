@@ -236,6 +236,14 @@ fn write(id: ProjectId, meta: ProjectMeta, workspace: SavedTree) {
     }
 }
 
+/// Its files were changed elsewhere (eg renamed in the project manager), so its next save writes
+pub fn forget_written(id: ProjectId) {
+    WRITTEN
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .remove(&id);
+}
+
 fn write_to(store: &ProjectStore, id: ProjectId, meta: ProjectMeta, workspace: SavedTree) {
     let mut written = WRITTEN.lock().unwrap_or_else(PoisonError::into_inner);
     if written.get(&id) == Some(&(meta.clone(), workspace.clone())) {
