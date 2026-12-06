@@ -81,9 +81,8 @@ struct Node {
     last_child: Option<NodeId>,
     /// A restored wl client's tile (its main stands in) waiting for the client's toplevel
     awaiting: Option<AwaitedWl>,
-    /// Hibernating: shown grey in the treeview
-    inactive: bool,
-    /// A restored wl client not started yet, or a deactivated applet (its main stands in); started when focused
+    /// A restored wl client not started yet, or a deactivated applet (its main stands in); started when focused.
+    /// Marked inactive in the treeview meanwhile.
     hibernated: Option<SavedApplet>,
     /// The last `StandardEvent::ScreenViews` sent to its main: its size on each screen, and the active one
     screen_views: Option<(Vec<Option<DisplayContainerSize>>, usize)>,
@@ -107,7 +106,6 @@ impl Node {
             collapsed: false,
             last_child: None,
             awaiting: None,
-            inactive: false,
             hibernated: None,
             screen_views: None,
             half: false,
@@ -528,7 +526,6 @@ impl NodeTree {
     fn attach_subtree(&mut self, parent: Option<NodeId>, tree: DetachedTree) -> NodeId {
         let attach_client = &self.attach_client;
         let id = self.nodes.insert_with_key(|id| Node {
-            inactive: tree.hibernated.is_some(),
             hibernated: tree.hibernated,
             awaiting: tree.awaiting,
             uid: tree.uid.unwrap_or_default(),
@@ -570,7 +567,6 @@ impl NodeTree {
         let main = saved.main.map(session::hibernate);
         let spawn_client = &self.spawn_client;
         let id = self.nodes.insert_with_key(|id| Node {
-            inactive: hibernated.is_some(),
             hibernated,
             half: saved.half,
             uid: saved.id.unwrap_or_default(),
@@ -1208,7 +1204,6 @@ impl NodeTree {
         main.send_event(StandardEvent::NodeUid(node.uid));
         node.main = Some(main);
         node.hibernated = Some(stand_in);
-        node.inactive = true;
         node.inner_wl_focus = None;
         // so the new applet gets its size
         node.size = None;
@@ -1604,7 +1599,7 @@ impl NodeTree {
                 if let Some(icon) = icon(published.saved.as_ref()) {
                     root_label_mut(&mut treeview).insert_str(0, &format!("{icon} "));
                 }
-                if node.inactive {
+                if node.hibernated.is_some() {
                     root_label_mut(&mut treeview).insert_str(0, INACTIVE_MARK);
                 }
                 treeview
@@ -1709,7 +1704,8 @@ impl NodeTree {
         main.send_event(StandardEvent::NodeUid(node.uid));
         node.main = Some(main);
         node.awaiting = awaiting;
-        node.inactive = false;
+        // what it saved is replaced too
+        node.hibernated = None;
         // so the new applet gets its size
         node.size = None;
         node.screen_views = None;
@@ -1717,15 +1713,6 @@ impl NodeTree {
         // before what's sent next (eg the focus that woke it), so that goes to the right screen
         self.send_screen_views();
         self.damaged = true;
-    }
-
-    /// Marks the node active or inactive (grey in the treeview)
-    pub fn set_inactive(&mut self, id: NodeId, inactive: bool) {
-        if let Some(node) = self.nodes.get_mut(id)
-            && std::mem::replace(&mut node.inactive, inactive) != inactive
-        {
-            self.damaged = true;
-        }
     }
 
     /// Hides or shows the inner tree of the node's main in the treeview, if it has one
