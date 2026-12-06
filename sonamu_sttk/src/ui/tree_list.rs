@@ -149,7 +149,8 @@ pub fn drop_marker(depth: usize, zone: DropZone, width: f32) -> UITree {
 struct Press<Id> {
     id: Id,
     position: [f64; 2],
-    dragging: bool,
+    /// Once moved far enough to drag: where on the hovered row it would drop
+    drag: Option<DropZone>,
     /// On the row that was selected, so its release (unless dragged) opens it
     opens: bool,
 }
@@ -226,12 +227,11 @@ pub struct TreeList<Id> {
     scrolled: super::ScrollSteps,
     hovered: Option<usize>,
     /// `1`-`9`, `0` move like traversal's (else they're the applet's, eg typed into a filter)
-    pub numbers: bool,
+    numbers: bool,
     /// Rows can be dragged onto others (`TreeAction::Drop`); a click on the selected row opens it on release
-    pub draggable: bool,
+    draggable: bool,
+    /// Only while `draggable`
     press: Option<Press<Id>>,
-    /// Where on the hovered row a drag is
-    zone: DropZone,
 }
 
 impl<Id> Default for TreeList<Id> {
@@ -244,7 +244,6 @@ impl<Id> Default for TreeList<Id> {
             numbers: true,
             draggable: false,
             press: None,
-            zone: DropZone::Middle,
         }
     }
 }
@@ -310,12 +309,15 @@ impl<Id: Clone + PartialEq> TreeList<Id> {
         self.hovered
     }
 
+    /// The row being dragged, and where on the hovered row it would drop
+    fn drag(&self) -> Option<(&Id, DropZone)> {
+        let press = self.press.as_ref()?;
+        Some((&press.id, press.drag?))
+    }
+
     /// The row being dragged
     pub fn dragged(&self) -> Option<&Id> {
-        self.press
-            .as_ref()
-            .filter(|press| press.dragging)
-            .map(|press| &press.id)
+        self.drag().map(|(id, _)| id)
     }
 
     pub fn handle_key(
@@ -384,16 +386,11 @@ impl<Id: Clone + PartialEq> TreeList<Id> {
             MouseEventKind::Motion => {
                 let mut moved = self.hovered != row;
                 self.hovered = row;
+                let zone = DropZone::at(self.layout(count, area).within(event.position[1]));
                 if let Some(press) = &mut self.press
-                    && !press.dragging
-                    && super::dragged(press.position, event.position)
+                    && (press.drag.is_some() || super::dragged(press.position, event.position))
                 {
-                    press.dragging = true;
-                    moved = true;
-                }
-                if self.dragged().is_some() {
-                    let zone = DropZone::at(self.layout(count, area).within(event.position[1]));
-                    moved |= std::mem::replace(&mut self.zone, zone) != zone;
+                    moved |= press.drag.replace(zone) != Some(zone);
                 }
                 if moved {
                     TreeAction::Moved
@@ -435,7 +432,7 @@ impl<Id: Clone + PartialEq> TreeList<Id> {
                     self.press = Some(Press {
                         id: rows[index].id.clone(),
                         position: event.position,
-                        dragging: false,
+                        drag: None,
                         opens: self.selected_index(rows) == Some(index),
                     });
                     self.select(index, rows, area)
@@ -453,15 +450,15 @@ impl<Id: Clone + PartialEq> TreeList<Id> {
                     return TreeAction::Ignored;
                 };
                 let onto = row.map(|index| rows[index].id.clone());
-                match onto {
-                    Some(onto) if press.dragging && onto != press.id => TreeAction::Drop {
+                match (onto, press.drag) {
+                    (Some(onto), Some(zone)) if onto != press.id => TreeAction::Drop {
                         dragged: press.id,
                         onto,
-                        zone: self.zone,
+                        zone,
                     },
                     // the drag ended
-                    _ if press.dragging => TreeAction::Moved,
-                    Some(onto) if press.opens && onto == press.id => TreeAction::Open(onto),
+                    (_, Some(_)) => TreeAction::Moved,
+                    (Some(onto), None) if press.opens && onto == press.id => TreeAction::Open(onto),
                     _ => TreeAction::Ignored,
                 }
             }
@@ -476,7 +473,8 @@ impl<Id: Clone + PartialEq> TreeList<Id> {
         let layout = self.layout(count, area);
         let shown = shown(area);
         let selected = self.selected_index(rows);
-        let dragged = self.dragged();
+        let drag = self.drag();
+        let dragged = drag.map(|(id, _)| id);
         // no hover while dragging: the drop marker shows where
         let hovered = self.hovered.filter(|_| dragged.is_none());
         let mut drawn: Vec<UITree> = (layout.scroll..count.min(layout.scroll + shown))
@@ -526,8 +524,11 @@ impl<Id: Clone + PartialEq> TreeList<Id> {
                         right,
                     ));
                 }
-                if dragged.is_some() && self.hovered == Some(index) && !is_dragged {
-                    parts.push(drop_marker(row.depth, self.zone, area.width));
+                if let Some((_, zone)) = drag
+                    && self.hovered == Some(index)
+                    && !is_dragged
+                {
+                    parts.push(drop_marker(row.depth, zone, area.width));
                 }
                 UITree::new_styled(
                     background.map_or(UIElement::Nothing, UIElement::Backgrounded),
@@ -785,8 +786,7 @@ mod tests {
     #[test]
     fn drags() {
         let rows = rows(&[0, 1, 0]);
-        let mut list = TreeList::new(true);
-        list.draggable = true;
+        let mut list = TreeList::new(true).draggable();
         let area = area(10);
         assert_eq!(
             press(&mut list, &rows, &area, [200.0, 0.0]),
