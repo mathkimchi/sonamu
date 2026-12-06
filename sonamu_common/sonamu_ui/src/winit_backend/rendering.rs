@@ -440,6 +440,26 @@ pub(super) struct ImageCache {
     /// By image id; the bool is whether this frame drew it
     textures: HashMap<u64, (TextureView, bool)>,
 }
+/// `rgba` with its colors times its alpha, as the pipelines blend (borrowed if opaque)
+fn premultiplied(rgba: &[u8]) -> std::borrow::Cow<'_, [u8]> {
+    if rgba
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .all(|pixel| pixel[3] == u8::MAX)
+    {
+        return rgba.into();
+    }
+    let mut rgba = rgba.to_vec();
+    for pixel in rgba.as_chunks_mut::<4>().0 {
+        let alpha = u16::from(pixel[3]);
+        for channel in &mut pixel[..3] {
+            *channel = (u16::from(*channel) * alpha / 255) as u8;
+        }
+    }
+    rgba.into()
+}
+
 impl ImageCache {
     fn get(&mut self, device: &Device, queue: &wgpu::Queue, image: &Image) -> &TextureView {
         let (view, drawn) = self.textures.entry(image.id()).or_insert_with(|| {
@@ -463,7 +483,7 @@ impl ImageCache {
             });
             queue.write_texture(
                 texture.as_image_copy(),
-                image.rgba(),
+                &premultiplied(image.rgba()),
                 wgpu::TexelCopyBufferLayout {
                     offset: 0,
                     bytes_per_row: Some(4 * width),

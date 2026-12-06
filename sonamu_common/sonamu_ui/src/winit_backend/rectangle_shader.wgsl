@@ -100,5 +100,6 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
         inner = coverage(p, in.origin + border, in.size - 2.0 * border, max(in.corner_radius - in.border_dist, 0.0));
     }
     let color = mix(srgb_to_linear(in.border_color), srgb_to_linear(in.main_color), inner);
-    return color * outer * coverage(p, in.clip_origin, in.clip_size, in.clip_radius);
+    // premultiplied, as the blending (`OVER`) expects
+    return vec4<f32>(color.rgb * color.a, color.a) * outer * coverage(p, in.clip_origin, in.clip_size, in.clip_radius);
 }
