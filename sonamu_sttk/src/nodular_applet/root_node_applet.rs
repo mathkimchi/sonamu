@@ -1976,7 +1976,6 @@ fn uncolored_rows(
     treeview_rows(&tree.get_view_treeview(screen), &base, up)
 }
 
-/// The treeview's rows, and where its menu adds things when opened on no row (the view root)
 /// The screen's treeview's take on a pointer event in the screen's coords (`area`: where the treeview is, if shown)
 fn treeview_mouse(
     tree: &NodeTree,
@@ -2033,6 +2032,8 @@ fn treeview_mouse(
     )
 }
 
+/// The treeview's rows (without the whole world's root), and where its menu adds things when opened on no row (the
+/// view root)
 fn view_rows(
     tree: &NodeTree,
     view_path: Option<&WorldTreePath>,
@@ -2041,7 +2042,15 @@ fn view_rows(
     let general = view_path
         .cloned()
         .unwrap_or_else(|| WorldTreePath::from_tree_path(&tree.view_root_path(screen)));
-    (view_tree_rows(tree, view_path, screen, true), general)
+    let mut rows = view_tree_rows(tree, view_path, screen, true);
+    // the whole world's root is implied: its children are the top level (traversal still reaches it)
+    if view_path.is_none() && general.0.is_empty() && !rows.is_empty() {
+        rows.remove(0);
+        for row in &mut rows {
+            row.depth -= 1;
+        }
+    }
+    (rows, general)
 }
 
 /// The rows a 3 finger swipe (or Ctrl+Super+arrow) moves along from focus: parent and child (`vertical`), else
