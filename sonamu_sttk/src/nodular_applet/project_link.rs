@@ -4,7 +4,8 @@
 
 use crate::{
     nodular_applet::{
-        AppletSpawner, AppletSpawnerTrait, NodularAppletInitializer, project_host::LinkView,
+        AppletSpawner, AppletSpawnerTrait, NodularAppletInitializer,
+        project_host::{self, LinkView},
     },
     project_store::{Place, ProjectId, ProjectMeta, ProjectStore, projects_path},
     session,
@@ -15,7 +16,7 @@ use sonamu_common::{
     sap::session::{SavedApplet, SavedTree},
 };
 use std::{
-    collections::{BTreeMap, HashMap, HashSet},
+    collections::{BTreeMap, HashMap},
     sync::{LazyLock, Mutex, PoisonError},
     time::{Duration, Instant},
 };
@@ -27,8 +28,6 @@ pub const BROKEN_SPAWNER: &str = "broken_link";
 const BROKEN_LABEL: &str = "Link replaced to break cycle";
 const ROOT_NAME: &str = "Root";
 
-/// Loaded projects (`project_host`)
-static LOADED: LazyLock<Mutex<HashSet<ProjectId>>> = LazyLock::new(Default::default);
 /// What was last written for each project, so unchanged ones aren't written again
 static WRITTEN: LazyLock<Mutex<HashMap<ProjectId, (ProjectMeta, SavedTree)>>> =
     LazyLock::new(Default::default);
@@ -151,25 +150,9 @@ fn inside_of(worlds: &Worlds, uid: NodeUid, project: ProjectId) -> bool {
     false
 }
 
-pub(crate) fn set_loaded(id: ProjectId) {
-    LOADED
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner)
-        .insert(id);
-}
-
-pub(crate) fn set_unloaded(id: ProjectId) {
-    LOADED
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner)
-        .remove(&id);
-}
-
+/// Whether the project has a host (`project_host`)
 pub fn loaded(id: ProjectId) -> bool {
-    LOADED
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner)
-        .contains(&id)
+    project_host::loaded(id)
 }
 
 /// Moves the dragged project (with its sub-projects) to where it was dropped on `to`, in the store's latest tree

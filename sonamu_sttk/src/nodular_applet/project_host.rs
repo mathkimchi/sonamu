@@ -131,8 +131,15 @@ fn host(
         links,
     };
     hosts.insert(id, host.clone());
-    project_link::set_loaded(id);
     Some(host)
+}
+
+/// Whether the project has a host
+pub fn loaded(id: ProjectId) -> bool {
+    HOSTS
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .contains_key(&id)
 }
 
 /// Saves every loaded project (eg before quitting)
@@ -451,7 +458,6 @@ impl Host {
             project.send_event(StandardEvent::Deactivate);
         }
         hosts.remove(&self.id);
-        project_link::set_unloaded(self.id);
         self.signal.stop();
     }
 }
