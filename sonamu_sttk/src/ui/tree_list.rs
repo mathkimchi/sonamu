@@ -143,14 +143,23 @@ pub struct TreeList<Id> {
     pub numbers: bool,
 }
 
-impl<Id: Clone + PartialEq> TreeList<Id> {
-    pub fn new(numbers: bool) -> Self {
+impl<Id> Default for TreeList<Id> {
+    fn default() -> Self {
         Self {
             selected: None,
             scroll: 0,
             scrolled: super::ScrollSteps::default(),
             hovered: None,
+            numbers: true,
+        }
+    }
+}
+
+impl<Id: Clone + PartialEq> TreeList<Id> {
+    pub fn new(numbers: bool) -> Self {
+        Self {
             numbers,
+            ..Self::default()
         }
     }
 

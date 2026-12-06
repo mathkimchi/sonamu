@@ -3,7 +3,11 @@
 //! Rows are placed at a fixed height, so the root can hit-test them itself.
 
 use super::node_tree::INACTIVE_MARK;
-use crate::ui::{self, BTN_LEFT, BTN_RIGHT, INDENT, PAD, Rows, rect, row_height, with_opacity};
+use crate::ui::{
+    self, BTN_LEFT, BTN_RIGHT, INDENT, PAD, Rows, rect, row_height,
+    tree_list::{TreeArea, TreeList, TreeRow},
+    with_opacity,
+};
 use sonamu_common::{
     sap::packets::{NewApplet, NodeAction, SpawnPosition},
     settings::{self, Settings},
@@ -139,10 +143,8 @@ pub struct TreeviewPointer {
     /// Where in the hovered row the pointer is
     zone: DropZone,
     press: Option<Press>,
-    /// The first row shown
-    scroll: usize,
-    /// Mouse scrolling not yet a row
-    scrolled: ui::ScrollSteps,
+    /// Draws the rows, scrolls them, and selects the focused one (its keys are traversal's)
+    list: TreeList<WorldTreePath>,
     /// The focused row last scrolled to, so it is scrolled to again only when focus moves
     followed: Option<WorldTreePath>,
     /// Opened by a right click
@@ -465,7 +467,8 @@ impl TreeviewPointer {
         [width, height]: [f32; 2],
     ) -> TreeviewResponse {
         let [x, y] = event.position;
-        let layout = self.rows();
+        let area = list_area([width, height]);
+        let layout = self.list.layout(rows.len(), &area);
         let row = in_treeview
             .then(|| layout.row_at(y))
             .flatten()
@@ -490,6 +493,17 @@ impl TreeviewPointer {
         }
         let on_close =
             row.is_some_and(|index| rows[index].closable && x >= f64::from(width - close_width()));
+        let dragging = self.press.as_ref().is_some_and(|press| press.dragging);
+        // the list's hover and scrolling (no hover while dragging: the drop marker shows where)
+        if !matches!(event.kind, MouseEventKind::Button { .. }) {
+            let mut event = *event;
+            if !in_treeview || dragging {
+                event.kind = MouseEventKind::Motion;
+                event.position = [-1.0; 2];
+            }
+            self.list
+                .handle_mouse(&list_rows(rows, None), &event, &area);
+        }
         let mut damaged = std::mem::replace(&mut self.hovered, row) != row;
         damaged |= std::mem::replace(&mut self.hovered_close, on_close) != on_close;
         damaged |= std::mem::replace(&mut self.zone, zone) != zone;
@@ -540,15 +554,9 @@ impl TreeviewPointer {
                     damaged = true;
                 }
             }
-            MouseEventKind::Scroll { delta, v120, .. } if in_treeview => {
-                let steps = self.scrolled.add(delta, v120) as isize;
-                let scroll = self
-                    .scroll
-                    .saturating_add_signed(steps)
-                    .min(max_scroll(rows.len(), height));
-                damaged |= std::mem::replace(&mut self.scroll, scroll) != scroll;
-            }
-            MouseEventKind::Button { .. } | MouseEventKind::Scroll { .. } => {}
+            // scrolled by the list
+            MouseEventKind::Scroll { .. } => damaged |= in_treeview,
+            MouseEventKind::Button { .. } => {}
         }
 
         TreeviewResponse {
@@ -558,15 +566,15 @@ impl TreeviewPointer {
         }
     }
 
-    /// The `×` that closes a hovered row
-    fn close_button(&self, width: f32, settings: &Settings) -> UITree {
+    /// The `×` that closes a hovered row, in `layout`'s row
+    fn close_button(&self, width: f32, settings: &Settings, layout: &Rows) -> UITree {
         let color = if self.hovered_close {
             settings.palette.fg
         } else {
             settings.palette.inactive
         };
         let left = width - close_width() + (close_width() - font_size()) / 2.0;
-        self.rows()
+        layout
             .text(
                 ui::text("×", with_opacity(color)),
                 left,
@@ -601,30 +609,23 @@ impl TreeviewPointer {
         }
     }
 
-    /// The row at `index` of the rows, placed for the current scroll
-    fn render_row(
+    /// What the treeview adds over row `index` (drawn by the list): focus marker, close button, drop marker, the
+    /// clickable `▾`/`▸`
+    fn row_extras(
         &self,
         index: usize,
         row: &TreeviewRow,
         focused_row: &WorldTreePath,
         focus_inner: bool,
         width: f32,
-        settings: &Settings,
-    ) -> UITree {
+        layout: &Rows,
+    ) -> Option<UITree> {
+        let settings = settings::get();
         let dragging = self.press.as_ref().filter(|press| press.dragging);
-        let is_focused = row.path == *focused_row;
         let is_hovered = self.hovered == Some(index);
         let is_dragged = dragging.is_some_and(|press| press.path == row.path);
-
         let mut parts = Vec::new();
-        for level in 0..row.depth {
-            parts.push(rect(
-                ui::guide(&settings::get().palette),
-                [PAD + level as f32 * INDENT + INDENT / 2.0 - 1.0, 0.0],
-                [2.0, row_height()],
-            ));
-        }
-        if is_focused {
+        if row.path == *focused_row {
             let marker = if focus_inner {
                 settings.border.focused
             } else {
@@ -636,36 +637,12 @@ impl TreeviewPointer {
                 [MARKER_WIDTH, row_height()],
             ));
         }
-
-        let text_left = PAD + row.depth as f32 * INDENT;
-        let rows = self.rows();
         // like a browser tab's, only on the hovered row
-        let shows_close = row.closable && is_hovered && dragging.is_none();
-        let dim = is_dragged || is_inactive(row);
-        let text_color = match row.color {
-            // its color, dimmed
-            Some(Color([r, g, b, _])) if dim => Color([r, g, b, 0x80]),
-            Some(color) => with_opacity(color),
-            None if dim => with_opacity(settings.palette.inactive),
-            None => with_opacity(settings.palette.fg),
-        };
-        let label = if row.label.is_empty() {
-            "…".to_string()
-        } else {
-            row.label.clone()
-        };
-        if row.link {
-            parts.push(underline(&label, text_left, text_color, &rows));
-        }
-        parts.push(rows.text(
-            ui::text(label, text_color),
-            text_left,
-            width - if shows_close { close_width() } else { 0.0 },
-        ));
-        if shows_close {
-            parts.push(self.close_button(width, settings));
+        if row.closable && is_hovered && dragging.is_none() {
+            parts.push(self.close_button(width, &settings, &Rows::new(0.0)));
         }
         if has_triangle(row) {
+            let text_left = PAD + row.depth as f32 * INDENT;
             parts.push(
                 UITree::leaf_styled(
                     UIElement::Nothing,
@@ -674,24 +651,11 @@ impl TreeviewPointer {
                 .with_pointer(),
             );
         }
-
         if dragging.is_some() && is_hovered && !is_dragged {
             parts.push(self.drop_marker(row, width));
         }
-
-        let background = if is_focused {
-            Some(ui::selected_bg(&settings::get().palette))
-        } else if is_hovered && dragging.is_none() {
-            Some(ui::raised_bg(&settings::get().palette))
-        } else {
-            None
-        };
-        rows.row(index, width, background, parts)
-    }
-
-    /// Where the rows are, for the current scroll
-    fn rows(&self) -> Rows {
-        Rows::new(TOP_PAD).scrolled(self.scroll)
+        (!parts.is_empty())
+            .then(|| UITree::new_styled(UIElement::Nothing, layout.style(index, 0.0, width), parts))
     }
 
     /// Scrolls to the focused row if focus moved there since the last render
@@ -703,34 +667,31 @@ impl TreeviewPointer {
         focus_inner: bool,
     ) -> UITree {
         let focused_row = focused_row(rows, focus_path);
-
+        let dragged = self
+            .press
+            .as_ref()
+            .filter(|press| press.dragging)
+            .map(|press| press.path.clone());
+        let list_rows = list_rows(rows, dragged.as_ref());
+        let area = list_area([width, height]);
         if self.followed.as_ref() != Some(&focused_row) {
-            if let Some(index) = rows.iter().position(|row| row.path == focused_row) {
-                self.scroll = ui::scroll_to(self.scroll, index, shown_rows(height));
-            }
+            self.list
+                .set_selected(Some(focused_row.clone()), &list_rows, &area);
             self.followed = Some(focused_row.clone());
         }
-        self.scroll = self.scroll.min(max_scroll(rows.len(), height));
-        let settings = settings::get();
-
-        let mut children: Vec<UITree> = rows
-            .iter()
-            .enumerate()
-            .skip(self.scroll)
-            .map(|(index, row)| {
-                self.render_row(index, row, &focused_row, focus_inner, width, &settings)
-            })
-            .collect();
-
-        let shown = shown_rows(height);
-        children.extend(ui::scrollbar(
-            &settings.palette,
-            ui::scrollbar_x(width),
-            [TOP_PAD, shown as f32 * row_height()],
-            self.scroll,
-            shown,
-            rows.len(),
-        ));
+        let layout = self.list.layout(rows.len(), &area);
+        let mut children = self.list.draw(&list_rows, &area, true);
+        let shown = layout.scroll..rows.len().min(layout.scroll + layout.fitting(height));
+        children.extend(shown.filter_map(|index| {
+            self.row_extras(
+                index,
+                &rows[index],
+                &focused_row,
+                focus_inner,
+                width,
+                &layout,
+            )
+        }));
         if let Some(menu) = &self.menu {
             children.push(menu.render([width, height]));
         }
@@ -742,6 +703,43 @@ impl TreeviewPointer {
     }
 }
 
+/// Where the rows are in a treeview `[width, height]`
+fn list_area([width, height]: [f32; 2]) -> TreeArea {
+    TreeArea {
+        left: 0.0,
+        top: TOP_PAD,
+        width,
+        height: height - TOP_PAD,
+    }
+}
+
+/// The rows as the list draws them: `▾`/`▸` as expanders, inactive (and `dragged`) ones dim, links underlined
+fn list_rows(rows: &[TreeviewRow], dragged: Option<&WorldTreePath>) -> Vec<TreeRow<WorldTreePath>> {
+    rows.iter()
+        .map(|row| {
+            let (expander, label) = match row.label.strip_prefix('▾') {
+                Some(label) => (Some(false), label),
+                None => match row.label.strip_prefix('▸') {
+                    Some(label) => (Some(true), label),
+                    None => (None, row.label.as_str()),
+                },
+            };
+            let label = label.strip_prefix(' ').unwrap_or(label);
+            TreeRow {
+                color: row.color,
+                expander,
+                dim: is_inactive(row) || dragged == Some(&row.path),
+                underline: row.link,
+                ..TreeRow::new(
+                    row.path.clone(),
+                    row.depth,
+                    if label.is_empty() { "…" } else { label },
+                )
+            }
+        })
+        .collect()
+}
+
 /// Its node is inactive (see `INACTIVE_MARK`)
 fn is_inactive(row: &TreeviewRow) -> bool {
     row.label
@@ -749,26 +747,7 @@ fn is_inactive(row: &TreeviewRow) -> bool {
         .starts_with(INACTIVE_MARK.trim_end())
 }
 
-/// A line under a row's label from `left`, past its `▾`/`▸` and inactive mark
-fn underline(label: &str, left: f32, color: Color, rows: &Rows) -> UITree {
-    let text = label.trim_start_matches(['▾', '▸', ' ']);
-    let text = text.strip_prefix(INACTIVE_MARK).unwrap_or(text);
-    let start = left + ui::text_width(&label[..label.len() - text.len()]);
-    let top = rows.text_top() + font_size() * 1.15;
-    rect(color, [start, top], [ui::text_width(text), 1.0])
-}
-
 /// Its label starts with a `▾`/`▸` that collapses or expands it when clicked
 fn has_triangle(row: &TreeviewRow) -> bool {
     row.label.starts_with(['▾', '▸'])
-}
-
-/// How many rows fit
-fn shown_rows(height: f32) -> usize {
-    Rows::new(TOP_PAD).fitting(height)
-}
-
-/// The furthest the rows can scroll: until the last one is at the bottom
-fn max_scroll(row_count: usize, height: f32) -> usize {
-    ui::max_scroll(row_count, shown_rows(height))
 }
