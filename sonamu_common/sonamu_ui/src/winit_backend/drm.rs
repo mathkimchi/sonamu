@@ -669,6 +669,8 @@ impl DrmDisplay {
         if let Some(scene) = self.ui_content.get_if_dirty() {
             self.scene = scene;
             self.unpresented = true;
+            // the last scene was drawn on every monitor by now (each draws once a vblank lets it)
+            self.renderer.forget_undrawn();
         }
         for output in &mut self.outputs {
             output.dirty = true;

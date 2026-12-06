@@ -14,7 +14,7 @@ use msdfgen::{Bitmap, FillRule, FontExt, MsdfGeneratorConfig};
 use std::{collections::HashMap, iter, sync::mpsc};
 use wgpu::{
     BindGroup, BindGroupLayout, Device, MultisampleState, PipelineCompilationOptions,
-    RenderPipeline, SurfaceConfiguration, TextureView, include_wgsl, util::DeviceExt as _,
+    RenderPipeline, SurfaceConfiguration, TextureView, include_wgsl,
 };
 
 #[repr(C)]
@@ -80,6 +80,68 @@ impl ClipInstance {
                 size: [2e6, 2e6],
                 radius: 0.0,
             },
+        }
+    }
+}
+
+/// The largest instance a pipeline takes
+const MAX_INSTANCE_SIZE: usize = {
+    let sizes = [
+        size_of::<RoundRectInstance>(),
+        size_of::<ImageInstance>(),
+        size_of::<CharGridInstance>(),
+    ];
+    let mut max = 0;
+    let mut index = 0;
+    while index < sizes.len() {
+        if sizes[index] > max {
+            max = sizes[index];
+        }
+        index += 1;
+    }
+    max
+};
+
+/// A frame's instance data, in one vertex buffer written once before it is submitted
+/// (a buffer per element was a large part of each frame)
+#[derive(Default)]
+pub(super) struct Instances {
+    buffer: Option<wgpu::Buffer>,
+    bytes: Vec<u8>,
+}
+impl Instances {
+    /// Empties it, with room for `count` instances
+    fn prepare(&mut self, device: &Device, count: usize) {
+        self.bytes.clear();
+        let size = (count.max(1) * MAX_INSTANCE_SIZE).next_power_of_two() as u64;
+        if self
+            .buffer
+            .as_ref()
+            .is_none_or(|buffer| buffer.size() < size)
+        {
+            self.buffer = Some(device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some("Instance Buffer"),
+                size,
+                usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
+                mapped_at_creation: false,
+            }));
+        }
+    }
+
+    /// Adds `instance` and binds it to vertex slot 1 (the instance slot)
+    fn bind<T: bytemuck::Pod>(&mut self, render_pass: &mut wgpu::RenderPass, instance: T) {
+        let start = self.bytes.len() as u64;
+        self.bytes.extend_from_slice(bytemuck::bytes_of(&instance));
+        let buffer = self.buffer.as_ref().expect("prepared before drawing");
+        render_pass.set_vertex_buffer(1, buffer.slice(start..self.bytes.len() as u64));
+    }
+
+    /// Writes the instances; before submitting the frame
+    fn upload(&self, queue: &wgpu::Queue) {
+        if let Some(buffer) = &self.buffer
+            && !self.bytes.is_empty()
+        {
+            queue.write_buffer(buffer, 0, &self.bytes);
         }
     }
 }
@@ -221,7 +283,7 @@ impl ImageInstance {
         opaque: bool,
     ) {
         let [x, y] = drawing_shared_data.origin;
-        let instances = vec![Self {
+        let instance = Self {
             // this currently takes in top left
             origin: [area.0[0][0] as f32 - x, area.0[0][1] as f32 - y],
             size: [
@@ -230,27 +292,17 @@ impl ImageInstance {
             ],
             clip: ClipInstance::new(clip, drawing_shared_data.origin),
             opaque: f32::from(u8::from(opaque)),
-        }];
-
-        let instance_buffer =
-            drawing_shared_data
-                .device
-                .create_buffer_init(&wgpu::util::BufferInitDescriptor {
-                    label: Some("Instance Buffer"),
-                    contents: bytemuck::cast_slice(&instances),
-                    usage: wgpu::BufferUsages::VERTEX,
-                });
-
-        // vertex buffer slot 1 is actually the instance buffer
+        };
         drawing_shared_data
-            .render_pass
-            .set_vertex_buffer(1, instance_buffer.slice(..));
+            .instances
+            .bind(&mut drawing_shared_data.render_pass, instance);
     }
 }
 
 pub struct ImageRenderer {
     render_pipeline: RenderPipeline,
     image_texture_bind_group_layout: BindGroupLayout,
+    sampler: wgpu::Sampler,
 }
 impl ImageRenderer {
     pub fn new(device: &Device, surface_config: &SurfaceConfiguration) -> Self {
@@ -334,9 +386,21 @@ impl ImageRenderer {
             cache: None,
         });
 
+        let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
+            address_mode_u: wgpu::AddressMode::ClampToEdge,
+            address_mode_v: wgpu::AddressMode::ClampToEdge,
+            address_mode_w: wgpu::AddressMode::ClampToEdge,
+            mag_filter: wgpu::FilterMode::Linear,
+            min_filter: wgpu::FilterMode::Linear,
+            mipmap_filter: wgpu::MipmapFilterMode::Linear,
+            // only images and surfaces made with `mipmaps::level_count` have levels
+            ..Default::default()
+        });
+
         Self {
             render_pipeline,
             image_texture_bind_group_layout,
+            sampler,
         }
     }
 }
@@ -684,6 +748,10 @@ pub(super) struct DrawingSharedData<'a> {
     atlas: &'a mut glyphon::TextAtlas,
     text_cache: &'a mut TextCache,
     image_cache: &'a mut ImageCache,
+    instances: &'a mut Instances,
+    text_renderers: &'a mut Vec<TextRenderer>,
+    /// Texts drawn so far this frame, each with its renderer in `text_renderers`
+    texts_drawn: usize,
     // text_renderer: &'a mut glyphon::TextRenderer,
     // text_buffer: &'a mut glyphon::Buffer,
     device: &'a Device,
@@ -694,13 +762,21 @@ pub(super) struct DrawingSharedData<'a> {
     origin: [f32; 2],
 }
 
-/// Text and font size (bits)
-type TextKey = (Vec<(String, AttrsOwned)>, u32);
+impl WgpuData {
+    /// Frees the text and images not drawn since the last call; call once a scene was drawn on every surface
+    /// (per surface, each monitor's would go when another is drawn)
+    pub(super) fn forget_undrawn(&mut self) {
+        self.text_cache.forget_undrawn();
+        self.image_cache.forget_undrawn();
+    }
+}
 
 /// Text shaped in earlier frames, since shaping every frame took most of the frame (#98)
 pub(super) struct TextCache {
-    /// The bool is whether this frame drew it
-    buffers: HashMap<TextKey, (glyphon::Buffer, bool)>,
+    /// The bool is whether it was drawn since `forget_undrawn`
+    buffers: HashMap<Vec<(String, AttrsOwned)>, (glyphon::Buffer, bool)>,
+    /// The font size they were shaped at
+    size: f32,
     /// The font `Family::Monospace` resolves to. Asked by name, since cosmic-text
     /// checks every system font for each monospace word otherwise.
     monospace: Option<String>,
@@ -719,6 +795,7 @@ impl TextCache {
         log::info!("Monospace font: {monospace:?}");
         Self {
             buffers: HashMap::new(),
+            size: font_size(),
             monospace,
         }
     }
@@ -740,28 +817,30 @@ impl TextCache {
                 _ => attrs,
             }
         }
-        let (buffer, drawn) = self
-            .buffers
-            .entry((text.to_vec(), size.to_bits()))
-            .or_insert_with(|| {
-                let mut buffer = glyphon::Buffer::new(font_system, Metrics::new(size, size));
-                buffer.set_rich_text(
-                    font_system,
-                    text.iter()
-                        .map(|(s, attr)| (s.as_str(), with_monospace(attr.as_attrs(), monospace))),
-                    &with_monospace(glyphon::Attrs::new().family(Family::Monospace), monospace),
-                    glyphon::Shaping::Advanced,
-                    None,
-                );
-                buffer.shape_until_scroll(font_system, false);
-                (buffer, false)
-            });
+        if size.to_bits() != self.size.to_bits() {
+            self.buffers.clear();
+            self.size = size;
+        }
+        // looked up by the borrowed text, so a hit (most) allocates nothing
+        if !self.buffers.contains_key(text) {
+            let mut buffer = glyphon::Buffer::new(font_system, Metrics::new(size, size));
+            buffer.set_rich_text(
+                font_system,
+                text.iter()
+                    .map(|(s, attr)| (s.as_str(), with_monospace(attr.as_attrs(), monospace))),
+                &with_monospace(glyphon::Attrs::new().family(Family::Monospace), monospace),
+                glyphon::Shaping::Advanced,
+                None,
+            );
+            buffer.shape_until_scroll(font_system, false);
+            self.buffers.insert(text.to_vec(), (buffer, false));
+        }
+        let (buffer, drawn) = self.buffers.get_mut(text).expect("inserted above");
         *drawn = true;
         buffer
     }
 
-    /// Forgets the text this frame didn't draw
-    fn end_frame(&mut self) {
+    fn forget_undrawn(&mut self) {
         self.buffers.retain(|_, (_, drawn)| std::mem::take(drawn));
     }
 }
@@ -812,8 +891,7 @@ impl ImageCache {
         view
     }
 
-    /// Frees the images this frame didn't draw
-    fn end_frame(&mut self) {
+    fn forget_undrawn(&mut self) {
         self.textures.retain(|_, (_, drawn)| std::mem::take(drawn));
     }
 }
@@ -839,7 +917,7 @@ impl DrawingSharedData<'_> {
         self.render_pass
             .set_vertex_buffer(0, self.vertex_buffer.slice(..));
 
-        let instances = vec![RoundRectInstance {
+        let instance = RoundRectInstance {
             // this currently takes in top left
             origin: self.shift(display_area_px),
             size: [
@@ -852,18 +930,8 @@ impl DrawingSharedData<'_> {
             main_color: round_rect.main_color,
             border_color: round_rect.border_color,
             clip: ClipInstance::new(clip, self.origin),
-        }];
-
-        let instance_buffer = self
-            .device
-            .create_buffer_init(&wgpu::util::BufferInitDescriptor {
-                label: Some("Instance Buffer"),
-                contents: bytemuck::cast_slice(&instances),
-                usage: wgpu::BufferUsages::VERTEX,
-            });
-
-        self.render_pass
-            .set_vertex_buffer(1, instance_buffer.slice(..));
+        };
+        self.instances.bind(&mut self.render_pass, instance);
         // render_pass
         //     .set_index_buffer(index_buffer.slice(..), wgpu::IndexFormat::Uint32);
         // render_pass.draw_indexed(0..(INDICES.len() as u32), 0, 0..1);
@@ -904,8 +972,17 @@ impl DrawingSharedData<'_> {
         let [left, top] = self.shift(display_area_px);
         let text_buffer = self.text_cache.get(self.font_system, text);
 
-        let mut text_renderer =
-            TextRenderer::new(self.atlas, self.device, MultisampleState::default(), None);
+        // each text this frame has its own renderer (vertex buffer), kept for the next frames
+        if self.texts_drawn == self.text_renderers.len() {
+            self.text_renderers.push(TextRenderer::new(
+                self.atlas,
+                self.device,
+                MultisampleState::default(),
+                None,
+            ));
+        }
+        let text_renderer = &mut self.text_renderers[self.texts_drawn];
+        self.texts_drawn += 1;
 
         // huge text (eg magnified) can fill the glyph atlas, since glyphon rasterizes a visible line's
         // glyphs before cutting them to the bounds: skip it rather than crash
@@ -1054,7 +1131,7 @@ impl DrawingSharedData<'_> {
             //         .height
             //         .pixels(drawing_shared_data.surface_config.height as _),
             // );
-            let instances = vec![CharGridInstance {
+            let instance = CharGridInstance {
                 // this currently takes in top left
                 origin: self.shift(display_area_px),
                 size: [
@@ -1063,19 +1140,8 @@ impl DrawingSharedData<'_> {
                 ],
                 grid_size: [width, height],
                 clip: ClipInstance::new(clip, self.origin),
-            }];
-
-            let instance_buffer =
-                self.device
-                    .create_buffer_init(&wgpu::util::BufferInitDescriptor {
-                        label: Some("Instance Buffer"),
-                        contents: bytemuck::cast_slice(&instances),
-                        usage: wgpu::BufferUsages::VERTEX,
-                    });
-
-            // vertex buffer slot 1 is actually the instance buffer
-            self.render_pass
-                .set_vertex_buffer(1, instance_buffer.slice(..));
+            };
+            self.instances.bind(&mut self.render_pass, instance);
         }
 
         self.render_pass.draw(0..Vertex::VERTICES.len() as _, 0..1); // 1 bc we only draw 1 image at a time (which I am not happy about)
@@ -1262,17 +1328,6 @@ impl DrawingSharedData<'_> {
 
         // set bind group (which holds the image texture)
         {
-            let diffuse_sampler = self.device.create_sampler(&wgpu::SamplerDescriptor {
-                address_mode_u: wgpu::AddressMode::ClampToEdge,
-                address_mode_v: wgpu::AddressMode::ClampToEdge,
-                address_mode_w: wgpu::AddressMode::ClampToEdge,
-                mag_filter: wgpu::FilterMode::Linear,
-                min_filter: wgpu::FilterMode::Linear,
-                mipmap_filter: wgpu::MipmapFilterMode::Linear,
-                // only images and surfaces made with `mipmaps::level_count` have levels
-                ..Default::default()
-            });
-
             let diffuse_bind_group = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
                 layout: &self.image_renderer.image_texture_bind_group_layout,
                 entries: &[
@@ -1282,7 +1337,7 @@ impl DrawingSharedData<'_> {
                     },
                     wgpu::BindGroupEntry {
                         binding: 1,
-                        resource: wgpu::BindingResource::Sampler(&diffuse_sampler),
+                        resource: wgpu::BindingResource::Sampler(&self.image_renderer.sampler),
                     },
                 ],
                 label: Some("diffuse_bind_group"),
@@ -1580,6 +1635,8 @@ impl UIDisplay {
         };
         let copy = Self::render(wgpu_data, &output.texture, content, capture, origin);
         output.present();
+        // the only surface, so the scene was all drawn
+        wgpu_data.forget_undrawn();
         Ok(copy.and_then(|copy| copy.finish(&wgpu_data.device)))
     }
 
@@ -1614,12 +1671,15 @@ impl UIDisplay {
             atlas,
             text_cache,
             image_cache,
+            instances,
+            text_renderers,
             rectangle_renderer,
             image_renderer,
             char_grid_renderer,
             vertex_buffer,
             ..
         } = wgpu_data;
+        instances.prepare(device, content.elements.len());
         let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
 
         let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
@@ -1674,6 +1734,9 @@ impl UIDisplay {
                 atlas,
                 text_cache,
                 image_cache,
+                instances,
+                text_renderers,
+                texts_drawn: 0,
                 device,
                 queue,
                 _surface_config: surface_config,
@@ -1684,8 +1747,7 @@ impl UIDisplay {
 
             drawing_shared_data.draw_primitive_scene(content, [texture.width(), texture.height()]);
         }
-        text_cache.end_frame();
-        image_cache.end_frame();
+        instances.upload(queue);
         // lets glyphon evict glyphs this frame didn't use, else the atlas fills up
         atlas.trim();
 

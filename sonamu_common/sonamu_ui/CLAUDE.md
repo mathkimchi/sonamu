@@ -6,4 +6,4 @@ Used by the runner (sar).
 - Elements are scissored to their clip (`draw_primitive_scene`); `Clip` keeps the pane's rounded rect apart from the cut `area`. `DisplayAreaPx` is signed. Text is only cut to rects.
 - Colors are sRGB everywhere (shaders decode).
 - Hidden tiles get no frame callbacks (`Suspended`). Surface textures cached per commit (`TextureCache`). linux-dmabuf imported as `VkImage` (`smithay/dmabuf.rs`, `sonamu_ui::dmabuf`). `Xrgb8888` (shm or dmabuf) shares `Argb8888`'s texture format; `TextureElement::opaque` makes the image shader ignore its X byte (Xwayland leaves it 0: see-through).
-- `atlas.trim()` is never called (glyph atlas only grows).
+- Per frame, no GPU buffer per element: instances go in one buffer (`Instances`), text renderers are reused (`WgpuData::text_renderers`, one per text). Text and images not drawn are freed once a scene was drawn on every surface (`forget_undrawn`; DRM: when the next scene comes), not per monitor. `atlas.trim()` after each frame.
