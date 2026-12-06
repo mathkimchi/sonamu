@@ -1147,8 +1147,19 @@ impl SmithayState {
             if let Some((_, texture)) = cache.as_ref().filter(|(cached, _)| *cached == key) {
                 return Some(texture.clone());
             }
+            // the last texture, updated where damaged since; not while its own copy waits (it may never be made)
+            let reuse = cache
+                .as_ref()
+                .filter(|((_, _, cached_src), texture)| {
+                    *cached_src == src && texture.pending.as_ref().is_none_or(|p| p.taken())
+                })
+                .and_then(|((_, commit, _), texture)| {
+                    let state = states.data_map.get::<RendererSurfaceStateUserData>()?;
+                    let damage = state.lock().unwrap().damage_since(Some(*commit)).to_vec();
+                    Some((texture.view.texture().clone(), damage))
+                });
             let start = sonamu_ui::profile::start();
-            let imported = Self::import_buffer(&layer.buffer, src, device, queue);
+            let imported = Self::import_buffer(&layer.buffer, src, reuse, device, queue);
             let kind = match buffer_type(&layer.buffer) {
                 Some(BufferType::Shm) => "import shm",
                 _ => "import dma",
@@ -1158,7 +1169,7 @@ impl SmithayState {
             let (destination, copy) = imported?;
             let mut texture =
                 TextureElement::with_lazy_mipmaps(destination.clone(), is_xrgb(&layer.buffer));
-            if let Some((source, regions)) = copy {
+            if let Some((source, regions)) = copy.filter(|(_, regions)| !regions.is_empty()) {
                 texture = texture.with_pending(PendingCopy {
                     source,
                     destination,
@@ -1171,13 +1182,15 @@ impl SmithayState {
         })
     }
 
-    /// Only the `src` part of the buffer is imported (viewporter crop), with room for mipmaps (made lazily).
+    /// Only the `src` part of the buffer is imported (viewporter crop), with room for mipmaps (made lazily),
+    /// into `reuse`'s texture where damaged if it fits.
     /// `Xrgb8888` is imported like `Argb8888`: drawn `opaque`, its X byte is ignored
     ///
     /// TODO: buffer transforms (eg rotated buffers) aren't handled
     fn import_buffer(
         wl_buffer: &Buffer,
         src: Rectangle<f64, BufferCoords>,
+        reuse: Option<Reuse>,
         device: &wgpu::Device,
         queue: &wgpu::Queue,
     ) -> Option<(wgpu::Texture, Option<DmabufCopy>)> {
@@ -1209,45 +1222,38 @@ impl SmithayState {
                             }
                         };
 
-                        let texture = device.create_texture(&wgpu::TextureDescriptor {
-                            size: texture_size,
-                            mip_level_count: mipmaps::level_count(texture_size),
-                            sample_count: 1,
-                            dimension: wgpu::TextureDimension::D2,
-                            format,
-                            // COPY_DST means that we want to copy data to this texture
-                            usage: wgpu::TextureUsages::TEXTURE_BINDING
-                                | wgpu::TextureUsages::COPY_DST
-                                | mipmaps::USAGE,
-                            label: Some("wayland_buffer_texture"),
-                            view_formats: &[],
-                        });
-
-                        queue.write_texture(
-                            // Tells wgpu where to copy the pixel data
-                            wgpu::TexelCopyTextureInfo {
-                                texture: &texture,
-                                mip_level: 0,
-                                origin: wgpu::Origin3d::ZERO,
-                                aspect: wgpu::TextureAspect::All,
-                            },
-                            // The actual pixel data
-                            // NOTE: this is the whole pool; `offset` below picks
-                            // out this buffer's region of it.
-                            data,
-                            // The layout of the texture
-                            wgpu::TexelCopyBufferLayout {
-                                // both supported formats are 4 bytes per pixel
-                                offset: u64::from(
-                                    metadata.offset.cast_unsigned()
-                                        + top * metadata.stride.cast_unsigned()
-                                        + left * 4,
-                                ),
-                                bytes_per_row: Some(metadata.stride.cast_unsigned()),
-                                rows_per_image: Some(texture_size.height),
-                            },
-                            texture_size,
-                        );
+                        let (texture, regions) =
+                            destination(device, format, [left, top], texture_size, reuse);
+                        let stride = metadata.stride.cast_unsigned();
+                        for ([x, y], origin, [width, height]) in regions {
+                            queue.write_texture(
+                                wgpu::TexelCopyTextureInfo {
+                                    texture: &texture,
+                                    mip_level: 0,
+                                    origin: wgpu::Origin3d {
+                                        x: origin[0],
+                                        y: origin[1],
+                                        z: 0,
+                                    },
+                                    aspect: wgpu::TextureAspect::All,
+                                },
+                                // the whole pool; `offset` picks out this buffer's region of it
+                                data,
+                                wgpu::TexelCopyBufferLayout {
+                                    // both supported formats are 4 bytes per pixel
+                                    offset: u64::from(
+                                        metadata.offset.cast_unsigned() + y * stride + x * 4,
+                                    ),
+                                    bytes_per_row: Some(stride),
+                                    rows_per_image: Some(height),
+                                },
+                                wgpu::Extent3d {
+                                    width,
+                                    height,
+                                    depth_or_array_layers: 1,
+                                },
+                            );
+                        }
                         Some((texture, None))
                     },
                 )
@@ -1259,26 +1265,15 @@ impl SmithayState {
                 let size = dmabuf.size();
                 let (left, top, texture_size) = crop(src, size.w, size.h)?;
                 let imported = dmabuf::import(device, dmabuf)?;
-
                 // a copy (made by the renderer), so the client can reuse the buffer once it's released
-                let texture = device.create_texture(&wgpu::TextureDescriptor {
-                    size: texture_size,
-                    mip_level_count: mipmaps::level_count(texture_size),
-                    sample_count: 1,
-                    dimension: wgpu::TextureDimension::D2,
-                    format: dmabuf::WGPU_FORMAT,
-                    usage: wgpu::TextureUsages::TEXTURE_BINDING
-                        | wgpu::TextureUsages::COPY_DST
-                        | mipmaps::USAGE,
-                    label: Some("wayland_dmabuf_texture"),
-                    view_formats: &[],
-                });
-                let region = (
+                let (texture, regions) = destination(
+                    device,
+                    dmabuf::WGPU_FORMAT,
                     [left, top],
-                    [0, 0],
-                    [texture_size.width, texture_size.height],
+                    texture_size,
+                    reuse,
                 );
-                Some((texture, Some((imported, vec![region]))))
+                Some((texture, Some((imported, regions))))
             }
             // not advertised, so clients shouldn't send these; draw nothing instead of panicking
             unsupported => {
@@ -1289,8 +1284,62 @@ impl SmithayState {
     }
 }
 
+/// A surface's last texture and the buffer damage since it was filled
+type Reuse = (wgpu::Texture, Vec<Rectangle<i32, BufferCoords>>);
+
+/// Where in the buffer, where in the texture, and how big: a part to copy
+type Region = ([u32; 2], [u32; 2], [u32; 2]);
+
+/// The texture for the `size` crop at `crop` in the buffer, with the regions to fill: `reuse`'s and its damage
+/// (cut to the crop) if it fits, else a new one and all of it
+fn destination(
+    device: &wgpu::Device,
+    format: wgpu::TextureFormat,
+    crop: [u32; 2],
+    size: wgpu::Extent3d,
+    reuse: Option<Reuse>,
+) -> (wgpu::Texture, Vec<Region>) {
+    let fits = |texture: &wgpu::Texture| {
+        texture.size() == size
+            && texture.format() == format
+            && texture.mip_level_count() == mipmaps::level_count(size)
+    };
+    if let Some((texture, damage)) = reuse.filter(|(texture, _)| fits(texture)) {
+        let cropped = Rectangle::<i32, BufferCoords>::new(
+            (crop[0].cast_signed(), crop[1].cast_signed()).into(),
+            (size.width.cast_signed(), size.height.cast_signed()).into(),
+        );
+        let regions = damage
+            .iter()
+            .filter_map(|rect| rect.intersection(cropped))
+            .map(|rect| {
+                let [x, y] = [rect.loc.x.cast_unsigned(), rect.loc.y.cast_unsigned()];
+                (
+                    [x, y],
+                    [x - crop[0], y - crop[1]],
+                    [rect.size.w.cast_unsigned(), rect.size.h.cast_unsigned()],
+                )
+            })
+            .collect();
+        return (texture, regions);
+    }
+    let texture = device.create_texture(&wgpu::TextureDescriptor {
+        size,
+        mip_level_count: mipmaps::level_count(size),
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format,
+        usage: wgpu::TextureUsages::TEXTURE_BINDING
+            | wgpu::TextureUsages::COPY_DST
+            | mipmaps::USAGE,
+        label: Some("wayland_buffer_texture"),
+        view_formats: &[],
+    });
+    (texture, vec![(crop, [0, 0], [size.width, size.height])])
+}
+
 /// A dmabuf's texture, to copy from by the renderer (`PendingCopy`), with the regions
-type DmabufCopy = (wgpu::Texture, Vec<([u32; 2], [u32; 2], [u32; 2])>);
+type DmabufCopy = (wgpu::Texture, Vec<Region>);
 
 /// NOTE: Disclosure: from by GitHub Copilot
 /// Fixes the Alacritty problem.

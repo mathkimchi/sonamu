@@ -199,6 +199,14 @@ impl PendingCopy {
 /// A `PendingCopy`, taken by the first renderer to draw it
 pub struct Pending(std::sync::Mutex<Option<PendingCopy>>);
 impl Pending {
+    /// A renderer took it (to submit it)
+    pub fn taken(&self) -> bool {
+        self.0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .is_none()
+    }
+
     pub fn take(&self) -> Option<PendingCopy> {
         self.0
             .lock()
