@@ -17,6 +17,7 @@ use sonamu_common::{
 use sonamu_ui::{
     PointerGrab,
     display_units::{DisplayAreaPx, DisplayContainerSize},
+    profile::{self, Profile},
     ui_element::{PrimitiveScene, SceneLayout, Style, UIElement, UITree},
     ui_event::{KeyModifiers, KeySymbol, MouseEvent, MouseEventKind, PinchPhase, UIEvent},
     winit_backend::{ScreenArea, layout::Placement},
@@ -54,6 +55,8 @@ pub struct AppletRunner {
     displays: Option<Vec<(String, Placement)>>,
     /// Set by damage; the redraw happens once per event loop iteration
     pub(crate) needs_redraw: bool,
+    /// `redraw_ui`'s timings (`SONAMU_PROFILE`)
+    profile: Profile,
     /// The setting `wallpaper` (`battery_wallpaper` on battery), drawn under everything
     wallpaper: Wallpaper,
     /// As the wallpaper was last picked
@@ -128,6 +131,7 @@ impl AppletRunner {
             brightness: crate::brightness::Brightness::default(),
             displays: None,
             needs_redraw: true,
+            profile: Profile::new("runner"),
             wallpaper: Wallpaper::new(),
             on_battery: false,
             restart: false,
@@ -763,13 +767,16 @@ impl AppletRunner {
     }
 
     fn redraw_ui(&mut self) {
+        let start = profile::start();
         // fetched (and acked) only once published
         if std::mem::take(&mut self.root_damaged) {
-            self.root_surface = self.root_client.get_surface();
+            self.root_surface = self
+                .profile
+                .time("fetch", || self.root_client.get_surface());
             self.layout = None;
         }
         if std::mem::take(&mut self.bar_damaged) {
-            self.bar_surface = self.bar_client.get_surface();
+            self.bar_surface = self.profile.time("fetch", || self.bar_client.get_surface());
             self.layout = None;
         }
         // laid out again only if changed, compared without the root's and bar's (big) trees
@@ -780,11 +787,14 @@ impl AppletRunner {
             .as_ref()
             .is_none_or(|(laid_out, size, _)| *size != self.window_size || *laid_out != key)
         {
+            let layout_start = profile::start();
             let content = self.content(self.root_surface.clone(), self.bar_surface.clone());
             let layout = SceneLayout::new(&content, self.window_size);
+            self.profile.add_since("layout", layout_start);
             self.layout = Some((key, self.window_size, layout));
         }
         let (_, _, layout) = self.layout.as_ref().expect("laid out above");
+        let fill = profile::start();
         let mut scene = layout.fill(|surface_id| {
             // NOTE: currently only handles subsurfaces being the wl surfaces
             let wl_surface_id = WlSurfaceId::from_u64(surface_id);
@@ -805,8 +815,11 @@ impl AppletRunner {
             .map(|&(surface_id, area)| (WlSurfaceId::from_u64(surface_id), self.unmagnified(area)))
             .collect();
         self.smithay_state.set_tile_areas(tile_areas.into_iter());
+        self.profile.add_since("fill", fill);
         scene.cursor_scale = self.magnification;
         self.ui_handle.set_ui_content(scene);
+        self.profile.add_since("redraw", start);
+        self.profile.frame_done();
         if self.smithay_state.wants_capture() {
             self.ui_handle.capture();
         }

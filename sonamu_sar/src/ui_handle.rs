@@ -55,6 +55,15 @@ impl UIHandle {
         .unwrap()
     }
 
+    /// Only timestamp queries, for the GPU timer when profiling
+    fn required_features(adapter: &wgpu::Adapter) -> wgpu::Features {
+        if sonamu_ui::profile::enabled() {
+            adapter.features() & wgpu::Features::TIMESTAMP_QUERY
+        } else {
+            wgpu::Features::empty()
+        }
+    }
+
     /// `on_tty`: on the monitor directly, rather than in a window
     pub fn init_ui(
         initial_content: PrimitiveScene,
@@ -127,7 +136,7 @@ impl UIHandle {
             &adapter,
             &wgpu::DeviceDescriptor {
                 label: None,
-                required_features: wgpu::Features::empty(),
+                required_features: Self::required_features(&adapter),
                 experimental_features: wgpu::ExperimentalFeatures::disabled(),
                 // WebGL doesn't support all of wgpu's features, so if
                 // we're building for the web we'll have to disable some.

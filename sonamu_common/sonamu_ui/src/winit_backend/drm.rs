@@ -185,7 +185,10 @@ impl DrmOutput {
             };
         let captured = UIDisplay::draw_to(renderer, &texture, scene, capture, self.origin);
         // no fences yet, so it has to be drawn before it's flipped
+        let wait = crate::profile::start();
         let _ = renderer.device.poll(wgpu::PollType::wait_indefinitely());
+        renderer.profile.add_since("gpu wait", wait);
+        renderer.profile.frame_done();
         self.surface
             .queue_buffer(None, None, ())
             .map_err(|err| err.to_string())?;

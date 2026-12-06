@@ -59,6 +59,9 @@ struct WgpuData {
     char_grid_renderer: CharGridRenderer,
 
     vertex_buffer: wgpu::Buffer,
+
+    profile: crate::profile::Profile,
+    gpu_timer: Option<crate::profile::GpuTimer>,
     // // index_buffer: wgpu::Buffer,
     // instances: Vec<RoundRectInstance>,
     // instance_buffer: wgpu::Buffer,
@@ -193,6 +196,7 @@ impl WgpuData {
         //     usage: wgpu::BufferUsages::VERTEX,
         // });
 
+        let gpu_timer = crate::profile::GpuTimer::new(&device, &queue);
         Self {
             device,
             queue,
@@ -213,6 +217,8 @@ impl WgpuData {
             image_renderer,
             char_grid_renderer,
             vertex_buffer,
+            profile: crate::profile::Profile::new("renderer"),
+            gpu_timer,
             // // index_buffer,
             // instances,
             // instance_buffer,

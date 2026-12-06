@@ -1,6 +1,7 @@
 //! Since this is a private module, I can just make all the structs and fields pub as needed
 
 use super::{CapturedFrame, UIDisplay};
+use crate::profile::{self, GpuTimer, Profile};
 use crate::{
     display_units::DisplayAreaPx,
     ui_element::{
@@ -751,6 +752,7 @@ pub(super) struct DrawingSharedData<'a> {
     char_grid_cache: &'a mut CharGridCache,
     instances: &'a mut Instances,
     text_renderers: &'a mut TextRenderers,
+    profile: &'a mut Profile,
     /// Texts drawn so far this frame, each with its renderer in `text_renderers`
     texts_drawn: usize,
     // text_renderer: &'a mut glyphon::TextRenderer,
@@ -1157,7 +1159,14 @@ impl DrawingSharedData<'_> {
         });
         let bounds = self.display_area_to_text_bounds(bounds);
         let [left, top] = self.shift(display_area_px);
+        let last_shaped = self.text_cache.next_id;
+        let start = profile::start();
         let shaped = self.text_cache.get(self.font_system, text);
+        self.profile.add_since("shape", start);
+        self.profile.add("texts", 1.0);
+        // shaped now, not reused
+        self.profile
+            .add("shapes", f64::from(u8::from(shaped.id > last_shaped)));
 
         let renderers = self
             .text_renderers
@@ -1183,6 +1192,8 @@ impl DrawingSharedData<'_> {
         };
         if prepared.as_ref() != Some(&wanted) {
             *prepared = None;
+            let start = profile::start();
+            self.profile.add("prepares", 1.0);
             // huge text (eg magnified) can fill the glyph atlas, since glyphon rasterizes a visible line's
             // glyphs before cutting them to the bounds: skip it rather than crash
             if let Err(err) = text_renderer.prepare(
@@ -1206,6 +1217,7 @@ impl DrawingSharedData<'_> {
                 self.text_renderers.trim_next_frame();
                 return;
             }
+            self.profile.add_since("prepare", start);
             *prepared = Some(wanted);
         }
 
@@ -1744,6 +1756,38 @@ impl FrameCopy {
     }
 }
 
+/// The frame's one pass, cleared to opaque black
+fn begin_pass<'encoder>(
+    encoder: &'encoder mut wgpu::CommandEncoder,
+    view: &TextureView,
+    timestamp_writes: Option<wgpu::RenderPassTimestampWrites<'_>>,
+) -> wgpu::RenderPass<'encoder> {
+    encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+        label: Some("Render Pass"),
+        color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+            view,
+            resolve_target: None,
+            ops: wgpu::Operations {
+                // I don't really understand the other junk here,
+                // but this is the background
+                load: wgpu::LoadOp::Clear(wgpu::Color {
+                    r: 0.0,
+                    g: 0.0,
+                    b: 0.0,
+                    // if this isn't opaque, weird artifacts appear
+                    a: 1.0,
+                }),
+                store: wgpu::StoreOp::Store,
+            },
+            depth_slice: None,
+        })],
+        depth_stencil_attachment: None,
+        occlusion_query_set: None,
+        timestamp_writes,
+        multiview_mask: None,
+    })
+}
+
 impl UIDisplay {
     /// With `capture`, also copies the frame out (`Ok(None)` if it couldn't be).
     /// `origin`: the scene px drawn at the surface's top left
@@ -1758,6 +1802,7 @@ impl UIDisplay {
         let Some(surface) = &wgpu_data.surface else {
             return Err(Skipped);
         };
+        let acquire = profile::start();
         let output = match surface.get_current_texture() {
             wgpu::CurrentSurfaceTexture::Success(output) => output,
             wgpu::CurrentSurfaceTexture::Suboptimal(output) => {
@@ -1779,8 +1824,10 @@ impl UIDisplay {
                 return Err(Skipped);
             }
         };
+        wgpu_data.profile.add_since("acquire", acquire);
         let copy = Self::render(wgpu_data, &output.texture, content, capture, origin);
-        output.present();
+        wgpu_data.profile.time("present", || output.present());
+        wgpu_data.profile.frame_done();
         // the only surface, so the scene was all drawn
         wgpu_data.forget_undrawn();
         Ok(copy.and_then(|copy| copy.finish(&wgpu_data.device)))
@@ -1824,8 +1871,14 @@ impl UIDisplay {
             image_renderer,
             char_grid_renderer,
             vertex_buffer,
+            profile,
+            gpu_timer,
             ..
         } = wgpu_data;
+        let start = profile::start();
+        if let Some(gpu_timer) = gpu_timer.as_mut() {
+            gpu_timer.collect(device, profile);
+        }
         instances.prepare(device, content.elements.len());
         text_renderers.start_frame(atlas);
         let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
@@ -1835,30 +1888,11 @@ impl UIDisplay {
         });
 
         {
-            let render_pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-                label: Some("Render Pass"),
-                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                    view: &view,
-                    resolve_target: None,
-                    ops: wgpu::Operations {
-                        // I don't really understand the other junk here,
-                        // but this is the background
-                        load: wgpu::LoadOp::Clear(wgpu::Color {
-                            r: 0.0,
-                            g: 0.0,
-                            b: 0.0,
-                            // if this isn't opaque, weird artifacts appear
-                            a: 1.0,
-                        }),
-                        store: wgpu::StoreOp::Store,
-                    },
-                    depth_slice: None,
-                })],
-                depth_stencil_attachment: None,
-                occlusion_query_set: None,
-                timestamp_writes: None,
-                multiview_mask: None,
-            });
+            let render_pass = begin_pass(
+                &mut encoder,
+                &view,
+                gpu_timer.as_mut().and_then(GpuTimer::begin),
+            );
 
             // tell it the resolution, which shouldn't change for the rest of the draw calls
             viewport.update(
@@ -1885,6 +1919,7 @@ impl UIDisplay {
                 char_grid_cache,
                 instances,
                 text_renderers,
+                profile,
                 texts_drawn: 0,
                 device,
                 queue,
@@ -1895,7 +1930,12 @@ impl UIDisplay {
                 // text_buffer,
             };
 
+            let encode = profile::start();
             drawing_shared_data.draw_primitive_scene(content, [texture.width(), texture.height()]);
+            drawing_shared_data.profile.add_since("encode", encode);
+        }
+        if let Some(gpu_timer) = gpu_timer {
+            gpu_timer.resolve(&mut encoder);
         }
         instances.upload(queue);
 
@@ -1903,6 +1943,11 @@ impl UIDisplay {
             .then(|| FrameCopy::start(device, &mut encoder, texture))
             .flatten();
         queue.submit(iter::once(encoder.finish()));
+        if let Some(gpu_timer) = gpu_timer {
+            gpu_timer.submitted();
+        }
+        profile.add("elements", content.elements.len() as f64);
+        profile.add_since("render", start);
 
         // let stride = self.width as i32 * 4;
 
