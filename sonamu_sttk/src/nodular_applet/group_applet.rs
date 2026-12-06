@@ -585,7 +585,8 @@ impl GroupApplet {
     /// What the sub-project list asked for
     fn sub_project_action(&mut self, action: TreeAction<SubRow>) {
         match action {
-            TreeAction::Ignored | TreeAction::Moved => {}
+            // not draggable
+            TreeAction::Ignored | TreeAction::Moved | TreeAction::Drop { .. } => {}
             TreeAction::Toggle(SubRow::Project(id)) => {
                 let collapsed = &mut self.sub_projects.collapsed;
                 if !collapsed.remove(&id) {

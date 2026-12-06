@@ -2,15 +2,19 @@
 //! manager, the world treeview): selection, scrolling, hover, keys and clicks alike everywhere.
 //!
 //! The applet owns its data and collapse state and hands the flattened rows each time; this keeps what the list is
-//! doing (selection by id, so it survives rebuilds) and says what the applet should do (`TreeAction`).
+//! doing (selection by id, so it survives rebuilds; a drag) and says what the applet should do (`TreeAction`).
 
 use super::{INDENT, PAD, Rows, rect, with_opacity};
 use sonamu_common::settings;
 use sonamu_ui::{
     color::Color,
-    ui_element::{Style, UIElement, UITree, font_size},
+    ui_element::{Length, Style, UIElement, UITree, font_size},
     ui_event::{BTN_LEFT, KeySymbol, MouseEvent, MouseEventKind},
 };
+
+/// The share of a row's height at its top and at its bottom that drops between siblings
+const EDGE_ZONE: f32 = 0.25;
+const INSERT_LINE_HEIGHT: f32 = 3.0;
 
 /// The expander's width (`▾`/`▸`, clicked to toggle), at the start of its row's text
 fn expander_width() -> f32 {
@@ -87,6 +91,67 @@ pub enum TreeAction<Id> {
     Open(Id),
     /// Collapse or expand it
     Toggle(Id),
+    /// `dragged` was dropped on `onto` (never itself), at `zone`
+    Drop {
+        dragged: Id,
+        onto: Id,
+        zone: DropZone,
+    },
+}
+
+/// Where in a row the pointer is: the middle drops into it, the edges next to it
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub enum DropZone {
+    Top,
+    #[default]
+    Middle,
+    Bottom,
+}
+impl DropZone {
+    /// At `within` its row (0: its top, 1: its bottom)
+    pub fn at(within: f32) -> Self {
+        if within < EDGE_ZONE {
+            Self::Top
+        } else if within > 1.0 - EDGE_ZONE {
+            Self::Bottom
+        } else {
+            Self::Middle
+        }
+    }
+}
+
+/// Where a drag over a row at `depth`, `width` wide, drops (in the row): a line between siblings, else a border
+/// around the row (into it)
+pub fn drop_marker(depth: usize, zone: DropZone, width: f32) -> UITree {
+    let color = with_opacity(settings::get().palette.accent);
+    let line_left = text_left(depth);
+    let line_top = match zone {
+        DropZone::Middle => {
+            return UITree::leaf_styled(
+                UIElement::border(color),
+                Style {
+                    border: Length::uniform_rect(Length::Px(2.0)),
+                    ..Style::absolute([2.0, 0.0], [(width - 4.0).max(0.0), super::row_height()])
+                },
+            );
+        }
+        DropZone::Top => 0.0,
+        DropZone::Bottom => super::row_height() - INSERT_LINE_HEIGHT,
+    };
+    rect(
+        color,
+        [line_left, line_top],
+        [(width - line_left - 4.0).max(0.0), INSERT_LINE_HEIGHT],
+    )
+}
+
+/// A left press on a row, until its release
+struct Press<Id> {
+    id: Id,
+    position: [f64; 2],
+    dragging: bool,
+    /// On the row that was selected, so its release (unless dragged) opens it
+    opens: bool,
 }
 
 /// A move from a row, by depth only
@@ -162,6 +227,11 @@ pub struct TreeList<Id> {
     hovered: Option<usize>,
     /// `1`-`9`, `0` move like traversal's (else they're the applet's, eg typed into a filter)
     pub numbers: bool,
+    /// Rows can be dragged onto others (`TreeAction::Drop`); a click on the selected row opens it on release
+    pub draggable: bool,
+    press: Option<Press<Id>>,
+    /// Where on the hovered row a drag is
+    zone: DropZone,
 }
 
 impl<Id> Default for TreeList<Id> {
@@ -172,6 +242,9 @@ impl<Id> Default for TreeList<Id> {
             scrolled: super::ScrollSteps::default(),
             hovered: None,
             numbers: true,
+            draggable: false,
+            press: None,
+            zone: DropZone::Middle,
         }
     }
 }
@@ -228,6 +301,14 @@ impl<Id: Clone + PartialEq> TreeList<Id> {
 
     pub const fn hovered(&self) -> Option<usize> {
         self.hovered
+    }
+
+    /// The row being dragged
+    pub fn dragged(&self) -> Option<&Id> {
+        self.press
+            .as_ref()
+            .filter(|press| press.dragging)
+            .map(|press| &press.id)
     }
 
     pub fn handle_key(
@@ -294,8 +375,19 @@ impl<Id: Clone + PartialEq> TreeList<Id> {
         let row = self.row_at(count, area, event.position);
         match event.kind {
             MouseEventKind::Motion => {
-                let moved = self.hovered != row;
+                let mut moved = self.hovered != row;
                 self.hovered = row;
+                if let Some(press) = &mut self.press
+                    && !press.dragging
+                    && super::dragged(press.position, event.position)
+                {
+                    press.dragging = true;
+                    moved = true;
+                }
+                if self.dragged().is_some() {
+                    let zone = DropZone::at(self.layout(count, area).within(event.position[1]));
+                    moved |= std::mem::replace(&mut self.zone, zone) != zone;
+                }
                 if moved {
                     TreeAction::Moved
                 } else {
@@ -332,10 +424,38 @@ impl<Id: Clone + PartialEq> TreeList<Id> {
                     && (left..left + f64::from(expander_width())).contains(&x)
                 {
                     TreeAction::Toggle(rows[index].id.clone())
+                } else if self.draggable {
+                    self.press = Some(Press {
+                        id: rows[index].id.clone(),
+                        position: event.position,
+                        dragging: false,
+                        opens: self.selected_index(rows) == Some(index),
+                    });
+                    self.select(index, rows, area)
                 } else if self.selected_index(rows) == Some(index) {
                     TreeAction::Open(rows[index].id.clone())
                 } else {
                     self.select(index, rows, area)
+                }
+            }
+            MouseEventKind::Button {
+                button: BTN_LEFT,
+                pressed: false,
+            } => {
+                let Some(press) = self.press.take() else {
+                    return TreeAction::Ignored;
+                };
+                let onto = row.map(|index| rows[index].id.clone());
+                match onto {
+                    Some(onto) if press.dragging && onto != press.id => TreeAction::Drop {
+                        dragged: press.id,
+                        onto,
+                        zone: self.zone,
+                    },
+                    // the drag ended
+                    _ if press.dragging => TreeAction::Moved,
+                    Some(onto) if press.opens && onto == press.id => TreeAction::Open(onto),
+                    _ => TreeAction::Ignored,
                 }
             }
             MouseEventKind::Button { .. } => TreeAction::Ignored,
@@ -349,9 +469,13 @@ impl<Id: Clone + PartialEq> TreeList<Id> {
         let layout = self.layout(count, area);
         let shown = shown(area);
         let selected = self.selected_index(rows);
+        let dragged = self.dragged();
+        // no hover while dragging: the drop marker shows where
+        let hovered = self.hovered.filter(|_| dragged.is_none());
         let mut drawn: Vec<UITree> = (layout.scroll..count.min(layout.scroll + shown))
             .map(|index| {
                 let row = &rows[index];
+                let is_dragged = dragged == Some(&row.id);
                 let background = if selected == Some(index) {
                     Some(if focused {
                         super::selected_bg(palette)
@@ -359,8 +483,9 @@ impl<Id: Clone + PartialEq> TreeList<Id> {
                         super::raised_bg(palette)
                     })
                 } else {
-                    (self.hovered == Some(index)).then(|| super::raised_bg(palette))
+                    (hovered == Some(index)).then(|| super::raised_bg(palette))
                 };
+                let dim = row.dim || is_dragged;
                 let mut parts: Vec<UITree> = (0..row.depth)
                     .map(|level| {
                         rect(
@@ -371,9 +496,9 @@ impl<Id: Clone + PartialEq> TreeList<Id> {
                     })
                     .collect();
                 let color = match row.color {
-                    Some(Color([r, g, b, _])) if row.dim => Color([r, g, b, 0x80]),
+                    Some(Color([r, g, b, _])) if dim => Color([r, g, b, 0x80]),
                     Some(color) => with_opacity(color),
-                    None if row.dim => with_opacity(palette.inactive),
+                    None if dim => with_opacity(palette.inactive),
                     None => with_opacity(palette.fg),
                 };
                 let left = text_left(row.depth);
@@ -393,6 +518,9 @@ impl<Id: Clone + PartialEq> TreeList<Id> {
                         mark_left,
                         right,
                     ));
+                }
+                if dragged.is_some() && self.hovered == Some(index) && !is_dragged {
+                    parts.push(drop_marker(row.depth, self.zone, area.width));
                 }
                 UITree::new_styled(
                     background.map_or(UIElement::Nothing, UIElement::Backgrounded),

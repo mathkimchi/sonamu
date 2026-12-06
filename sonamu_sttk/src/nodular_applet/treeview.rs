@@ -5,7 +5,7 @@
 use super::node_tree::INACTIVE_MARK;
 use crate::ui::{
     self, BTN_LEFT, BTN_RIGHT, INDENT, PAD, Rows, rect, row_height,
-    tree_list::{TreeArea, TreeList, TreeRow},
+    tree_list::{self, DropZone, TreeArea, TreeList, TreeRow},
     with_opacity,
 };
 use sonamu_common::{
@@ -20,7 +20,7 @@ use std::time::Instant;
 
 use sonamu_ui::{
     color::Color,
-    ui_element::{Length, Style, UIElement, UITree, font_size},
+    ui_element::{Style, UIElement, UITree, font_size},
     ui_event::{MouseEvent, MouseEventKind},
 };
 
@@ -34,9 +34,6 @@ fn triangle_width() -> f32 {
 pub fn close_width() -> f32 {
     row_height()
 }
-/// The share of a row's height at its top and at its bottom that drops between siblings
-const EDGE_ZONE: f32 = 0.25;
-const INSERT_LINE_HEIGHT: f32 = 3.0;
 /// What the menu's `New` items list, and their labels
 const NEW_APPLETS: [(NewApplet, &str); 4] = [
     (NewApplet::Terminal, "Terminal"),
@@ -320,15 +317,6 @@ fn new_items(sibling: bool) -> Vec<MenuItem> {
         .collect()
 }
 
-/// Where in a row the pointer is: the middle appends a child, the edges insert a sibling
-#[derive(Default, Clone, Copy, PartialEq, Eq)]
-enum DropZone {
-    Top,
-    #[default]
-    Middle,
-    Bottom,
-}
-
 /// Where a drop on `row` goes: the path of the parent, and the position among its children.
 /// Roots (incl. inner roots) and `‹` rows have no siblings, so they are appended to.
 /// An applet that can't insert there (eg one without a `NodeTree`) appends or gives it back.
@@ -493,13 +481,7 @@ impl TreeviewPointer {
             .filter(|&index| index < rows.len());
 
         let within = layout.within(y);
-        let zone = if row.is_none() || (EDGE_ZONE..=1.0 - EDGE_ZONE).contains(&within) {
-            DropZone::Middle
-        } else if within < EDGE_ZONE {
-            DropZone::Top
-        } else {
-            DropZone::Bottom
-        };
+        let zone = row.map_or(DropZone::Middle, |_| DropZone::at(within));
         if let Some(response) = self.handle_menu_mouse(
             event,
             in_treeview,
@@ -592,28 +574,11 @@ impl TreeviewPointer {
 
     /// Where a drag over the row drops: a line between siblings, else a border around the row (into it)
     fn drop_marker(&self, row: &TreeviewRow, width: f32) -> UITree {
-        let color = with_opacity(settings::get().palette.accent);
-        if drop_target(row, self.zone).1 == SpawnPosition::AppendChild {
-            UITree::leaf_styled(
-                UIElement::border(color),
-                Style {
-                    border: Length::uniform_rect(Length::Px(2.0)),
-                    ..Style::absolute([2.0, 0.0], [(width - 4.0).max(0.0), row_height()])
-                },
-            )
-        } else {
-            let line_left = PAD + row.depth as f32 * INDENT;
-            let line_top = if self.zone == DropZone::Top {
-                0.0
-            } else {
-                row_height() - INSERT_LINE_HEIGHT
-            };
-            rect(
-                color,
-                [line_left, line_top],
-                [(width - line_left - 4.0).max(0.0), INSERT_LINE_HEIGHT],
-            )
-        }
+        let zone = match drop_target(row, self.zone).1 {
+            SpawnPosition::AppendChild => DropZone::Middle,
+            _ => self.zone,
+        };
+        tree_list::drop_marker(row.depth, zone, width)
     }
 
     /// What the treeview adds over row `index` (drawn by the list): focus marker, close button, drop marker, the

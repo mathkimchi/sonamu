@@ -383,7 +383,8 @@ impl FileManagerApplet {
     /// What the list asked: a directory toggles, a file opens
     fn list_action(&mut self, action: TreeAction<PathBuf>) {
         match action {
-            TreeAction::Ignored | TreeAction::Moved => {}
+            // not draggable
+            TreeAction::Ignored | TreeAction::Moved | TreeAction::Drop { .. } => {}
             TreeAction::Open(path) if !path.is_dir() => self.open(path),
             TreeAction::Open(path) | TreeAction::Toggle(path) => {
                 if !self.expanded.remove(&path) {
