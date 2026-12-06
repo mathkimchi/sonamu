@@ -183,7 +183,8 @@ impl<Id: Clone + PartialEq> TreeList<Id> {
         self.scroll.min(super::max_scroll(count, shown(area)))
     }
 
-    fn layout(&self, count: usize, area: &TreeArea) -> Rows {
+    /// Its rows' places (eg to draw over one), for `count` rows
+    pub fn layout(&self, count: usize, area: &TreeArea) -> Rows {
         Rows::new(area.top).scrolled(self.scroll(count, area))
     }
 

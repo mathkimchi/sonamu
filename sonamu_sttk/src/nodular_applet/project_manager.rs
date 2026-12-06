@@ -8,7 +8,12 @@ use crate::{
     },
     project_store::{ProjectId, ProjectMeta, ProjectStore, ProjectTree},
     standard_keybinds::handle_standard_keybinds,
-    ui::{self, PAD, Rows, fields::Edit, fields::TextInput, row_height},
+    ui::{
+        self, PAD, Rows,
+        fields::{Edit, TextInput},
+        row_height,
+        tree_list::{TreeAction, TreeArea, TreeList, TreeRow},
+    },
 };
 use sonamu_common::{
     sap::{packets::StandardEvent, session::SavedApplet},
@@ -16,7 +21,6 @@ use sonamu_common::{
     utils::tree::world_tree::WorldTree,
 };
 use sonamu_ui::{
-    color::Color,
     display_units::DisplayContainerSize,
     ui_element::{UIElement, UITree},
     ui_event::{KeyModifiers, KeySymbol, MouseEvent, MouseEventKind, UIEvent},
@@ -34,10 +38,7 @@ const HINT: &str = "Enter open · Ctrl+N new · Ctrl+R rename · Delete";
 enum Row {
     /// Makes a project named after the filter, under the root, and opens it
     New,
-    Project {
-        id: ProjectId,
-        depth: usize,
-    },
+    Project(ProjectId),
 }
 
 pub struct ProjectManagerApplet {
@@ -49,10 +50,9 @@ pub struct ProjectManagerApplet {
     parent: ProjectId,
     /// Typed text: shows the projects whose name has it (and their parents)
     filter: TextInput,
-    rows: Vec<Row>,
-    selected: usize,
-    scroll: usize,
-    scrolled: ui::ScrollSteps,
+    rows: Vec<TreeRow<Row>>,
+    /// Typing goes to the filter, so numbers don't move
+    list: TreeList<Row>,
     renaming: Option<TextInput>,
     /// Asked once to delete this project (with its sub-projects)
     deleting: Option<(ProjectId, bool)>,
@@ -72,9 +72,7 @@ impl ProjectManagerApplet {
                 parent,
                 filter: TextInput::new(String::new()),
                 rows: Vec::new(),
-                selected: 0,
-                scroll: 0,
-                scrolled: ui::ScrollSteps::default(),
+                list: TreeList::new(false),
                 renaming: None,
                 deleting: None,
                 message: None,
@@ -129,25 +127,39 @@ impl ProjectManagerApplet {
 
     fn update_rows(&mut self) {
         let filter = self.filter.text.to_lowercase();
-        let selected = self.selected_project();
-        self.rows = vec![Row::New];
+        let selected = self.list.selected().copied();
+        self.rows = vec![TreeRow::new(Row::New, 0, self.new_label())];
         self.push_rows(&self.tree.children.clone(), 0, &filter);
-        self.selected = selected
-            .and_then(|id| self.rows.iter().position(|row| *row == self.row_of(id)))
-            .unwrap_or_else(|| usize::from(!filter.is_empty() && self.rows.len() > 1));
-        self.follow_selection();
+        // kept if still shown, else the first match
+        let selected = selected
+            .filter(|selected| self.rows.iter().any(|row| row.id == *selected))
+            .unwrap_or_else(|| {
+                self.rows[usize::from(!filter.is_empty() && self.rows.len() > 1)].id
+            });
+        self.list
+            .set_selected(Some(selected), &self.rows, &self.area());
     }
 
-    /// The projects at `depth` with a match in their subtree
+    /// The projects at `depth` with a match in their subtree, each with its icon in its color, open ones marked
     fn push_rows(&mut self, projects: &[ProjectTree], depth: usize, filter: &str) -> bool {
+        let palette = settings::get().palette;
         let mut any = false;
         for project in projects {
             let index = self.rows.len();
-            self.rows.push(Row::Project {
-                id: project.id,
-                depth,
+            let meta = &self.metas[&project.id];
+            let icon = meta.icon.clone().unwrap_or_else(|| GROUP_ICON.to_string());
+            let color = meta.color;
+            self.rows.push(TreeRow {
+                color,
+                mark: project_link::loaded(project.id)
+                    .then(|| ("\u{25cf}".to_string(), color.unwrap_or(palette.fg))),
+                ..TreeRow::new(
+                    Row::Project(project.id),
+                    depth,
+                    format!("{icon} {}", meta.name),
+                )
             });
-            let matches = self.metas[&project.id].name.to_lowercase().contains(filter);
+            let matches = meta.name.to_lowercase().contains(filter);
             if self.push_rows(&project.children, depth + 1, filter) || matches {
                 any = true;
             } else {
@@ -157,33 +169,47 @@ impl ProjectManagerApplet {
         any
     }
 
-    fn row_of(&self, id: ProjectId) -> Row {
-        self.rows
-            .iter()
-            .copied()
-            .find(|row| matches!(row, Row::Project { id: row_id, .. } if *row_id == id))
-            .unwrap_or(Row::New)
+    fn new_label(&self) -> String {
+        match self.filter.text.trim() {
+            "" => "+ New project".to_string(),
+            name => format!("+ New project \u{201c}{name}\u{201d}"),
+        }
     }
 
     fn selected_project(&self) -> Option<ProjectId> {
-        match self.rows.get(self.selected)? {
-            Row::Project { id, .. } => Some(*id),
+        match self.list.selected()? {
+            Row::Project(id) => Some(*id),
             Row::New => None,
         }
     }
 
-    fn list(&self) -> Rows {
-        Rows::new(row_height()).scrolled(self.scroll)
+    /// The list, below the header
+    fn area(&self) -> TreeArea {
+        TreeArea {
+            left: 0.0,
+            top: row_height(),
+            width: self.size.width as f32,
+            height: self.size.height as f32 - row_height(),
+        }
     }
 
-    fn shown(&self) -> usize {
-        self.list().fitting(self.size.height as f32 - row_height())
+    /// Selects `id`, scrolled into view
+    fn select(&mut self, id: ProjectId) {
+        let area = self.area();
+        self.list
+            .set_selected(Some(Row::Project(id)), &self.rows, &area);
     }
 
-    fn follow_selection(&mut self) {
-        let shown = self.shown();
-        self.scroll = ui::scroll_to(self.scroll, self.selected, shown)
-            .min(ui::max_scroll(self.rows.len(), shown));
+    /// Opens the selected project, or makes one (`+ New project`) and opens it
+    fn open_row(&mut self, row: Row) {
+        match row {
+            Row::Project(id) => self.open(id),
+            Row::New => {
+                if let Some(id) = self.create(self.parent) {
+                    self.open(id);
+                }
+            }
+        }
     }
 
     /// Turns its tab into a link to the project
@@ -290,26 +316,17 @@ impl ProjectManagerApplet {
             return;
         }
         match key {
-            KeySymbol::ArrowKeyUp | KeySymbol::ArrowKeyDown => {
-                let down = matches!(key, KeySymbol::ArrowKeyDown);
-                self.selected = ui::step(Some(self.selected), down, self.rows.len()).unwrap_or(0);
-            }
-            KeySymbol::PageUp | KeySymbol::PageDown => {
-                let page = ui::page(self.shown());
-                self.selected = if matches!(key, KeySymbol::PageDown) {
-                    (self.selected + page).min(self.rows.len().saturating_sub(1))
-                } else {
-                    self.selected.saturating_sub(page)
-                };
-            }
-            KeySymbol::Enter => match selected {
-                Some(id) => self.open(id),
-                None => {
-                    if let Some(id) = self.create(self.parent) {
-                        self.open(id);
-                    }
+            // Left/Right move in the filter
+            KeySymbol::ArrowKeyUp
+            | KeySymbol::ArrowKeyDown
+            | KeySymbol::PageUp
+            | KeySymbol::PageDown
+            | KeySymbol::Enter => {
+                let area = self.area();
+                if let TreeAction::Open(row) = self.list.handle_key(&self.rows, key, &area) {
+                    self.open_row(row);
                 }
-            },
+            }
             KeySymbol::Escape if self.filter.text.is_empty() => {
                 self.hook.request(NodeRequest::Close);
             }
@@ -317,11 +334,7 @@ impl ProjectManagerApplet {
                 if let Some(id) = self.create(selected.unwrap_or(self.parent)) {
                     self.filter = TextInput::new(String::new());
                     self.update_rows();
-                    self.selected = self
-                        .rows
-                        .iter()
-                        .position(|row| *row == self.row_of(id))
-                        .unwrap_or(0);
+                    self.select(id);
                     self.renaming = Some(TextInput::new(self.metas[&id].name.clone()));
                 }
             }
@@ -340,61 +353,19 @@ impl ProjectManagerApplet {
                 self.update_rows();
             }
         }
-        self.follow_selection();
     }
 
-    fn handle_mouse(&mut self, event: MouseEvent) {
-        let list = self.list();
-        match event.kind {
-            MouseEventKind::Button {
-                button: ui::BTN_LEFT,
-                pressed: true,
-            } => {
-                let Some(index) = list
-                    .row_at(event.position[1])
-                    .filter(|&index| index < self.rows.len())
-                else {
-                    return;
-                };
-                // a click on the selected row opens it
-                if index == self.selected && self.renaming.is_none() {
-                    self.handle_key(KeySymbol::Enter, KeyModifiers::NONE, 0);
-                } else {
-                    self.selected = index;
-                    self.renaming = None;
-                }
-            }
-            MouseEventKind::Scroll { delta, v120, .. } => {
-                let steps = self.scrolled.add(delta, v120) as isize;
-                let max = ui::max_scroll(self.rows.len(), self.shown());
-                self.scroll = self.scroll.saturating_add_signed(steps).min(max);
+    fn handle_mouse(&mut self, event: &MouseEvent) {
+        let area = self.area();
+        match self.list.handle_mouse(&self.rows, event, &area) {
+            // a click on the selected row opens it
+            TreeAction::Open(row) if self.renaming.is_none() => self.open_row(row),
+            TreeAction::Moved
+                if matches!(event.kind, MouseEventKind::Button { pressed: true, .. }) =>
+            {
+                self.renaming = None;
             }
             _ => {}
-        }
-    }
-
-    /// Its indent, text and (a project's) color
-    fn row_label(&self, row: Row) -> (f32, String, Option<Color>) {
-        match row {
-            Row::New if self.filter.text.trim().is_empty() => {
-                (0.0, "+ New project".to_string(), None)
-            }
-            Row::New => (
-                0.0,
-                format!("+ New project \u{201c}{}\u{201d}", self.filter.text.trim()),
-                None,
-            ),
-            Row::Project { id, depth } => {
-                let meta = &self.metas[&id];
-                let icon = meta.icon.clone().unwrap_or_else(|| GROUP_ICON.to_string());
-                let open = if project_link::loaded(id) {
-                    "  \u{25cf}"
-                } else {
-                    ""
-                };
-                let label = format!("{icon} {}{open}", meta.name);
-                (depth as f32 * ui::INDENT, label, meta.color)
-            }
         }
     }
 }
@@ -416,17 +387,14 @@ impl StandardApplet for ProjectManagerApplet {
             return;
         }
         match ui_event {
-            UIEvent::WindowResized(size) => {
-                self.size = size;
-                self.follow_selection();
-            }
+            UIEvent::WindowResized(size) => self.size = size,
             UIEvent::Key {
                 symbol: Some(key),
                 modifiers,
                 raw_keycode,
                 pressed: true,
             } => self.handle_key(key, modifiers, raw_keycode),
-            UIEvent::Mouse(event) => self.handle_mouse(event),
+            UIEvent::Mouse(event) => self.handle_mouse(&event),
             _ => return,
         }
         self.hook.damage_window();
@@ -451,30 +419,25 @@ impl StandardApplet for ProjectManagerApplet {
                 header.text(ui::text(note, palette.inactive), width / 3.0, width - PAD),
             ],
         )];
-        let list = self.list();
-        let shown = self.shown();
-        for (index, &row) in self.rows.iter().enumerate().skip(self.scroll).take(shown) {
-            let selected = index == self.selected;
-            let (indent, label, color) = self.row_label(row);
-            let label = match &self.renaming {
-                Some(renaming) if selected => renaming.element(true, &palette),
-                _ => ui::text(label, color.map_or(palette.fg, ui::with_opacity)),
-            };
-            children.push(list.row(
-                index,
-                width,
-                selected.then(|| ui::selected_bg(&palette)),
-                vec![list.text(label, PAD + indent, width - PAD)],
-            ));
+        let area = self.area();
+        let selected = self.list.selected_index(&self.rows);
+        match (&self.renaming, selected) {
+            // the name being typed in place of the selected row's
+            (Some(renaming), Some(index)) => {
+                let mut rows = self.rows.clone();
+                rows[index].text.clear();
+                rows[index].mark = None;
+                children.extend(self.list.draw(&rows, &area, true));
+                let left = PAD + rows[index].depth as f32 * ui::INDENT;
+                let layout = self.list.layout(rows.len(), &area);
+                children.push(UITree::new_styled(
+                    UIElement::Nothing,
+                    layout.style(index, 0.0, width),
+                    vec![layout.text(renaming.element(true, &palette), left, width - PAD)],
+                ));
+            }
+            _ => children.extend(self.list.draw(&self.rows, &area, true)),
         }
-        children.extend(ui::scrollbar(
-            &palette,
-            ui::scrollbar_x(width),
-            [row_height(), size.height as f32 - row_height()],
-            self.scroll,
-            shown,
-            self.rows.len(),
-        ));
         UITree::new(UIElement::Backgrounded(ui::bg(&palette)), children)
     }
 
