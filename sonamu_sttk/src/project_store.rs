@@ -73,6 +73,15 @@ impl<'de> Deserialize<'de> for ProjectId {
     }
 }
 
+/// Where a moved project goes, from another (`ProjectTree::move_to`)
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Place {
+    /// As its last sub-project
+    Inside,
+    Before,
+    After,
+}
+
 /// `tree.json`: the projects' hierarchy, the only place parents are kept; its root is `ProjectId::ROOT`
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct ProjectTree {
@@ -96,6 +105,33 @@ impl ProjectTree {
                 .splice(index..index, removed.children.iter().cloned());
         }
         Some(removed)
+    }
+
+    /// Moves the project (with its sub-projects) next to or into `to`; false if it can't go there (its own subtree,
+    /// the root, or either isn't found)
+    pub fn move_to(&mut self, id: ProjectId, to: ProjectId, place: Place) -> bool {
+        let into_itself = self.find(id).is_none_or(|moved| moved.find(to).is_some());
+        let target_parent = match place {
+            Place::Inside => Some(to),
+            Place::Before | Place::After => self.parent_of(to).map(|parent| parent.id),
+        };
+        if into_itself || id == ProjectId::ROOT || self.find(to).is_none() {
+            return false;
+        }
+        let Some(parent) = target_parent else {
+            return false;
+        };
+        let moved = self.remove(id, false).unwrap();
+        let parent = self.find_mut(parent).unwrap();
+        let index = match place {
+            Place::Inside => parent.children.len(),
+            Place::Before | Place::After => {
+                let index = parent.children.iter().position(|child| child.id == to);
+                index.unwrap() + usize::from(place == Place::After)
+            }
+        };
+        parent.children.insert(index, moved);
+        true
     }
 
     /// The project whose child `id` is

@@ -85,6 +85,13 @@ pub fn set_link(uid: NodeUid, project: Option<ProjectId>) {
     };
 }
 
+/// The node of some link to the project, if one is open
+pub fn open_link(project: ProjectId) -> Option<NodeUid> {
+    (worlds().links.iter())
+        .find(|&(_, &target)| target == project)
+        .map(|(&link, _)| link)
+}
+
 /// Whether the node is in the project's work space: up through the worlds it's in, and every link showing a project
 /// on the way (a link in its own project would show it inside itself, without end)
 pub fn inside(uid: NodeUid, project: ProjectId) -> bool {

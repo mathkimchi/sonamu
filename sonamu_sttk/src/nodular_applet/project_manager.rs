@@ -1,21 +1,23 @@
 //! The project manager (#112, Super+P): the stored projects' tree, like a file explorer. Enter turns its tab into a
-//! link to the selected project (or goes to the link that has it open); it also makes, renames and deletes them.
+//! link to the selected project (Ctrl+Enter goes to a link that has it open); it also makes, renames, deletes and
+//! (dragged) moves them.
 
 use crate::{
     nodular_applet::{
         AppletContext, AppletSpawner, AppletSpawnerTrait, NodeRequest, NodularAppletInitializer,
         StandardApplet, node_tree::GROUP_ICON, project_link,
     },
-    project_store::{ProjectId, ProjectMeta, ProjectStore, ProjectTree},
+    project_store::{Place, ProjectId, ProjectMeta, ProjectStore, ProjectTree},
     standard_keybinds::handle_standard_keybinds,
     ui::{
         self, PAD, Rows,
         fields::{Edit, TextInput},
         row_height,
-        tree_list::{TreeAction, TreeArea, TreeList, TreeRow},
+        tree_list::{DropZone, TreeAction, TreeArea, TreeList, TreeRow},
     },
 };
 use sonamu_common::{
+    command,
     sap::{packets::StandardEvent, session::SavedApplet},
     settings,
     utils::tree::world_tree::WorldTree,
@@ -32,7 +34,8 @@ pub const SPAWNER: &str = "projects";
 const LABEL: &str = "Projects";
 /// Evdev's Delete (`KeySymbol` has none)
 const KEY_DELETE: u32 = 111;
-const HINT: &str = "Enter open · Ctrl+N new · Ctrl+R rename · Delete";
+const HINT: &str =
+    "Enter open · Ctrl+Enter go to open · Ctrl+N new · Ctrl+R rename · Delete · drag to move";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Row {
@@ -78,6 +81,7 @@ impl ProjectManagerApplet {
                 message: None,
                 size: DisplayContainerSize::new(800, 600),
             };
+            manager.list.draggable = true;
             manager.reload();
             Box::new(manager) as Box<dyn StandardApplet>
         })
@@ -212,6 +216,39 @@ impl ProjectManagerApplet {
         }
     }
 
+    /// Focuses a link that has the project open and closes its tab, else opens it
+    fn go_to(&mut self, row: Row) {
+        match row {
+            Row::Project(id) if let Some(link) = project_link::open_link(id) => {
+                command::send(link, "focus", Vec::new());
+                self.hook.request(NodeRequest::Close);
+            }
+            row => self.open_row(row),
+        }
+    }
+
+    /// Moves the dragged project next to or into the one it was dropped on
+    fn drop(&mut self, dragged: Row, onto: Row, zone: DropZone) {
+        let (Some(store), Row::Project(id), Row::Project(to)) = (&self.store, dragged, onto) else {
+            return;
+        };
+        let place = match zone {
+            DropZone::Top => Place::Before,
+            DropZone::Middle => Place::Inside,
+            DropZone::Bottom => Place::After,
+        };
+        // the store's latest tree, which another manager may have changed
+        let mut tree = store.load_tree();
+        if !tree.move_to(id, to, place) {
+            self.message = Some("Can't move it into itself".to_string());
+            return;
+        }
+        if let Err(err) = store.save_tree(&tree) {
+            self.message = Some(format!("Couldn't move it: {err}"));
+        }
+        self.reload();
+    }
+
     /// Turns its tab into a link to the project
     fn open(&mut self, id: ProjectId) {
         match project_link::link(id) {
@@ -316,6 +353,11 @@ impl ProjectManagerApplet {
             return;
         }
         match key {
+            KeySymbol::Enter if modifiers.ctrl => {
+                if let Some(&row) = self.list.selected() {
+                    self.go_to(row);
+                }
+            }
             // Left/Right move in the filter
             KeySymbol::ArrowKeyUp
             | KeySymbol::ArrowKeyDown
@@ -360,6 +402,11 @@ impl ProjectManagerApplet {
         match self.list.handle_mouse(&self.rows, event, &area) {
             // a click on the selected row opens it
             TreeAction::Open(row) if self.renaming.is_none() => self.open_row(row),
+            TreeAction::Drop {
+                dragged,
+                onto,
+                zone,
+            } => self.drop(dragged, onto, zone),
             TreeAction::Moved
                 if matches!(event.kind, MouseEventKind::Button { pressed: true, .. }) =>
             {
