@@ -758,3 +758,58 @@ fn is_inactive(row: &TreeviewRow) -> bool {
 fn has_triangle(row: &TreeviewRow) -> bool {
     row.label.starts_with(['▾', '▸'])
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn mouse(position: [f64; 2], kind: MouseEventKind) -> MouseEvent {
+        MouseEvent {
+            position,
+            kind,
+            time_msec: None,
+        }
+    }
+
+    /// Dragging a node to a row below the shown ones: the wheel still scrolls
+    #[test]
+    fn scrolls_while_dragging() {
+        let rows: Vec<_> = (0..30)
+            .map(|index| TreeviewRow {
+                path: WorldTreePath(vec![Step::Child(index)]),
+                depth: 0,
+                label: format!("row {index}"),
+                color: None,
+                link: false,
+                closable: true,
+            })
+            .collect();
+        let size = [200.0, TOP_PAD + 5.0 * row_height()];
+        let mut pointer = TreeviewPointer::default();
+        let general = WorldTreePath::root();
+        let send = |pointer: &mut TreeviewPointer, event| {
+            pointer.handle_mouse(&event, true, &rows, &general, size);
+        };
+        let on_row = [20.0, f64::from(TOP_PAD + row_height() / 2.0)];
+        let press = MouseEventKind::Button {
+            button: BTN_LEFT,
+            pressed: true,
+        };
+        send(&mut pointer, mouse(on_row, press));
+        send(
+            &mut pointer,
+            mouse([20.0, on_row[1] + 40.0], MouseEventKind::Motion),
+        );
+        assert!(pointer.press.as_ref().is_some_and(|press| press.dragging));
+        let wheel = MouseEventKind::Scroll {
+            delta: [0.0, 0.0],
+            v120: Some([0, 120]),
+            stop: [false; 2],
+            ctrl: false,
+            logo: false,
+        };
+        send(&mut pointer, mouse(on_row, wheel));
+        let area = list_area(size);
+        assert_eq!(pointer.list.layout(rows.len(), &area).scroll, 1);
+    }
+}
