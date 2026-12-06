@@ -862,3 +862,66 @@ impl From<String> for UIElement {
         Self::Text(vec![(raw_content, Self::glyphon_attr(Color::WHITE))])
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A client's content, like a wl surface's: absolutely placed children
+    fn client() -> UITree {
+        UITree::new(
+            UIElement::Nothing,
+            vec![
+                UITree::leaf_styled(
+                    UIElement::Backgrounded(Color::RED),
+                    Style::absolute([3.0, 4.0], [50.0, 20.0]),
+                ),
+                UITree::leaf_styled(
+                    UIElement::Backgrounded(Color::WHITE),
+                    Style::absolute([-5.0, 10.0], [500.0, 30.0]),
+                ),
+            ],
+        )
+        .with_cursor(Some(Cursor::Hidden))
+    }
+
+    /// `client` between siblings, scaled and cut by a rounded border
+    fn tree(client: UITree) -> UITree {
+        UITree::new_styled(
+            UIElement::Scaled(0.5),
+            Style::absolute([10.0, 20.0], [800.0, 600.0]),
+            vec![UITree::new(
+                UIElement::Bordered {
+                    color: Color::RED,
+                    radius: 8.0,
+                },
+                vec![
+                    UITree::leaf(UIElement::Backgrounded(Color::WHITE)),
+                    client,
+                    UITree::from("after".to_string()),
+                ],
+            )],
+        )
+    }
+
+    #[test]
+    fn filled_subsurfaces_are_laid_out_like_inline_content() {
+        let size = DisplayContainerSize::new(1920, 1080);
+        let filled =
+            SceneLayout::new(&tree(UITree::leaf(UIElement::Subsurface(7))), size).fill(|id| {
+                assert_eq!(id, 7);
+                client()
+            });
+        let inline = SceneLayout::new(&tree(UITree::new(UIElement::Nothing, vec![client()])), size)
+            .fill(|_| unreachable!("no subsurfaces"));
+        assert_eq!(
+            format!("{:?}", filled.elements),
+            format!("{:?}", inline.elements)
+        );
+        assert_eq!(
+            format!("{:?}", filled.cursors.0),
+            format!("{:?}", inline.cursors.0)
+        );
+        assert_eq!(filled.subsurface_areas.len(), 1);
+    }
+}
