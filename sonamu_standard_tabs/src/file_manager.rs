@@ -1342,7 +1342,6 @@ impl StandardApplet for FileManagerApplet {
                 // dropping the handle ends it
                 self.remove_document(index);
             }
-            NodeRequest::RequestClose { .. } => self.close_document(index),
         }
         // a document's surface or title may have changed
         self.hook.damage_window();

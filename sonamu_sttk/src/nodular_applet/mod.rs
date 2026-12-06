@@ -311,11 +311,6 @@ pub enum NodeRequest {
     FocusSelf,
     /// Closes the applet's node; its children move to the parent
     Close,
-    /// Asks the applet's node to close it, as Ctrl+W or Close (with children) on the node would
-    /// (`close_requested`), eg for a group's inner root
-    RequestClose {
-        with_children: bool,
-    },
     /// Swaps the applet's node (with its subtree) with the sibling this many places over (-1: previous)
     SwapSibling(isize),
     /// Toggles the applet's node between half and full width (#144)

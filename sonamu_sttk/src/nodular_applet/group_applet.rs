@@ -1766,10 +1766,6 @@ impl StandardApplet for GroupApplet {
             return;
         }
         self.holder.finish();
-        if let Some(with_children) = self.holder.close_self.take() {
-            self.hook
-                .request(NodeRequest::RequestClose { with_children });
-        }
         if std::mem::take(&mut self.holder.quit) {
             self.hook.quit();
         }

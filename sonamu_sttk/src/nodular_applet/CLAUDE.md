@@ -19,7 +19,6 @@
 - Close: the node closes itself; its children go to its parent. A node holding inner children chooses: keep them (hand them to its parent, eg a group dissolves) or close with them.
 - Close with children: a standalone node closes itself and its owner closes its children too, children first. A node holding inner children just closes itself; they go with it.
 - Link: either close only severs it (like detaching): its project's contents aren't closed, other links to the project are unaffected. The project unloads after its last link goes (reference count).
-- Every trigger (treeview, Ctrl+W, Luau `close`) ends at the node's `close_requested`. A group's inner root stands for the group: a close reaching it (eg Ctrl+W on the overview) is passed up (`NodeHolder::close_self` → `NodeRequest::RequestClose`), for a link to its view.
 
 ## Groups (`nodular_applet/group_applet.rs`)
 
