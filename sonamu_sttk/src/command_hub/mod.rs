@@ -88,7 +88,7 @@ impl CommandHubApplet {
             ),
             scroll: 0,
             scrolled: ui::ScrollSteps::default(),
-            palette: settings::get().palette,
+            palette: settings::get().palette.clone(),
             directory: None,
             size: DisplayContainerSize::new(800, 600),
             hook,

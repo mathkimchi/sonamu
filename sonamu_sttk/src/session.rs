@@ -271,8 +271,9 @@ fn restore_program(running: &SavedRunning) -> Option<RestoreProgram> {
     let name = base_name(running.argv.first()?);
     settings::get()
         .restore_programs
-        .into_iter()
+        .iter()
         .find(|program| program.program() == name)
+        .cloned()
 }
 
 /// The terminal's command line, running the program (with the setting's args, if it has them),

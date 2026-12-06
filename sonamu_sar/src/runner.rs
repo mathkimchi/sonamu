@@ -695,7 +695,7 @@ impl AppletRunner {
             StandardRequest::GetSettings => {
                 self.root_client
                     .send_event(StandardEvent::SettingsChanged(Box::new(
-                        sonamu_common::settings::get(),
+                        sonamu_common::settings::Settings::clone(&sonamu_common::settings::get()),
                     )))
             }
             StandardRequest::BarState(state) => {

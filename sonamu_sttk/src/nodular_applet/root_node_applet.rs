@@ -1475,7 +1475,7 @@ impl RootNodeApplet {
 
     /// 3 fingers: the view follows them between nodes, and settles on one when they lift (`swipe`, #141)
     fn handle_swipe(&mut self, phase: SwipePhase) {
-        let settings = settings::get().swipe;
+        let settings = settings::get().swipe.clone();
         match phase {
             SwipePhase::Begin => {
                 // it carries on from where a settle it interrupts was

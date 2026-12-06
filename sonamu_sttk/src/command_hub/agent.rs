@@ -25,7 +25,7 @@ const CHECK_TIMEOUT: Duration = Duration::from_secs(2);
 
 /// The server's base URL (setting `agent_url`), else why there's none
 fn url() -> Result<String, String> {
-    match sonamu_common::settings::get().agent_url {
+    match &sonamu_common::settings::get().agent_url {
         Some(url) => Ok(url.trim_end_matches('/').to_string()),
         None => Err(format!(
             "No agent: setting `agent_url` isn't set (eg llama.cpp's `llama-server`). {OTHERS}"
@@ -113,7 +113,7 @@ fn converse(
     on_message: &mut dyn FnMut(Value),
     run: &mut dyn FnMut(&str, &Value) -> String,
 ) -> Result<(), String> {
-    let system = sonamu_common::settings::get().agent_prompt;
+    let system = sonamu_common::settings::get().agent_prompt.clone();
     let mut messages: Vec<Value> = std::iter::once(json!({"role": "system", "content": system}))
         .chain(chat.iter().cloned())
         .collect();

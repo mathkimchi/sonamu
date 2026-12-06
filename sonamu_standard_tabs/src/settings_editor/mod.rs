@@ -147,7 +147,7 @@ impl SettingsEditorApplet {
             title_click: None,
             dir: dir.to_owned(),
             editor,
-            palette: settings::get().palette,
+            palette: settings::get().palette.clone(),
             size: Cell::new(DisplayContainerSize::new(800, 600)),
             selected: None,
             hovered: None,

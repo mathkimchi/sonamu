@@ -97,7 +97,7 @@ pub fn group(uids: impl IntoIterator<Item = NodeUid>) {
 
 /// Remembers the closed node, unless the mode is `none`; the oldest go past `limit`
 pub fn record(mut closed: Closed) {
-    let settings = settings::get().history;
+    let settings = settings::get().history.clone();
     if settings.mode == HistoryMode::None {
         return;
     }

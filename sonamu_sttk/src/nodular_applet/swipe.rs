@@ -338,7 +338,7 @@ impl Spring {
 /// How far (0 to 1) something springing from 0 to 1 since `started` is, with the swipe settle spring;
 /// `None` once it arrived (eg the zoom-out view growing, #145)
 pub fn spring_progress(started: Instant) -> Option<f32> {
-    let settings = settings::get().swipe;
+    let settings = settings::get().swipe.clone();
     let spring = Spring {
         stiffness: f64::from(settings.stiffness.max(1.0)),
         damping_ratio: f64::from(settings.damping_ratio.max(0.01)),

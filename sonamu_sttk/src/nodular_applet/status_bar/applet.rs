@@ -191,7 +191,7 @@ impl StatusBarApplet {
         } else {
             [-1.0, -1.0]
         };
-        let palette = settings::get().palette;
+        let palette = settings::get().palette.clone();
         let response = self
             .bar
             .handle_mouse(&self.bar_state(), &palette, &event, width as f32);

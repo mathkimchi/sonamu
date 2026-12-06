@@ -63,7 +63,7 @@ pub static ON_TTY: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool
 /// Run from the dev shell, leaves out its `LD_LIBRARY_PATH`, which overrides clients' own libraries (#153: Signal
 /// got the shell's OpenSSL instead of its BoringSSL).
 pub fn connect_wl_client(command: &mut std::process::Command) -> &mut std::process::Command {
-    command.envs(settings::get().env);
+    command.envs(&settings::get().env);
     if let Some(socket) = std::env::var_os(WAYLAND_DISPLAY_ENV) {
         command.env("WAYLAND_DISPLAY", socket);
     }

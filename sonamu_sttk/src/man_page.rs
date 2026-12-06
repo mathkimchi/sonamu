@@ -209,7 +209,7 @@ impl ManPageApplet {
                 scrolled: ui::ScrollSteps::default(),
                 size: DisplayContainerSize::new(800, 600),
                 keybinds: keybind_sections(&settings),
-                palette: settings.palette,
+                palette: settings.palette.clone(),
                 key_color: settings.border.focused,
                 hook,
             })

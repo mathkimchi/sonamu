@@ -145,7 +145,7 @@ impl ProjectManagerApplet {
 
     /// The projects at `depth` with a match in their subtree, each with its icon in its color, open ones marked
     fn push_rows(&mut self, projects: &[ProjectTree], depth: usize, filter: &str) -> bool {
-        let palette = settings::get().palette;
+        let palette = settings::get().palette.clone();
         let mut any = false;
         for project in projects {
             let index = self.rows.len();
@@ -452,7 +452,7 @@ impl StandardApplet for ProjectManagerApplet {
     }
 
     fn get_window_standard_applet(&self, size: DisplayContainerSize) -> UITree {
-        let palette = settings::get().palette;
+        let palette = settings::get().palette.clone();
         let width = size.width as f32;
         let header = Rows::with_height(0.0, row_height());
         let filter = if self.filter.text.is_empty() && self.renaming.is_none() {

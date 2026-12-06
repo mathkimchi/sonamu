@@ -18,7 +18,7 @@ use std::{
     path::{Path, PathBuf},
     process::{Command, ExitStatus, Stdio},
     sync::{
-        LazyLock, Mutex, PoisonError, RwLock,
+        Arc, LazyLock, Mutex, PoisonError, RwLock,
         atomic::{AtomicU8, Ordering},
         mpsc::{self, Receiver},
     },
@@ -116,8 +116,11 @@ pub struct Settings {
     pub pdf_viewer: Option<String>,
 }
 impl Default for Settings {
+    /// Parsed once: `Palette::default` is asked for often (eg the bar's every tick)
     fn default() -> Self {
-        serde_json::from_str(DEFAULTS).expect("valid default settings")
+        static DEFAULT: LazyLock<Settings> =
+            LazyLock::new(|| serde_json::from_str(DEFAULTS).expect("valid default settings"));
+        DEFAULT.clone()
     }
 }
 impl Settings {
@@ -651,7 +654,8 @@ pub struct Palette {
 }
 impl Default for Palette {
     fn default() -> Self {
-        Settings::default().palette
+        static DEFAULT: LazyLock<Palette> = LazyLock::new(|| Settings::default().palette);
+        DEFAULT.clone()
     }
 }
 impl Palette {
@@ -857,17 +861,14 @@ fn run(program: &Path) -> Result<String, LoadError> {
     Ok(reader.join().expect("settings reader panicked")?)
 }
 
-static CURRENT: LazyLock<RwLock<Settings>> = LazyLock::new(Default::default);
+static CURRENT: LazyLock<RwLock<Arc<Settings>>> = LazyLock::new(Default::default);
 static SUBSCRIBERS: Mutex<Vec<calloop::channel::Sender<()>>> = Mutex::new(Vec::new());
 /// The notification about the last (re)load, replaced by the next
 static NOTIFICATION: Replacing = Replacing::new();
 
-/// The current settings.
-pub fn get() -> Settings {
-    CURRENT
-        .read()
-        .unwrap_or_else(PoisonError::into_inner)
-        .clone()
+/// The current settings (shared: cloning them is costly, and they are read often)
+pub fn get() -> Arc<Settings> {
+    Arc::clone(&CURRENT.read().unwrap_or_else(PoisonError::into_inner))
 }
 
 /// `sender` gets a message whenever the settings change.
@@ -900,7 +901,7 @@ fn reload_from(dir: &Path, reloading: bool) -> Option<Vec<PathBuf>> {
             }
             let changed = {
                 let mut current = CURRENT.write().unwrap_or_else(PoisonError::into_inner);
-                let old = std::mem::replace(&mut *current, settings);
+                let old = std::mem::replace(&mut *current, Arc::new(settings));
                 differs(&old, &current)
             };
             if reloading {

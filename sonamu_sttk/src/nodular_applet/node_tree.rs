@@ -3372,6 +3372,7 @@ impl NodeTree {
     ) -> Vec<UITree> {
         const WIDTH: f32 = 3.0;
         let settings = settings::get();
+        let settings = &*settings;
         let outline = |color, [x, y, width, height]: [f32; 4]| {
             ui::frame(
                 color,
@@ -3445,6 +3446,7 @@ impl NodeTree {
     fn zoom_previews(&self, panes: &[Pane], row_focus: &[NodeId]) -> Vec<UITree> {
         const LIMIT: usize = 4;
         let settings = settings::get();
+        let settings = &*settings;
         let Some(view) = self
             .latest_size
             .filter(|_| settings.zoom_out.child_previews)

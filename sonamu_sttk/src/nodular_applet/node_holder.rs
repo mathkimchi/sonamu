@@ -656,7 +656,9 @@ impl NodeHolder {
             }
             NodeRequest::Standard(StandardRequest::GetSettings) => self.tree.send_event(
                 id,
-                StandardEvent::SettingsChanged(Box::new(settings::get())),
+                StandardEvent::SettingsChanged(Box::new(settings::Settings::clone(
+                    &settings::get(),
+                ))),
             ),
             // only the root sends these
             NodeRequest::Standard(
