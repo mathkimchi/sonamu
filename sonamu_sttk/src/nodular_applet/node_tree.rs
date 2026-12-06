@@ -4574,6 +4574,24 @@ mod tests {
         assert_eq!(child_uids(&tree, id), []);
     }
 
+    /// The remembered child stays on its node when siblings before it close, are plucked or come back
+    #[test]
+    fn remembered_child_follows_its_node() {
+        let (mut tree, uids) = flat(4);
+        let root = tree.root();
+        let remembered = |tree: &NodeTree| tree.nodes[tree.remembered_child(root).unwrap()].uid;
+        tree.focus_path(&WorldTreePath(vec![Step::Child(2)]));
+        tree.focus_path(&WorldTreePath::default());
+        assert_eq!(remembered(&tree), uids[2]);
+        assert!(tree.close(tree.nodes[root].children[0]));
+        assert_eq!(remembered(&tree), uids[2], "after a close");
+        tree.restore_closed(root, closed(uids[0], None, Vec::new()));
+        assert_eq!(remembered(&tree), uids[2], "after a restore");
+        tree.pluck(tree.nodes[root].children[1]).unwrap();
+        assert_eq!(remembered(&tree), uids[2], "after a pluck");
+        tree.check_invariants();
+    }
+
     /// Where `node`'s pane is drawn in the zoom-out view now
     fn zoom_x(tree: &NodeTree, size: DisplayContainerSize, node: NodeId) -> i32 {
         let layout = tree.zoom_layout(size, 1.0).unwrap();
