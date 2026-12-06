@@ -354,6 +354,25 @@ mod tests {
         ));
     }
 
+    /// Super+Shift+P opens the project manager right after the node
+    #[test]
+    fn projects_sibling_keybind_is_a_request() {
+        let key = UIEvent::Key {
+            symbol: Some(KeySymbol::Char('p')),
+            modifiers: KeyModifiers {
+                logo: true,
+                shift: true,
+                ..KeyModifiers::NONE
+            },
+            raw_keycode: 25,
+            pressed: true,
+        };
+        assert!(matches!(
+            standard_keybind_request(&key),
+            Some(NodeRequest::OpenSibling(OpenApplet { applet, .. })) if applet == project_manager::SPAWNER
+        ));
+    }
+
     /// Each traversal kind parses, with a number when it takes one
     #[test]
     fn traversal_kinds_parse() {
