@@ -2315,7 +2315,7 @@ mod tests {
         AppletContext, AppletSpawner, AppletSpawnerTrait, NodularAppletInitializer, StandardApplet,
     };
     use calloop::EventLoop;
-    use sonamu_common::sap::session::SavedApplet;
+    use sonamu_common::sap::{packets::NodeAction, session::SavedApplet};
     use sonamu_ui::ui_element::PrimitiveScene;
 
     #[test]
@@ -3091,6 +3091,50 @@ mod tests {
         );
         pump(&mut event_loop, &mut root, 200);
         assert_eq!(root.holder.tree.screen_focus_path(0), inner(&[0, 0]));
+    }
+
+    /// Close with children on a group closes its contents and its children, not its siblings
+    #[test]
+    fn close_with_children_closes_a_groups_contents() {
+        let mut event_loop = EventLoop::<RootNodeApplet>::try_new().unwrap();
+        let (world, _calls) = calloop::channel::channel();
+        let (request_sender, _requests) = calloop::channel::channel();
+        let group = SavedTree {
+            children: vec![tab("2", Vec::new())],
+            ..group("a", vec![tab("0", Vec::new()), tab("1", Vec::new())])
+        };
+        let mut root = RootNodeApplet::new(
+            GroupApplet::restorer(container(Some("p"), vec![group, tab("3", Vec::new())])),
+            BTreeMap::from([("tab".to_string(), Box::new(TabSpawner) as AppletSpawner)]),
+            Saving::default(),
+            SharedState::new(StateKind::Surface, UITree::leaf(UIElement::Nothing)),
+            request_sender,
+            &event_loop.handle(),
+            world,
+        );
+        let inner =
+            |steps: &[usize]| WorldTreePath(steps.iter().map(|&i| Step::Inner(i)).collect());
+        send(
+            &mut event_loop,
+            &mut root,
+            StandardEvent::Screens(named(&[("A", [0, 0, 800, 600])])),
+        );
+        // wakes the group, so it's the group that closes rather than its stand-in
+        send(
+            &mut event_loop,
+            &mut root,
+            StandardEvent::Focus(inner(&[0])),
+        );
+        pump(&mut event_loop, &mut root, 200);
+        send(
+            &mut event_loop,
+            &mut root,
+            StandardEvent::NodeAction(inner(&[0]), NodeAction::CloseWithChildren),
+        );
+        pump(&mut event_loop, &mut root, 300);
+        let mut counts = vec![0; 4];
+        tab_counts(&root.holder.tree.save(), &mut counts);
+        assert_eq!(counts, [0, 0, 0, 1]);
     }
 
     /// Groups' colors reach the root's treeview rows through the groups holding them (#76)
