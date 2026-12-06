@@ -397,3 +397,218 @@ impl<Id: Clone + PartialEq> TreeList<Id> {
 fn shown(area: &TreeArea) -> usize {
     Rows::new(area.top).fitting(area.top + area.height)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::ui::{char_width, row_height};
+
+    fn rows(depths: &[usize]) -> Vec<TreeRow<usize>> {
+        (0..)
+            .zip(depths)
+            .map(|(id, &depth)| TreeRow::new(id, depth, format!("row {id}")))
+            .collect()
+    }
+
+    fn area(shown: usize) -> TreeArea {
+        TreeArea {
+            left: 0.0,
+            top: 0.0,
+            width: 400.0,
+            height: shown as f32 * row_height(),
+        }
+    }
+
+    fn press(
+        list: &mut TreeList<usize>,
+        rows: &[TreeRow<usize>],
+        area: &TreeArea,
+        [x, row]: [f32; 2],
+    ) -> TreeAction<usize> {
+        let y = (row + 0.5) * row_height();
+        let event = MouseEvent {
+            position: [f64::from(x), f64::from(y)],
+            kind: MouseEventKind::Button {
+                button: BTN_LEFT,
+                pressed: true,
+            },
+            time_msec: None,
+        };
+        list.handle_mouse(rows, &event, area)
+    }
+
+    #[test]
+    fn target_moves() {
+        let depths = [0, 1, 1, 2, 0];
+        assert_eq!(target(&depths, Some(0), Move::Child(1)), Some(2));
+        assert_eq!(target(&depths, Some(0), Move::LastChild), Some(2));
+        assert_eq!(target(&depths, Some(3), Move::Parent), Some(2));
+        assert_eq!(target(&depths, Some(0), Move::Parent), None);
+        assert_eq!(target(&depths, Some(1), Move::Sibling(1)), Some(2));
+        assert_eq!(target(&depths, Some(1), Move::Sibling(5)), Some(2));
+        assert_eq!(target(&depths, Some(2), Move::Sibling(1)), None);
+        assert_eq!(target(&depths, None, Move::Child(0)), Some(0));
+        assert_eq!(target(&depths, None, Move::Child(1)), Some(4));
+        assert_eq!(target(&depths, None, Move::Child(2)), None);
+        assert_eq!(target(&depths, Some(4), Move::Next), Some(0));
+        assert_eq!(target(&depths, Some(0), Move::Prev), Some(4));
+        assert_eq!(target(&[], None, Move::Next), None);
+    }
+
+    #[test]
+    fn keys() {
+        let mut rows = rows(&[0, 1, 0]);
+        let area = area(10);
+        let mut list = TreeList::new(true);
+        assert_eq!(
+            list.handle_key(&rows, KeySymbol::ArrowKeyDown, &area),
+            TreeAction::Moved
+        );
+        assert_eq!(list.selected_index(&rows), Some(0));
+        assert_eq!(
+            list.handle_key(&rows, KeySymbol::Char('1'), &area),
+            TreeAction::Moved
+        );
+        assert_eq!(list.selected_index(&rows), Some(1));
+        assert_eq!(
+            list.handle_key(&rows, KeySymbol::Char('0'), &area),
+            TreeAction::Moved
+        );
+        assert_eq!(list.selected_index(&rows), Some(0));
+        assert_eq!(
+            list.handle_key(&rows, KeySymbol::Char('9'), &area),
+            TreeAction::Moved
+        );
+        assert_eq!(list.selected_index(&rows), Some(1));
+        assert_eq!(
+            list.handle_key(&rows, KeySymbol::Enter, &area),
+            TreeAction::Open(1)
+        );
+        // a leaf: Left goes to its parent
+        assert_eq!(
+            list.handle_key(&rows, KeySymbol::ArrowKeyLeft, &area),
+            TreeAction::Moved
+        );
+        assert_eq!(list.selected_index(&rows), Some(0));
+        rows[0].expander = Some(false);
+        assert_eq!(
+            list.handle_key(&rows, KeySymbol::ArrowKeyLeft, &area),
+            TreeAction::Toggle(0)
+        );
+        rows[0].expander = Some(true);
+        assert_eq!(
+            list.handle_key(&rows, KeySymbol::ArrowKeyRight, &area),
+            TreeAction::Toggle(0)
+        );
+        list.numbers = false;
+        assert_eq!(
+            list.handle_key(&rows, KeySymbol::Char('1'), &area),
+            TreeAction::Ignored
+        );
+        assert_eq!(
+            list.handle_key(&rows, KeySymbol::Char('x'), &area),
+            TreeAction::Ignored
+        );
+        assert_eq!(
+            list.handle_key(&[], KeySymbol::ArrowKeyDown, &area),
+            TreeAction::Ignored
+        );
+        assert_eq!(
+            list.handle_key(&[], KeySymbol::Enter, &area),
+            TreeAction::Ignored
+        );
+    }
+
+    #[test]
+    fn numbers_from_no_selection() {
+        let rows = rows(&[0, 1, 0]);
+        let mut list = TreeList::new(true);
+        assert_eq!(
+            list.handle_key(&rows, KeySymbol::Char('2'), &area(10)),
+            TreeAction::Moved
+        );
+        assert_eq!(list.selected_index(&rows), Some(2));
+        let mut list = TreeList::new(true);
+        assert_eq!(
+            list.handle_key(&rows, KeySymbol::Char('3'), &area(10)),
+            TreeAction::Ignored
+        );
+        assert_eq!(list.selected(), None);
+    }
+
+    #[test]
+    fn selection_survives_rebuild() {
+        let area = area(10);
+        let mut list = TreeList::new(true);
+        list.set_selected(Some(5), &rows(&[0; 8]), &area);
+        assert_eq!(list.selected_index(&rows(&[0; 8])), Some(5));
+        assert_eq!(list.selected_index(&rows(&[0; 4])), None);
+        let mut moved = rows(&[0; 8]);
+        moved.swap(1, 5);
+        assert_eq!(list.selected_index(&moved), Some(1));
+    }
+
+    #[test]
+    fn follows_selection() {
+        let rows = rows(&[0; 20]);
+        let area = area(5);
+        let mut list = TreeList::new(true);
+        list.set_selected(Some(12), &rows, &area);
+        // row 12 is drawn in view: a click on the 5th shown row (12 - 8 = 4) opens it
+        assert_eq!(
+            press(&mut list, &rows, &area, [100.0, 4.0]),
+            TreeAction::Open(12)
+        );
+    }
+
+    #[test]
+    fn clicks() {
+        let mut rows = rows(&[0, 1, 0]);
+        rows[0].expander = Some(false);
+        let area = area(10);
+        let mut list = TreeList::new(true);
+        assert_eq!(
+            press(&mut list, &rows, &area, [200.0, 1.0]),
+            TreeAction::Moved
+        );
+        assert_eq!(list.selected_index(&rows), Some(1));
+        assert_eq!(
+            press(&mut list, &rows, &area, [200.0, 1.0]),
+            TreeAction::Open(1)
+        );
+        let expander = PAD + char_width();
+        assert_eq!(
+            press(&mut list, &rows, &area, [expander, 0.0]),
+            TreeAction::Toggle(0)
+        );
+        assert_eq!(
+            press(&mut list, &rows, &area, [200.0, 7.0]),
+            TreeAction::Ignored
+        );
+    }
+
+    #[test]
+    fn wheel_scrolls() {
+        let rows = rows(&[0; 20]);
+        let area = area(5);
+        let mut list = TreeList::new(true);
+        let scroll = MouseEvent {
+            position: [10.0, 10.0],
+            kind: MouseEventKind::Scroll {
+                delta: [0.0, 0.0],
+                v120: Some([0, 120]),
+                stop: [false; 2],
+                ctrl: false,
+                logo: false,
+            },
+            time_msec: None,
+        };
+        assert_eq!(list.handle_mouse(&rows, &scroll, &area), TreeAction::Moved);
+        // row 0 is scrolled away: the first shown row is row 1
+        assert_eq!(
+            press(&mut list, &rows, &area, [200.0, 0.0]),
+            TreeAction::Moved
+        );
+        assert_eq!(list.selected_index(&rows), Some(1));
+    }
+}
