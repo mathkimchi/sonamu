@@ -3119,6 +3119,84 @@ mod tests {
         assert_eq!(root.holder.tree.screen_focus_path(0), inner(&[0, 0]));
     }
 
+    /// The world's root group never closes, nor its contents: not by Super+W on its overview, Close, nor Close with
+    /// children
+    #[test]
+    fn world_root_group_stays() {
+        let mut event_loop = EventLoop::<RootNodeApplet>::try_new().unwrap();
+        let (world, _calls) = calloop::channel::channel();
+        let (request_sender, _requests) = calloop::channel::channel();
+        let mut root = RootNodeApplet::new(
+            GroupApplet::restorer(container(Some("p"), vec![tab("0", Vec::new())])),
+            BTreeMap::from([("tab".to_string(), Box::new(TabSpawner) as AppletSpawner)]),
+            Saving::default(),
+            SharedState::new(StateKind::Surface, UITree::leaf(UIElement::Nothing)),
+            request_sender,
+            &event_loop.handle(),
+            world,
+        );
+        send(
+            &mut event_loop,
+            &mut root,
+            StandardEvent::Screens(named(&[("A", [0, 0, 800, 600])])),
+        );
+        let is_group = |root: &RootNodeApplet| {
+            matches!(
+                &root.holder.tree.save().main,
+                Some(SavedApplet::Spawner { name, .. }) if GroupApplet::is_spawner(name)
+            )
+        };
+        // its overview
+        send(
+            &mut event_loop,
+            &mut root,
+            StandardEvent::Focus(WorldTreePath::root()),
+        );
+        pump(&mut event_loop, &mut root, 200);
+        for pressed in [true, false] {
+            let key = UIEvent::Key {
+                symbol: Some(KeySymbol::Char('w')),
+                modifiers: KeyModifiers::LOGO,
+                raw_keycode: 17,
+                pressed,
+            };
+            send(&mut event_loop, &mut root, StandardEvent::UIEvent(key));
+        }
+        pump(&mut event_loop, &mut root, 300);
+        assert!(is_group(&root));
+        for action in [NodeAction::Close, NodeAction::CloseWithChildren] {
+            send(
+                &mut event_loop,
+                &mut root,
+                StandardEvent::NodeAction(WorldTreePath::root(), action),
+            );
+            pump(&mut event_loop, &mut root, 300);
+            assert!(is_group(&root), "{action:?}");
+        }
+        let mut counts = vec![0; 1];
+        tab_counts(&root.holder.tree.save(), &mut counts);
+        assert_eq!(counts, [1]);
+    }
+
+    /// A world saved without its root group (dissolved before it couldn't be) gets one back around its contents
+    #[test]
+    fn rootless_world_is_regrouped() {
+        let world = container(None, vec![tab("0", Vec::new())]);
+        let regrouped = regroup_root(world.clone());
+        let Some(SavedApplet::Spawner {
+            name,
+            inner: Some(inner),
+            ..
+        }) = &regrouped.main
+        else {
+            panic!("no group: {regrouped:?}");
+        };
+        assert!(GroupApplet::is_spawner(name));
+        assert_eq!(inner.children, world.children);
+        assert_eq!(regrouped.children, Vec::new());
+        assert_eq!(regroup_root(regrouped.clone()), regrouped);
+    }
+
     /// Close with children on a group closes its contents and its children, not its siblings
     #[test]
     fn close_with_children_closes_a_groups_contents() {
