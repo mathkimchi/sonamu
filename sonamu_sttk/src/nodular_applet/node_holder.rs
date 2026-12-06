@@ -88,8 +88,11 @@ pub struct NodeHolder {
     to_wrap: Option<(NodeId, WrapInitializer)>,
     /// Last sent with `StandardRequest::WlKeyboardFocus`
     focused_wl_surface: Option<WlSurfaceId>,
-    /// A group's root was closed, so the group should give its contents back
+    /// The group was asked to close without its contents, so it gives them back
     pub dissolve: bool,
+    /// A close reached a group's root, which stands for the group: its node is asked after the batch
+    /// (`NodeRequest::RequestClose`, with children if true), so the group decides as if asked directly
+    pub close_self: Option<bool>,
     /// An applet asked to quit everything; the holder passes it on after the batch
     pub quit: bool,
 }
@@ -112,6 +115,7 @@ impl NodeHolder {
             to_wrap: None,
             focused_wl_surface: None,
             dissolve: false,
+            close_self: None,
             quit: false,
         }
     }
@@ -219,6 +223,8 @@ impl NodeHolder {
         if self.tree.has_main(id) {
             self.tree
                 .send_event(id, StandardEvent::CloseRequest { with_children });
+        } else if self.group && id == self.tree.root() {
+            self.close_self = Some(with_children);
         } else {
             self.handle_node_request(id, NodeRequest::Close);
         }
@@ -672,8 +678,7 @@ impl NodeHolder {
                 self.tree.focus(id, true);
                 return Some(NodeRequest::FocusSelf);
             }
-            // the root of a group's inner tree stands for the group, which closes into its contents
-            NodeRequest::Close if self.group && id == self.tree.root() => self.dissolve = true,
+            NodeRequest::RequestClose { with_children } => self.request_close(id, with_children),
             NodeRequest::Close => {
                 self.tree.close(id);
             }
