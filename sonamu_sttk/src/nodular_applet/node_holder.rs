@@ -723,3 +723,59 @@ impl NodeHolder {
         None
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use sonamu_common::sap::session::{SavedApplet, SavedTree};
+    use std::{
+        collections::BTreeMap,
+        sync::{Arc, RwLock},
+    };
+
+    /// A node with a main (hibernating, so nothing runs)
+    fn tab() -> SavedTree {
+        SavedTree {
+            main: Some(SavedApplet::Spawner {
+                name: "tab".to_string(),
+                args: Vec::new(),
+                inner: None,
+            }),
+            ..SavedTree::default()
+        }
+    }
+
+    /// A program's window started beside a node goes right after it, even if siblings before it closed meanwhile
+    #[test]
+    fn program_sibling_follows_its_node() {
+        let event_loop = calloop::EventLoop::<()>::try_new().unwrap();
+        let spawners = Arc::new(RwLock::new(BTreeMap::new()));
+        let (spawn_client, attach_client) =
+            client_spawners(&event_loop.handle(), spawners.clone(), |(), _, _| {});
+        let (world, _calls) = calloop::channel::channel();
+        let saved = SavedTree {
+            children: vec![tab(), tab(), tab()],
+            ..SavedTree::default()
+        };
+        let tree = NodeTree::restore(saved, spawn_client, attach_client, world);
+        let mut holder = NodeHolder::new(tree, Box::new(|_| {}), false, spawners);
+        let root = holder.tree.root();
+        let &[a, b, c] = holder.tree.children(root) else {
+            panic!("three tabs");
+        };
+        holder.handle_node_request(b, NodeRequest::RunSibling("true".to_string()));
+        holder.tree.close(a);
+        let (wl_request_queue, _requests) = calloop::channel::channel();
+        let (_events, wl_event_queue) = calloop::channel::channel();
+        holder.add_wl_surface(NewWlSurface {
+            surface_id: WlSurfaceId::from_u64(1),
+            wl_request_queue,
+            wl_event_queue,
+            pid: None,
+            app_id: None,
+        });
+        let children = holder.tree.children(root);
+        assert_eq!((children[0], children[2]), (b, c));
+        holder.tree.check_invariants();
+    }
+}
