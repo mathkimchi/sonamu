@@ -164,6 +164,9 @@ pub fn loaded(id: ProjectId) -> bool {
 pub fn move_project(id: ProjectId, to: ProjectId, zone: DropZone) -> Result<(), String> {
     let store = store().ok_or("No project store")?;
     let mut tree = store.load_tree();
+    if tree.find(id).is_none() || tree.find(to).is_none() {
+        return Err(GONE.to_string());
+    }
     if !tree.move_to(id, to, place(zone)) {
         return Err("Can't move it into itself".to_string());
     }
@@ -180,15 +183,22 @@ pub fn create_at(to: ProjectId, zone: DropZone, name: &str) -> Result<ProjectId,
         ..ProjectMeta::default()
     };
     let mut tree = store.load_tree();
+    if to == ProjectId::ROOT || tree.find(to).is_none() {
+        return Err(GONE.to_string());
+    }
     let id = store
         .create(&mut tree, ProjectId::ROOT, &meta)
         .map_err(|err| format!("Couldn't make it: {err}"))?;
+    // can't fail: `to` is in the tree, not the root, and outside the new project
     tree.move_to(id, to, place(zone));
     store
         .save_tree(&tree)
         .map_err(|err| format!("Couldn't place it: {err}"))?;
     Ok(id)
 }
+
+/// A drop on a project another manager (or overview) removed meanwhile
+const GONE: &str = "That project is gone (changed elsewhere)";
 
 const fn place(zone: DropZone) -> Place {
     match zone {
