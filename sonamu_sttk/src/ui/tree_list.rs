@@ -57,7 +57,7 @@ impl<Id> TreeRow<Id> {
 }
 
 /// What a key or click asks the applet to do
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TreeAction<Id> {
     /// Not the list's
     Ignored,

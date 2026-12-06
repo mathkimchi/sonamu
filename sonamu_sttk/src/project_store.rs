@@ -108,6 +108,13 @@ impl ProjectTree {
             .collect()
     }
 
+    pub fn find(&self, id: ProjectId) -> Option<&Self> {
+        if self.id == id {
+            return Some(self);
+        }
+        self.children.iter().find_map(|child| child.find(id))
+    }
+
     pub fn find_mut(&mut self, id: ProjectId) -> Option<&mut Self> {
         if self.id == id {
             return Some(self);

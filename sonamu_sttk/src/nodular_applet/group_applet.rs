@@ -10,13 +10,14 @@ use crate::{
         project_link::{self, WorldParent},
         project_manager::ProjectManagerApplet,
     },
-    project_store::ProjectId,
+    project_store::{ProjectId, ProjectMeta, ProjectTree},
     session,
     standard_keybinds::{browser, terminal},
     ui::{
         self, PAD, Rows,
         path_input::{PathInput, PathKey, tilde},
         row_height,
+        tree_list::{TreeAction, TreeArea, TreeList, TreeRow},
     },
 };
 use sonamu_common::{
@@ -40,7 +41,7 @@ use sonamu_ui::{
 };
 use std::{
     cell::RefCell,
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     path::PathBuf,
     rc::Rc,
     time::{Duration, Instant},
@@ -58,9 +59,9 @@ const COLOR_ROW: usize = 3;
 const HINT_ROW: usize = 4;
 /// Rows before `NEW_ROWS` (or the directory or icon options, while setting one)
 const OPTIONS_ROW: usize = 5;
-/// A project's hierarchy view's toggle, below `NEW_ROWS`; its lines follow
+/// A project's sub-project list's header, below `NEW_ROWS`; the list follows
 const HIERARCHY_ROW: usize = OPTIONS_ROW + 1;
-/// How often a shown hierarchy view reads the store again
+/// How often a shown sub-project list reads the store again
 const HIERARCHY_AGE: Duration = Duration::from_secs(2);
 // The color row (#76), while picking: `color:`, a button for none (plain), then a hue slider to the row's end, in
 // font sizes
@@ -195,8 +196,8 @@ pub struct GroupApplet {
     dissolved: bool,
     /// A stored project's work space (#112): its node is a link, closing it closes it
     project: Option<ProjectId>,
-    /// A project's overview shows its parent, itself and its descendants below the new rows, unless collapsed (`h`)
-    hierarchy: Hierarchy,
+    /// A project's overview lists its sub-projects below the new rows, once expanded (`h`)
+    sub_projects: SubProjects,
     name: String,
     /// The new name being typed (empty keeps the old one)
     renaming: Option<String>,
@@ -222,56 +223,82 @@ pub struct GroupApplet {
     hovered: Option<[f64; 2]>,
     size: DisplayContainerSize,
 }
-#[derive(Default)]
-struct Hierarchy {
-    collapsed: bool,
-    lines: Vec<(String, Color)>,
-    /// When `lines` were read (`None`: read them on the next update)
+/// A project's sub-project list (#112): collapsed by default, it has the keys while expanded
+struct SubProjects {
+    expanded: bool,
+    list: TreeList<SubRow>,
+    rows: Vec<TreeRow<SubRow>>,
+    /// The project's subtree and its projects' names and looks, as last read
+    tree: Option<ProjectTree>,
+    metas: HashMap<ProjectId, ProjectMeta>,
+    /// Folded in the list
+    collapsed: HashSet<ProjectId>,
+    /// When the store was read (`None`: read it on the next update)
     read: Option<Instant>,
 }
-
-/// The project's parent, itself and its descendants, indented, each with its icon in its color
-fn hierarchy_lines(id: ProjectId) -> Vec<(String, Color)> {
-    let Some(store) = project_link::store() else {
-        return Vec::new();
-    };
-    let tree = store.load_tree();
-    let Some(parent) = tree.parent_of(id) else {
-        return Vec::new();
-    };
-    let line = |id: ProjectId, depth: usize| {
-        let meta = store.load_meta(id).unwrap_or_default();
-        let icon = meta.icon.unwrap_or_else(|| GROUP_ICON.to_string());
-        let color = meta.color.unwrap_or(settings::get().palette.fg);
-        (
-            format!("{}{icon}  {}", "    ".repeat(depth), meta.name),
-            color,
-        )
-    };
-    let mut lines = vec![line(parent.id, 0)];
-    let mut stack: Vec<_> = parent
-        .children
-        .iter()
-        .filter(|child| child.id == id)
-        .map(|child| (child, 1))
-        .collect();
-    while let Some((project, depth)) = stack.pop() {
-        let (text, color) = line(project.id, depth);
-        let text = if project.id == id {
-            format!("{text}  (this)")
-        } else {
-            text
-        };
-        lines.push((text, color));
-        stack.extend(
-            project
-                .children
-                .iter()
-                .rev()
-                .map(|child| (child, depth + 1)),
-        );
+impl Default for SubProjects {
+    fn default() -> Self {
+        Self {
+            expanded: false,
+            list: TreeList::new(true),
+            rows: Vec::new(),
+            tree: None,
+            metas: HashMap::new(),
+            collapsed: HashSet::new(),
+            read: None,
+        }
     }
-    lines
+}
+
+/// A sub-project list's row
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum SubRow {
+    /// Makes a sub-project and opens it
+    New,
+    Project(ProjectId),
+}
+
+/// `project`'s sub-projects, all of its subtree (its children at the top) after the row making one, each with its
+/// icon in its color; those under a `collapsed` one hidden
+fn sub_project_rows(
+    project: &ProjectTree,
+    metas: &HashMap<ProjectId, ProjectMeta>,
+    collapsed: &HashSet<ProjectId>,
+) -> Vec<TreeRow<SubRow>> {
+    fn push(
+        rows: &mut Vec<TreeRow<SubRow>>,
+        projects: &[ProjectTree],
+        depth: usize,
+        metas: &HashMap<ProjectId, ProjectMeta>,
+        collapsed: &HashSet<ProjectId>,
+    ) {
+        for project in projects {
+            let meta = metas.get(&project.id);
+            let icon = meta
+                .and_then(|meta| meta.icon.clone())
+                .unwrap_or_else(|| GROUP_ICON.to_string());
+            let name = meta.map_or_else(|| project.id.to_string(), |meta| meta.name.clone());
+            let folded = collapsed.contains(&project.id);
+            rows.push(TreeRow {
+                color: meta.and_then(|meta| meta.color),
+                expander: (!project.children.is_empty()).then_some(folded),
+                ..TreeRow::new(
+                    SubRow::Project(project.id),
+                    depth,
+                    format!("{icon}  {name}"),
+                )
+            });
+            if !folded {
+                push(rows, &project.children, depth + 1, metas, collapsed);
+            }
+        }
+    }
+    let mut rows = vec![TreeRow {
+        color: Some(hint()),
+        ..TreeRow::new(SubRow::New, 0, "+ new sub-project")
+    }];
+    push(&mut rows, &project.children, 0, metas, collapsed);
+    rows
 }
 
 impl GroupApplet {
@@ -439,7 +466,7 @@ impl GroupApplet {
             dragging_hue: false,
             hovered: None,
             project: None,
-            hierarchy: Hierarchy::default(),
+            sub_projects: SubProjects::default(),
             options_scroll: 0,
             options_scrolled: ui::ScrollSteps::default(),
             // until it gets one
@@ -461,52 +488,137 @@ impl GroupApplet {
         if self.setting_directory.is_some() || self.picking_icon.is_some() {
             return None;
         }
-        let rows = OPTIONS_ROW + 1 + self.hierarchy_rows().len();
+        let rows =
+            OPTIONS_ROW + 1 + usize::from(self.project.is_some()) + self.sub_projects_shown();
         Some(PAD + rows as f32 * row_height() + PAD)
     }
 
-    /// A project's hierarchy view: a row toggling it, then its lines
-    fn hierarchy_rows(&self) -> Vec<(String, Color)> {
-        if self.project.is_none() {
-            return Vec::new();
-        }
-        let toggle = if self.hierarchy.collapsed {
-            '▸'
-        } else {
+    /// A project's sub-project list's header row
+    fn sub_project_header(&self) -> Option<(String, Color)> {
+        self.project?;
+        let toggle = if self.sub_projects.expanded {
             '▾'
+        } else {
+            '▸'
         };
-        let toggle = (format!("{toggle} hierarchy  (h)"), hint());
-        let lines = (!self.hierarchy.collapsed).then_some(&self.hierarchy.lines);
-        std::iter::once(toggle)
-            .chain(lines.into_iter().flatten().cloned())
-            .collect()
+        Some((format!("{toggle} sub-projects  (h)"), hint()))
     }
 
-    /// Reads a shown hierarchy view's projects again, now and then (others may change them, eg the selector)
-    fn update_hierarchy(&mut self) {
-        let Some(project) = &self.project else {
+    /// How many of the sub-project list's rows show: all, up to half the overview
+    fn sub_projects_shown(&self) -> usize {
+        if !self.sub_projects.expanded {
+            return 0;
+        }
+        let half = Rows::new(0.0).fitting(self.size.height as f32 / 2.0);
+        self.sub_projects.rows.len().min(half)
+    }
+
+    /// Where the sub-project list is, below its header
+    fn sub_project_area(&self) -> TreeArea {
+        TreeArea {
+            left: PAD / 2.0,
+            top: overview_rows().top_of(HIERARCHY_ROW + 1),
+            width: (self.size.width as f32 - PAD).max(0.0),
+            height: self.sub_projects_shown() as f32 * row_height(),
+        }
+    }
+
+    /// Reads the project's sub-projects again, now and then while shown (others may change them, eg the manager)
+    fn update_sub_projects(&mut self) {
+        let Some(project) = self.project else {
             return;
         };
-        if self.hierarchy.collapsed
+        if !self.sub_projects.expanded
             || !self.at_root()
             || self
-                .hierarchy
+                .sub_projects
                 .read
                 .is_some_and(|read| read.elapsed() < HIERARCHY_AGE)
         {
             return;
         }
-        self.hierarchy.read = Some(Instant::now());
-        let lines = hierarchy_lines(*project);
-        if lines != self.hierarchy.lines {
-            self.hierarchy.lines = lines;
-            self.hook.damage_window();
+        let sub_projects = &mut self.sub_projects;
+        sub_projects.read = Some(Instant::now());
+        let Some(store) = project_link::store() else {
+            return;
+        };
+        let tree = store.load_tree().find(project).cloned();
+        let metas = tree
+            .as_ref()
+            .map_or_else(Vec::new, ProjectTree::descendants)
+            .into_iter()
+            .filter_map(|id| Some((id, store.load_meta(id)?)))
+            .collect();
+        if sub_projects.tree != tree || sub_projects.metas != metas {
+            sub_projects.tree = tree;
+            sub_projects.metas = metas;
+            self.rebuild_sub_projects();
         }
     }
 
-    fn toggle_hierarchy(&mut self) {
-        self.hierarchy.collapsed = !self.hierarchy.collapsed;
-        self.hierarchy.read = None;
+    fn rebuild_sub_projects(&mut self) {
+        let sub_projects = &mut self.sub_projects;
+        sub_projects.rows = sub_projects.tree.as_ref().map_or_else(Vec::new, |tree| {
+            sub_project_rows(tree, &sub_projects.metas, &sub_projects.collapsed)
+        });
+        self.hook.damage_window();
+    }
+
+    /// Expands the sub-project list, giving it the keys, or collapses it, giving them back
+    fn toggle_sub_projects(&mut self) {
+        self.sub_projects.expanded = !self.sub_projects.expanded;
+        self.sub_projects.read = None;
+        self.update_sub_projects();
+    }
+
+    /// What the sub-project list asked for
+    fn sub_project_action(&mut self, action: TreeAction<SubRow>) {
+        match action {
+            TreeAction::Ignored | TreeAction::Moved => {}
+            TreeAction::Toggle(SubRow::Project(id)) => {
+                let collapsed = &mut self.sub_projects.collapsed;
+                if !collapsed.remove(&id) {
+                    collapsed.insert(id);
+                }
+                self.rebuild_sub_projects();
+            }
+            TreeAction::Toggle(SubRow::New) => {}
+            TreeAction::Open(row) => self.open_sub_project(row),
+        }
+        self.hook.damage_window();
+    }
+
+    /// Places a link to the sub-project (a new one for `SubRow::New`) in this project's work space, focused
+    fn open_sub_project(&mut self, row: SubRow) {
+        let id = match row {
+            SubRow::Project(id) => id,
+            SubRow::New => {
+                let (Some(store), Some(parent)) = (project_link::store(), self.project) else {
+                    return;
+                };
+                let meta = ProjectMeta {
+                    name: "Project".to_string(),
+                    ..ProjectMeta::default()
+                };
+                match store.create(&mut store.load_tree(), parent, &meta) {
+                    Ok(id) => {
+                        self.sub_projects.read = None;
+                        id
+                    }
+                    Err(err) => {
+                        log::warn!("Couldn't make a sub-project: {err}");
+                        return;
+                    }
+                }
+            }
+        };
+        let Some(link) = project_link::link(id) else {
+            return;
+        };
+        let root = self.holder.tree.root();
+        if let Some(node) = self.holder.tree.add_child(root, link) {
+            self.holder.tree.focus(node, true);
+        }
     }
 
     /// Starts typing a new directory, from the current one (the runner's if it has none)
@@ -710,6 +822,8 @@ impl GroupApplet {
             "Left/Right or click: hue, Space: plain or not, Enter: save, Esc: cancel"
         } else if self.picking_icon.is_some() {
             "Up/Down + Enter or click: pick, type: that character, Backspace: default, Esc: cancel"
+        } else if self.sub_projects.expanded && self.project.is_some() {
+            "Up/Down, 1-9, 0: select, Enter: open, Left/Right: fold, h/Esc: close"
         } else {
             "r: rename, d: set directory, i: set icon, c: set color, 1-9: select"
         }
@@ -788,6 +902,31 @@ impl GroupApplet {
 
     /// The overview's keys and clicks; gives back what it doesn't take
     fn handle_overview_event(&mut self, ui_event: UIEvent) -> Option<UIEvent> {
+        // the sub-project list's: hover anywhere (to leave it), presses and scrolls on it
+        if let UIEvent::Mouse(mouse_event) = ui_event
+            && self.sub_projects_shown() > 0
+        {
+            let area = self.sub_project_area();
+            let y = mouse_event.position[1] as f32;
+            let on_list = (area.top..area.top + area.height).contains(&y);
+            let taken = on_list
+                && matches!(
+                    mouse_event.kind,
+                    MouseEventKind::Scroll { .. } | MouseEventKind::Button { pressed: true, .. }
+                );
+            if on_list || matches!(mouse_event.kind, MouseEventKind::Motion) {
+                let action = (self.sub_projects.list).handle_mouse(
+                    &self.sub_projects.rows,
+                    &mouse_event,
+                    &area,
+                );
+                self.sub_project_action(action);
+            }
+            if taken {
+                self.hook.damage_treeview();
+                return None;
+            }
+        }
         // its tree's zoom-out view's right-click menu
         if let UIEvent::Mouse(mut mouse_event) = ui_event
             && let Some(top) = self.zoom_top()
@@ -932,7 +1071,7 @@ impl GroupApplet {
                     self.add_new(index);
                 }
             }
-            Some(HIERARCHY_ROW) if self.project.is_some() => self.toggle_hierarchy(),
+            Some(HIERARCHY_ROW) if self.project.is_some() => self.toggle_sub_projects(),
             Some(_) => self.picking_color = None,
         }
         self.hook.damage_window();
@@ -966,6 +1105,20 @@ impl GroupApplet {
             self.hook.damage_treeview();
             return true;
         }
+        if self.sub_projects.expanded && self.renaming.is_none() && self.project.is_some() {
+            if matches!(key, KeySymbol::Escape) {
+                self.toggle_sub_projects();
+                self.hook.damage_window();
+                return true;
+            }
+            let area = self.sub_project_area();
+            let action = (self.sub_projects.list).handle_key(&self.sub_projects.rows, key, &area);
+            if action != TreeAction::Ignored {
+                self.sub_project_action(action);
+                self.hook.damage_treeview();
+                return true;
+            }
+        }
         match (&mut self.renaming, key) {
             (None, KeySymbol::Char('d')) if modifiers == KeyModifiers::NONE => {
                 self.start_setting_directory();
@@ -995,7 +1148,7 @@ impl GroupApplet {
             (None, KeySymbol::Char('h'))
                 if modifiers == KeyModifiers::NONE && self.project.is_some() =>
             {
-                self.toggle_hierarchy();
+                self.toggle_sub_projects();
             }
             (None, KeySymbol::Char(key_char))
                 if modifiers == KeyModifiers::NONE
@@ -1082,11 +1235,16 @@ impl GroupApplet {
         let mut below = self.overview_options();
         let options = !below.is_empty();
         if !options {
-            // the new rows' line, then a project's hierarchy
+            // the new rows' line, then a project's sub-project list's header (the list is drawn below it)
             below.push((String::new(), text));
-            below.extend(self.hierarchy_rows());
+            below.extend(self.sub_project_header());
         }
-        let count = OPTIONS_ROW + below.len();
+        let list = if options {
+            0
+        } else {
+            self.sub_projects_shown()
+        };
+        let count = OPTIONS_ROW + below.len() + list;
         let rows = [
             (title, self.color.unwrap_or(text)),
             directory,
@@ -1121,6 +1279,7 @@ impl GroupApplet {
             .chain(self.options_scrollbar(width))
             .chain(self.overview_hover(width, count, options))
             .chain(rows)
+            .chain(self.sub_project_list(list))
             .chain(self.color_controls(width))
             .chain(self.zoom_view(size))
             .collect();
@@ -1129,6 +1288,17 @@ impl GroupApplet {
             Style::full_size(),
             rows,
         )
+    }
+
+    /// The sub-project list, if it shows (`shown` rows)
+    fn sub_project_list(&self, shown: usize) -> Vec<UITree> {
+        if shown == 0 {
+            return Vec::new();
+        }
+        let area = self.sub_project_area();
+        self.sub_projects
+            .list
+            .draw(&self.sub_projects.rows, &area, true)
     }
 
     /// The row of the selected icon or directory option
@@ -1602,7 +1772,7 @@ impl StandardApplet for GroupApplet {
             self.hook.damage_window();
         }
         self.holder.update_wl_focus();
-        self.update_hierarchy();
+        self.update_sub_projects();
     }
 
     /// `always_frame` may change `frames_itself`
