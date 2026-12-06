@@ -738,7 +738,13 @@ impl StandardApplet for LinkView {
                 ToView::Request(request) => self.hook.request(*request),
                 ToView::Damage(StateKind::Surface) => self.hook.damage_window(),
                 ToView::Damage(StateKind::Treeview) => {
-                    self.published = self.host.treeview.get();
+                    let published = self.host.treeview.get();
+                    // its window is drawn by it (eg a link closing takes the project from two screens to one),
+                    // and the project's surface may have been read before
+                    if published.screen_windows != self.published.screen_windows {
+                        self.hook.damage_window();
+                    }
+                    self.published = published;
                     let _ = self.host.to_host.send(ToHost::Read(StateKind::Treeview));
                     self.hook.damage_treeview();
                 }
