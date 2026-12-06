@@ -750,7 +750,7 @@ pub(super) struct DrawingSharedData<'a> {
     image_cache: &'a mut ImageCache,
     char_grid_cache: &'a mut CharGridCache,
     instances: &'a mut Instances,
-    text_renderers: &'a mut Vec<TextRenderer>,
+    text_renderers: &'a mut TextRenderers,
     /// Texts drawn so far this frame, each with its renderer in `text_renderers`
     texts_drawn: usize,
     // text_renderer: &'a mut glyphon::TextRenderer,
@@ -776,11 +776,63 @@ impl WgpuData {
 /// How many scenes text not drawn stays shaped (2 s at 60 Hz)
 const TEXT_KEPT_SCENES: u8 = 120;
 
+/// A text shaped by `TextCache`
+pub(super) struct Shaped {
+    buffer: glyphon::Buffer,
+    /// Unique per shaping, so a renderer can tell it has it prepared
+    id: u64,
+}
+
+/// How many frames the glyph atlas goes untrimmed, keeping every glyph prepared since in it
+const ATLAS_TRIMMED_EVERY: u32 = 120;
+
+/// One glyphon renderer (vertex buffer) per text in a frame, kept across frames. One whose text, place and bounds
+/// are unchanged isn't prepared again (preparing every text took most of a frame): its glyphs can't be evicted,
+/// since the atlas is only trimmed (which lets them go) in a frame preparing every text.
+#[derive(Default)]
+pub(super) struct TextRenderers {
+    /// By surface origin (as bits), as each monitor draws the scene at its own; with what each was prepared for, if still valid
+    by_origin: HashMap<[u32; 2], Vec<(TextRenderer, Option<PreparedText>)>>,
+    /// Frames since the atlas was trimmed
+    untrimmed: u32,
+}
+/// What a renderer was prepared for
+#[derive(PartialEq)]
+struct PreparedText {
+    shaped: u64,
+    left: f32,
+    top: f32,
+    scale: f32,
+    bounds: glyphon::TextBounds,
+    resolution: glyphon::Resolution,
+}
+impl TextRenderers {
+    /// Call before each frame
+    fn start_frame(&mut self, atlas: &mut glyphon::TextAtlas) {
+        self.untrimmed += 1;
+        if self.untrimmed >= ATLAS_TRIMMED_EVERY {
+            // lets glyphon evict glyphs not used since, else the atlas fills up
+            atlas.trim();
+            self.untrimmed = 0;
+            for (_, prepared) in self.by_origin.values_mut().flatten() {
+                *prepared = None;
+            }
+        }
+    }
+
+    /// Trims and prepares every text in the next frame
+    fn trim_next_frame(&mut self) {
+        self.untrimmed = ATLAS_TRIMMED_EVERY;
+    }
+}
+
 /// Text shaped in earlier frames, since shaping every frame took most of the frame (#98)
 pub(super) struct TextCache {
     /// With the scenes since it was drawn: kept for `TEXT_KEPT_SCENES`, so text that cycles
     /// (eg a spinner in a title) isn't shaped again each time
-    buffers: HashMap<Vec<(String, AttrsOwned)>, (glyphon::Buffer, u8)>,
+    buffers: HashMap<Vec<(String, AttrsOwned)>, (Shaped, u8)>,
+    /// Given to the next text shaped
+    next_id: u64,
     /// The font size they were shaped at
     size: f32,
     /// The font `Family::Monospace` resolves to. Asked by name, since cosmic-text
@@ -801,17 +853,14 @@ impl TextCache {
         log::info!("Monospace font: {monospace:?}");
         Self {
             buffers: HashMap::new(),
+            next_id: 0,
             size: font_size(),
             monospace,
         }
     }
 
     /// Shapes `text`, or reuses it from an earlier frame
-    fn get(
-        &mut self,
-        font_system: &mut FontSystem,
-        text: &[(String, AttrsOwned)],
-    ) -> &glyphon::Buffer {
+    fn get(&mut self, font_system: &mut FontSystem, text: &[(String, AttrsOwned)]) -> &Shaped {
         let size = font_size();
         let monospace = self.monospace.as_deref();
         fn with_monospace<'a>(
@@ -839,11 +888,16 @@ impl TextCache {
                 None,
             );
             buffer.shape_until_scroll(font_system, false);
-            self.buffers.insert(text.to_vec(), (buffer, 0));
+            self.next_id += 1;
+            let shaped = Shaped {
+                buffer,
+                id: self.next_id,
+            };
+            self.buffers.insert(text.to_vec(), (shaped, 0));
         }
-        let (buffer, undrawn_scenes) = self.buffers.get_mut(text).expect("inserted above");
+        let (shaped, undrawn_scenes) = self.buffers.get_mut(text).expect("inserted above");
         *undrawn_scenes = 0;
-        buffer
+        shaped
     }
 
     fn forget_undrawn(&mut self) {
@@ -1084,41 +1138,56 @@ impl DrawingSharedData<'_> {
         });
         let bounds = self.display_area_to_text_bounds(bounds);
         let [left, top] = self.shift(display_area_px);
-        let text_buffer = self.text_cache.get(self.font_system, text);
+        let shaped = self.text_cache.get(self.font_system, text);
 
-        // each text this frame has its own renderer (vertex buffer), kept for the next frames
-        if self.texts_drawn == self.text_renderers.len() {
-            self.text_renderers.push(TextRenderer::new(
-                self.atlas,
-                self.device,
-                MultisampleState::default(),
+        let renderers = self
+            .text_renderers
+            .by_origin
+            .entry(self.origin.map(f32::to_bits))
+            .or_default();
+        if self.texts_drawn == renderers.len() {
+            renderers.push((
+                TextRenderer::new(self.atlas, self.device, MultisampleState::default(), None),
                 None,
             ));
         }
-        let text_renderer = &mut self.text_renderers[self.texts_drawn];
+        let (text_renderer, prepared) = &mut renderers[self.texts_drawn];
         self.texts_drawn += 1;
 
-        // huge text (eg magnified) can fill the glyph atlas, since glyphon rasterizes a visible line's
-        // glyphs before cutting them to the bounds: skip it rather than crash
-        if let Err(err) = text_renderer.prepare(
-            self.device,
-            self.queue,
-            self.font_system,
-            self.atlas,
-            self.viewport,
-            [glyphon::TextArea {
-                buffer: text_buffer,
-                left,
-                top,
-                scale,
-                bounds,
-                default_color: glyphon::Color::rgb(255, 255, 255),
-                custom_glyphs: &[],
-            }],
-            self.swash_cache,
-        ) {
-            log::warn!("Text not drawn: {err}");
-            return;
+        let wanted = PreparedText {
+            shaped: shaped.id,
+            left,
+            top,
+            scale,
+            bounds,
+            resolution: self.viewport.resolution(),
+        };
+        if prepared.as_ref() != Some(&wanted) {
+            *prepared = None;
+            // huge text (eg magnified) can fill the glyph atlas, since glyphon rasterizes a visible line's
+            // glyphs before cutting them to the bounds: skip it rather than crash
+            if let Err(err) = text_renderer.prepare(
+                self.device,
+                self.queue,
+                self.font_system,
+                self.atlas,
+                self.viewport,
+                [glyphon::TextArea {
+                    buffer: &shaped.buffer,
+                    left,
+                    top,
+                    scale,
+                    bounds,
+                    default_color: glyphon::Color::rgb(255, 255, 255),
+                    custom_glyphs: &[],
+                }],
+                self.swash_cache,
+            ) {
+                log::warn!("Text not drawn: {err}");
+                self.text_renderers.trim_next_frame();
+                return;
+            }
+            *prepared = Some(wanted);
         }
 
         text_renderer
@@ -1741,6 +1810,7 @@ impl UIDisplay {
             ..
         } = wgpu_data;
         instances.prepare(device, content.elements.len());
+        text_renderers.start_frame(atlas);
         let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
 
         let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
@@ -1810,8 +1880,6 @@ impl UIDisplay {
             drawing_shared_data.draw_primitive_scene(content, [texture.width(), texture.height()]);
         }
         instances.upload(queue);
-        // lets glyphon evict glyphs this frame didn't use, else the atlas fills up
-        atlas.trim();
 
         let copy = capture
             .then(|| FrameCopy::start(device, &mut encoder, texture))

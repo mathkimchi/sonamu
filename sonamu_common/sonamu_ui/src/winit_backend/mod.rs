@@ -49,8 +49,7 @@ struct WgpuData {
     image_cache: rendering::ImageCache,
     char_grid_cache: rendering::CharGridCache,
     instances: rendering::Instances,
-    /// Reused across frames: one per text drawn in a frame
-    text_renderers: Vec<glyphon::TextRenderer>,
+    text_renderers: rendering::TextRenderers,
     // text_renderer: glyphon::TextRenderer,
     // text_buffer: glyphon::Buffer,
 
@@ -207,7 +206,7 @@ impl WgpuData {
             image_cache: rendering::ImageCache::default(),
             char_grid_cache: rendering::CharGridCache::default(),
             instances: rendering::Instances::default(),
-            text_renderers: Vec::new(),
+            text_renderers: rendering::TextRenderers::default(),
             // text_renderer,
             // text_buffer,
             rectangle_renderer,
