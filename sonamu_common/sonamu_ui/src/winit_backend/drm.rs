@@ -668,9 +668,11 @@ impl DrmDisplay {
     fn draw(&mut self) {
         if let Some(scene) = self.ui_content.get_if_dirty() {
             self.scene = scene;
-            self.unpresented = true;
-            // the last scene was drawn on every monitor by now (each draws once a vblank lets it)
-            self.renderer.forget_undrawn();
+            // forget what the last scene didn't draw, if it was drawn: one replaced while every monitor
+            // waited for a vblank drew nothing, so forgetting then would drop every text and image
+            if !std::mem::replace(&mut self.unpresented, true) {
+                self.renderer.forget_undrawn();
+            }
         }
         for output in &mut self.outputs {
             output.dirty = true;
