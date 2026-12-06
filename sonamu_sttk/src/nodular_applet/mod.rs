@@ -160,9 +160,10 @@ pub trait StandardApplet {
         Answer::Now(Err(tree))
     }
 
-    /// Its node was asked to close it (eg Ctrl+W on its node in the treeview).
+    /// Its node was asked to close it (eg Ctrl+W on its node in the treeview);
+    /// `with_children`: what it holds closes with it (Close with children).
     /// Returns whether it closes now; it may refuse, or close later.
-    fn close_requested(&mut self) -> bool {
+    fn close_requested(&mut self, _with_children: bool) -> bool {
         true
     }
 
@@ -531,8 +532,8 @@ impl AppletState {
             StandardEvent::SettingsChanged(settings) => {
                 self.settings_changed(&settings);
             }
-            StandardEvent::CloseRequest => {
-                if self.applet.close_requested() {
+            StandardEvent::CloseRequest { with_children } => {
+                if self.applet.close_requested(with_children) {
                     let _ = self.request_sender.send(NodeRequest::Close);
                 }
             }

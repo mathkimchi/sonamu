@@ -183,7 +183,8 @@ fn overview_rows() -> Rows {
 /// Its inner tree's root is a container (no main), so focus inside the group at its root (`[[group], []]`)
 /// can add children to the group, apart from focus on the group's node (`[[group]]`).
 ///
-/// Closing it (`CloseRequest`, eg Ctrl+W on its node) gives its contents back to its node, which they replace.
+/// Closing it (`CloseRequest`, eg Ctrl+W on its node) gives its contents back to its node, which they replace;
+/// closing it with children closes them too.
 ///
 /// While focus is at its inner root, it shows an overview instead of its panes: its name (`r` renames it), its directory (`d` sets it),
 /// and rows that add to it (`NEW_ROWS`: a project selector, group, terminal or browser).
@@ -1461,7 +1462,7 @@ impl StandardApplet for GroupApplet {
                 }
             }
             // handled by the applet's client
-            StandardEvent::CloseRequest
+            StandardEvent::CloseRequest { .. }
             // only the root and the status bar get these
             | StandardEvent::PinSideView(_)
             | StandardEvent::ActivateScreen(_)
@@ -1652,9 +1653,13 @@ impl StandardApplet for GroupApplet {
         Answer::Later
     }
 
-    /// A group closes into its contents
-    fn close_requested(&mut self) -> bool {
+    /// A group closes into its contents, or with them
+    fn close_requested(&mut self, with_children: bool) -> bool {
         if self.project.is_some() {
+            return true;
+        }
+        if with_children {
+            self.holder.tree.deactivate_all();
             return true;
         }
         self.holder.dissolve = true;

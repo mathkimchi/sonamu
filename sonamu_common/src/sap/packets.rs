@@ -244,7 +244,10 @@ pub enum StandardEvent {
     Highlighted(bool),
     // // Is a UI event already
     // Resize(DisplayContainerSize),
-    CloseRequest,
+    /// `with_children`: close what it holds too, instead of keeping it (eg a group dissolving)
+    CloseRequest {
+        with_children: bool,
+    },
     /// Its holder is about to drop it inactive: stop what it holds (eg the wl clients in its inner tree)
     Deactivate,
     /// The server read this state, so the client may publish a new value

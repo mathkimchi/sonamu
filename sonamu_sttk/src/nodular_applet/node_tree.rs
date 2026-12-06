@@ -1173,7 +1173,12 @@ impl NodeTree {
                 // its toplevel's destruction no longer closes the node
                 self.wl_surfaces.retain(|_, node_id| *node_id != id);
                 // a wl tile asks its client, without asking its node to close
-                self.send_event(id, StandardEvent::CloseRequest);
+                self.send_event(
+                    id,
+                    StandardEvent::CloseRequest {
+                        with_children: false,
+                    },
+                );
                 saved
             }
             Some(mut saved) => {
@@ -1211,7 +1216,9 @@ impl NodeTree {
                 && node.hibernated.is_none()
             {
                 main.send_event(if self.wl_surfaces.values().any(|&node_id| node_id == id) {
-                    StandardEvent::CloseRequest
+                    StandardEvent::CloseRequest {
+                        with_children: false,
+                    }
                 } else {
                     StandardEvent::Deactivate
                 });

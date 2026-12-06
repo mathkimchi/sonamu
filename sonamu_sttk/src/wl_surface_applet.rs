@@ -136,7 +136,7 @@ impl StandardApplet for WlSurfaceApplet {
     }
 
     /// Asks the client; the tile closes once it destroys its toplevel
-    fn close_requested(&mut self) -> bool {
+    fn close_requested(&mut self, _with_children: bool) -> bool {
         let _ = self
             .wl_request_queue
             .send((self.surface_id, WlSurfaceRequest::Close));

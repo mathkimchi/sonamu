@@ -446,7 +446,9 @@ impl AppletRunner {
             BarRequest::Restart => {
                 self.restart = true;
                 // the root saves the session, then quits
-                self.root_client.send_event(StandardEvent::CloseRequest);
+                self.root_client.send_event(StandardEvent::CloseRequest {
+                    with_children: false,
+                });
             }
         }
     }

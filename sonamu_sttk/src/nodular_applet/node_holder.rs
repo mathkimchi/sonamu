@@ -197,7 +197,7 @@ impl NodeHolder {
         self.tree.wake_focused();
         let (id, request) = self.tree.take_keybind_request()?;
         if matches!(request, NodeRequest::Close) {
-            self.request_close(id);
+            self.request_close(id, false);
             return None;
         }
         // a new child of a node holding its children: the keybind is done inside it, at its root
@@ -215,9 +215,10 @@ impl NodeHolder {
     }
 
     /// Asks the node's applet to close (eg a wl client may refuse); a node without one closes now
-    fn request_close(&mut self, id: NodeId) {
+    fn request_close(&mut self, id: NodeId, with_children: bool) {
         if self.tree.has_main(id) {
-            self.tree.send_event(id, StandardEvent::CloseRequest);
+            self.tree
+                .send_event(id, StandardEvent::CloseRequest { with_children });
         } else {
             self.handle_node_request(id, NodeRequest::Close);
         }
@@ -254,15 +255,13 @@ impl NodeHolder {
             return;
         }
         match action {
-            NodeAction::Close => self.request_close(id),
+            NodeAction::Close => self.request_close(id, false),
             NodeAction::CloseWithChildren => {
                 let subtree = self.tree.subtree(id);
                 history::group(subtree.iter().map(|&id| self.tree.uid(id)));
-                for id in subtree {
-                    // a node without a main closes right away, so a later one may be gone
-                    if self.tree.contains_node(id) {
-                        self.request_close(id);
-                    }
+                // children before their parents
+                for id in subtree.into_iter().rev() {
+                    self.request_close(id, true);
                 }
             }
             NodeAction::Deactivate => self.tree.deactivate(id),
@@ -541,7 +540,7 @@ impl NodeHolder {
             |holder: &mut Self, request| Ok((Value::Nil, holder.handle_node_request(id, request)));
         Some(match name {
             "close" => {
-                self.request_close(id);
+                self.request_close(id, false);
                 Ok((Value::Nil, None))
             }
             "focus" => request(self, NodeRequest::FocusSelf),

@@ -226,7 +226,7 @@ impl StandardApplet for CommandHubApplet {
             // looks the same either way
             StandardEvent::FocusChanged(_) | StandardEvent::Highlighted(_) => {}
             // nothing to ask about first
-            StandardEvent::CloseRequest => self.hook.close(),
+            StandardEvent::CloseRequest { .. } => self.hook.close(),
             // handled by the applet's client
             StandardEvent::DamageAck(_)
             | StandardEvent::Deactivate

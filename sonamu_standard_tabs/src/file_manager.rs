@@ -509,7 +509,9 @@ impl FileManagerApplet {
         if self.documents[index].wl.is_some() {
             self.documents[index]
                 .handle
-                .send_event(StandardEvent::CloseRequest);
+                .send_event(StandardEvent::CloseRequest {
+                    with_children: false,
+                });
         } else {
             self.remove_document(index);
         }
@@ -1101,13 +1103,15 @@ impl StandardApplet for FileManagerApplet {
     }
 
     /// Asks its wl clients (eg Zathura) to close too, since nothing else shows their windows
-    fn close_requested(&mut self) -> bool {
+    fn close_requested(&mut self, _with_children: bool) -> bool {
         for document in self
             .documents
             .iter()
             .filter(|document| document.wl.is_some())
         {
-            document.handle.send_event(StandardEvent::CloseRequest);
+            document.handle.send_event(StandardEvent::CloseRequest {
+                with_children: false,
+            });
         }
         true
     }
@@ -1116,7 +1120,9 @@ impl StandardApplet for FileManagerApplet {
     fn deactivate(&mut self) {
         for document in &self.documents {
             document.handle.send_event(match document.wl {
-                Some(_) => StandardEvent::CloseRequest,
+                Some(_) => StandardEvent::CloseRequest {
+                    with_children: false,
+                },
                 None => StandardEvent::Deactivate,
             });
         }

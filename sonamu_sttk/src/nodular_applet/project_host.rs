@@ -695,7 +695,7 @@ impl StandardApplet for LinkView {
     }
 
     /// Only this link closes; the project unloads with its last one
-    fn close_requested(&mut self) -> bool {
+    fn close_requested(&mut self, _with_children: bool) -> bool {
         true
     }
 

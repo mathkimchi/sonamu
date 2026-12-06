@@ -960,7 +960,7 @@ impl RootNodeApplet {
             // the treeview is drawn into the surface
             StandardEvent::DamageAck(StateKind::Treeview) => {}
             // the root can't close without ending everything
-            StandardEvent::CloseRequest => self.quit(),
+            StandardEvent::CloseRequest { .. } => self.quit(),
             // the root is never deactivated
             StandardEvent::Deactivate => {}
             StandardEvent::WlSurfaceRegistered(surface) => {
