@@ -54,6 +54,14 @@ struct History {
     revision: u64,
 }
 impl History {
+    /// The group the node's close joins, unless it was made too long ago
+    fn take_group(&mut self, uid: NodeUid) -> Option<u64> {
+        self.grouping
+            .remove(&uid)
+            .filter(|&(_, made)| made.elapsed() < GROUP_TIME)
+            .map(|(group, _)| group)
+    }
+
     fn touch(&mut self) {
         self.changed = true;
         self.revision += 1;
@@ -94,12 +102,7 @@ pub fn record(mut closed: Closed) {
         return;
     }
     let mut history = history();
-    closed.group = closed
-        .tree
-        .id
-        .and_then(|uid| history.grouping.remove(&uid))
-        .filter(|&(_, made)| made.elapsed() < GROUP_TIME)
-        .map(|(group, _)| group);
+    closed.group = closed.tree.id.and_then(|uid| history.take_group(uid));
     closed.id = history.next_id;
     history.next_id += 1;
     history.entries.push(closed);
