@@ -76,8 +76,9 @@ struct Node {
     inner_wl_focus: Option<WlSurfaceId>,
     /// Its main's inner tree is hidden in the treeview
     collapsed: bool,
-    /// The child focus was last on; shown by a container (no main) while it is focused itself
-    last_child: usize,
+    /// The child focus was last on (by id, so it survives siblings moving); shown by a container (no main) while
+    /// it is focused itself. Not always still a child (`NodeTree::remembered_child` checks).
+    last_child: Option<NodeId>,
     /// A restored wl client's tile (its main stands in) waiting for the client's toplevel
     awaiting: Option<AwaitedWl>,
     /// Hibernating: shown grey in the treeview
@@ -104,7 +105,7 @@ impl Node {
             size: None,
             inner_wl_focus: None,
             collapsed: false,
-            last_child: 0,
+            last_child: None,
             awaiting: None,
             inactive: false,
             hibernated: None,
@@ -868,18 +869,12 @@ impl NodeTree {
         };
         let parent = &mut self.nodes[parent_id];
         parent.children.swap(index, other);
-        // focus and last child follow their nodes
-        for slot in [&mut parent.last_child]
-            .into_iter()
-            .chain(match &mut parent.focus {
-                FocusIndex::Child(focused) => Some(focused),
-                _ => None,
-            })
-        {
-            if *slot == index {
-                *slot = other;
-            } else if *slot == other {
-                *slot = index;
+        // focus follows its node
+        if let FocusIndex::Child(focused) = &mut parent.focus {
+            if *focused == index {
+                *focused = other;
+            } else if *focused == other {
+                *focused = index;
             }
         }
         self.damaged = true;
@@ -897,9 +892,6 @@ impl NodeTree {
             FocusIndex::Child(focused) if focused > old_index => FocusIndex::Child(focused - 1),
             focus => focus,
         };
-        if old.last_child > old_index {
-            old.last_child -= 1;
-        }
         let (parent, index) = if side == ZoomSide::Below {
             let index = self
                 .remembered_child(target)
@@ -916,9 +908,6 @@ impl NodeTree {
             && *focused >= index
         {
             *focused += 1;
-        }
-        if new.children.len() > 1 && new.last_child >= index {
-            new.last_child += 1;
         }
         self.nodes[id].parent = Some(parent);
         self.damaged = true;
@@ -1042,7 +1031,7 @@ impl NodeTree {
             let index = self.child_index(parent, child);
             let parent_node = &mut self.nodes[parent];
             parent_node.focus = FocusIndex::Child(index);
-            parent_node.last_child = index;
+            parent_node.last_child = Some(child);
             child = parent;
         }
         self.damaged = true;
@@ -1097,15 +1086,11 @@ impl NodeTree {
         match position {
             SpawnPosition::InsertChild { child_index } if child_index < children.len() => {
                 children.insert(child_index, id);
-                // focus and last child stay on their nodes
-                let parent = &mut self.nodes[parent];
-                if let FocusIndex::Child(focused) = &mut parent.focus
+                // focus stays on its node
+                if let FocusIndex::Child(focused) = &mut self.nodes[parent].focus
                     && *focused >= child_index
                 {
                     *focused += 1;
-                }
-                if parent.last_child >= child_index {
-                    parent.last_child += 1;
                 }
             }
             _ => children.push(id),
@@ -2237,9 +2222,7 @@ impl NodeTree {
             // the focus is on this node itself (its own `focus` may point to another screen's)
             FocusIndex::Child(index) if id != focus => Some(node.children[index]),
             // a container has nothing of its own to show
-            _ if node.main.is_none() && !node.children.is_empty() => {
-                Some(node.children[node.last_child.min(node.children.len() - 1)])
-            }
+            _ if node.main.is_none() => self.remembered_child(id),
             _ => None,
         }
     }
@@ -2831,12 +2814,12 @@ impl NodeTree {
         Some(if anim.out { progress } else { 1.0 - progress })
     }
 
-    /// The child focus was last under
+    /// The child focus was last under, else (it left, or focus never was under one) the first
     fn remembered_child(&self, id: NodeId) -> Option<NodeId> {
         let node = &self.nodes[id];
-        node.children
-            .get(node.last_child.min(node.children.len().saturating_sub(1)))
-            .copied()
+        node.last_child
+            .filter(|child| node.children.contains(child))
+            .or_else(|| node.children.first().copied())
     }
 
     /// The zoom-out view's center: where focus last was below the focused node, else its remembered child
@@ -3070,7 +3053,7 @@ impl NodeTree {
         while child != focused
             && let Some(parent) = self.nodes[child].parent
         {
-            self.nodes[parent].last_child = self.child_index(parent, child);
+            self.nodes[parent].last_child = Some(child);
             child = parent;
         }
         self.damaged = true;
