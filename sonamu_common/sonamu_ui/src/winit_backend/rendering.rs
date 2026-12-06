@@ -761,6 +761,14 @@ pub(super) struct DrawingSharedData<'a> {
     _surface_config: &'a SurfaceConfiguration,
     /// The surface's top left in scene px, for showing part of a larger scene (eg one monitor of several)
     origin: [f32; 2],
+    /// Bound in `render_pass`, if one of ours
+    pipeline: Option<Pipeline>,
+}
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Pipeline {
+    Rect,
+    Image,
+    CharGrid,
 }
 
 impl WgpuData {
@@ -1073,17 +1081,28 @@ impl DrawingSharedData<'_> {
         ]
     }
 
+    /// Binds `pipeline` and the large triangle, unless bound already (each bind costs the driver a state flush)
+    fn use_pipeline(&mut self, pipeline: Pipeline) {
+        if self.pipeline == Some(pipeline) {
+            return;
+        }
+        self.pipeline = Some(pipeline);
+        self.render_pass.set_pipeline(match pipeline {
+            Pipeline::Rect => &self.rectangle_renderer.render_pipeline,
+            Pipeline::Image => &self.image_renderer.render_pipeline,
+            Pipeline::CharGrid => &self.char_grid_renderer.render_pipeline,
+        });
+        self.render_pass
+            .set_vertex_buffer(0, self.vertex_buffer.slice(..));
+    }
+
     fn draw_rect(
         &mut self,
         round_rect: &RoundRect,
         display_area_px: DisplayAreaPx,
         clip: Option<Clip>,
     ) {
-        self.render_pass
-            .set_pipeline(&self.rectangle_renderer.render_pipeline);
-        // these buffers are how we pass data to the gpu
-        self.render_pass
-            .set_vertex_buffer(0, self.vertex_buffer.slice(..));
+        self.use_pipeline(Pipeline::Rect);
 
         let instance = RoundRectInstance {
             // this currently takes in top left
@@ -1193,6 +1212,8 @@ impl DrawingSharedData<'_> {
         text_renderer
             .render(self.atlas, self.viewport, &mut self.render_pass)
             .unwrap();
+        // glyphon bound its own
+        self.pipeline = None;
 
         // // FIXME: doesn't work with space
         // dt.draw_text(
@@ -1235,19 +1256,13 @@ impl DrawingSharedData<'_> {
         // NOTE: rn, the area is just auto-computed from the bounds,
         // TODO: let apps customize bounds
 
-        self.render_pass
-            .set_pipeline(&self.char_grid_renderer.render_pipeline);
+        self.use_pipeline(Pipeline::CharGrid);
 
         let width = char_grid.width() as u32;
         let height = char_grid.height() as u32;
 
         // load the actual char grid info as if it was a texture where each pixel is a char
         self.load_char_grid_to_tex(char_grid);
-
-        // these buffers are how we pass data to the gpu
-        // pass in the large triangle
-        self.render_pass
-            .set_vertex_buffer(0, self.vertex_buffer.slice(..));
 
         // set instance buffer
         {
@@ -1452,8 +1467,7 @@ impl DrawingSharedData<'_> {
         clip: Option<Clip>,
         opaque: bool,
     ) {
-        self.render_pass
-            .set_pipeline(&self.image_renderer.render_pipeline);
+        self.use_pipeline(Pipeline::Image);
 
         // set bind group (which holds the image texture)
         {
@@ -1474,11 +1488,6 @@ impl DrawingSharedData<'_> {
             self.render_pass
                 .set_bind_group(0, Some(&diffuse_bind_group), &[]);
         }
-
-        // these buffers are how we pass data to the gpu
-        // pass in the large triangle
-        self.render_pass
-            .set_vertex_buffer(0, self.vertex_buffer.slice(..));
 
         ImageInstance::set_instance_buffer(self, display_area_px, clip, opaque);
 
@@ -1881,6 +1890,7 @@ impl UIDisplay {
                 queue,
                 _surface_config: surface_config,
                 origin: origin.map(|coord| coord as f32),
+                pipeline: None,
                 // text_renderer,
                 // text_buffer,
             };
