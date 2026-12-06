@@ -328,6 +328,8 @@ pub enum NodeRequest {
     AddWlSurface(NewWlSurface),
     /// An applet to open the applet didn't take (`StandardApplet::take_open`), as a child of its node
     Open(OpenApplet),
+    /// Like `Open`, but right after the applet's node (eg Super+Shift+P)
+    OpenSibling(OpenApplet),
     /// Asks for the working directory of the tree the applet is in, answered with `StandardEvent::Directory`
     GetDirectory,
     /// Starts the saved wl client in the applet's node, in place of the applet (eg a prompt to restore it)

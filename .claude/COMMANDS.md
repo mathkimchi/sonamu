@@ -23,7 +23,7 @@ Emacs-like: every action is a named command; keybinds, hub, buffer line and sock
 
 ## API
 
-- `Node`: `close`, `focus`, `add_child(applet, args?)`, `swap_sibling`, `toggle_half`, `wrap_group`, `parent`, `children`, `inner` (group tree root), `type`, `title`, `cast(name)`; unknown keys → applet command. `<type>.from_node(n)`.
+- `Node`: `close`, `focus`, `add_child(applet, args?)`, `add_sibling(applet, args?)` (right after it), `swap_sibling`, `toggle_half`, `wrap_group`, `parent`, `children`, `inner` (group tree root), `type`, `title`, `cast(name)`; unknown keys → applet command. `<type>.from_node(n)`.
 - `context.focus()`, `context.root()`; `process.spawn`, `process.output(prog, args?, dir?, fn?)`; `clipboard.copy/paste`; `sonamu.open/reload_settings/quit/reset/bar_layout`; `sonamu.traverse(kind, n?)` (root command, like the keybind); `help(name?)` (`describe`: tools, `HELP` lines, node methods, applet commands); `sonamu.complete(text)` (signed completions); `sonamu.config` (`Settings` userdata): settings as fields, eg `sonamu.config.border.width = 5` (`set_setting`: edits `settings.json` via `settings_file` like the settings editor: checked, defaults removed; the watcher reloads; fails for a settings program); objects are nested `Settings`, `tostring` gives JSON; Tab lists the defaults' and user's keys; `sonamu.definitions()` types it from the defaults.
 - Applets: `CommandHub` `clear/set_title/open`; `file_manager` `root/selected/open`; `code_editor` `path/text/save`; `wl_surface` `app_id/pid`.
 

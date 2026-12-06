@@ -916,7 +916,8 @@ sonamu.quit()
 sonamu.reset()                 a fresh Luau state
 sonamu.messages(): string      prints and errors of init.luau, bindings and hooks (the last shows at the bottom)
 sonamu.definitions(): string   luau-lsp definitions of all this, eg `sonamu-msg eval 'sonamu.definitions()'`
-Node: close() focus() add_child(applet, {args}?): Node swap_sibling(offset) toggle_half() wrap_group()
+Node: close() focus() add_child(applet, {args}?): Node add_sibling(applet, {args}?): Node (right after it)
+      swap_sibling(offset) toggle_half() wrap_group()
       parent(): Node? children(): {Node} type(): string title(): string cast(type): Node?
       inner(): Node? (the root of a group's own tree)
       (also <type>.from_node(n), eg file_manager.from_node(n): typed in sonamu.definitions())
@@ -933,6 +934,7 @@ const NODE_METHODS: &str = "\
     function close(self): ()
     function focus(self): ()
     function add_child(self, applet: string, args: {string}?): Node
+    function add_sibling(self, applet: string, args: {string}?): Node
     function swap_sibling(self, offset: number): ()
     function toggle_half(self): ()
     function wrap_group(self): ()
@@ -1421,7 +1423,9 @@ fn resolve(lua: &Lua, chain: &str) -> Option<Resolved> {
                 let uid = node.borrow::<Node>().ok()?.0;
                 Resolved::Value(to_lua(lua, command::inner(uid, &cancelled).ok()?).ok()?)
             }
-            (Some(_), Some(':'), true) if name == "add_child" => Resolved::Node,
+            (Some(_), Some(':'), true) if name == "add_child" || name == "add_sibling" => {
+                Resolved::Node
+            }
             _ => return None,
         });
         if end == rest.len() {

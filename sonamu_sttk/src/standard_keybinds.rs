@@ -185,6 +185,10 @@ pub const KEYBIND_COMMANDS: &[CommandSpec] = &[
         args: ArgKind::None,
     },
     CommandSpec {
+        name: "projects_sibling",
+        args: ArgKind::None,
+    },
+    CommandSpec {
         name: "toggle_half",
         args: ArgKind::None,
     },
@@ -240,6 +244,10 @@ impl KeybindCommand {
                 applet: applet.clone(),
                 args: Vec::new(),
             }),
+            ("add_sibling", [Value::String(applet)]) => NodeRequest::OpenSibling(OpenApplet {
+                applet: applet.clone(),
+                args: Vec::new(),
+            }),
             _ => return None,
         })
     }
@@ -291,6 +299,10 @@ pub fn standard_keybind(ui_event: &UIEvent) -> Option<KeybindCommand> {
         // the project manager, where new things go (#112)
         "projects" => KeybindCommand {
             name: "add_child".to_owned(),
+            args: vec![Value::String(project_manager::SPAWNER.to_owned())],
+        },
+        "projects_sibling" => KeybindCommand {
+            name: "add_sibling".to_owned(),
             args: vec![Value::String(project_manager::SPAWNER.to_owned())],
         },
         "quit" | "wrap_group" | "close" | "toggle_half" | "spawn" | "spawn_sibling"

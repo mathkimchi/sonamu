@@ -1328,6 +1328,7 @@ impl StandardApplet for FileManagerApplet {
             | NodeRequest::RunSibling(_)
             | NodeRequest::AddWlSurface(_)
             | NodeRequest::Open(_)
+            | NodeRequest::OpenSibling(_)
             | NodeRequest::FocusSelf) => {
                 self.hook.request(request);
             }

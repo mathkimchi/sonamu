@@ -368,10 +368,11 @@ pub fn number_arg(args: &[Value], index: usize) -> Result<f64, String> {
 pub const RESTORE_CLOSED: &str = "restore_closed";
 
 /// The node commands every node has (`Node` methods in scripts); an applet's can't use these names
-pub const NODE_COMMANDS: [&str; 13] = [
+pub const NODE_COMMANDS: [&str; 14] = [
     "close",
     "focus",
     "add_child",
+    "add_sibling",
     "swap_sibling",
     "toggle_half",
     "wrap_group",
@@ -388,9 +389,8 @@ pub const NODE_COMMANDS: [&str; 13] = [
 pub fn node_effect(name: &str) -> Option<Effect> {
     Some(match name {
         "parent" | "children" | "type" | "title" => Effect::Read,
-        "focus" | "add_child" | "swap_sibling" | "toggle_half" | "wrap_group" | RESTORE_CLOSED => {
-            Effect::Modify
-        }
+        "focus" | "add_child" | "add_sibling" | "swap_sibling" | "toggle_half" | "wrap_group"
+        | RESTORE_CLOSED => Effect::Modify,
         "close" | "quit" => Effect::Destructive,
         "spawn" | "spawn_sibling" => Effect::Spawn,
         _ => return None,

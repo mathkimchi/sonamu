@@ -318,12 +318,18 @@ impl NodeHolder {
     }
 
     /// As the node's last child, focused inside. It's in this tree's directory unless `args` say otherwise.
-    fn open_under(&mut self, parent: NodeId, OpenApplet { applet, args }: &OpenApplet) {
+    fn open_under(&mut self, parent: NodeId, open: &OpenApplet) {
+        self.open_at(parent, false, open);
+    }
+
+    /// As the node's last child or (`sibling`) right after it, focused inside
+    fn open_at(&mut self, id: NodeId, sibling: bool, OpenApplet { applet, args }: &OpenApplet) {
         let args: Vec<&str> = args.iter().map(String::as_str).collect();
         let Some(initializer) = self.initializer(applet, &args) else {
             return;
         };
-        if let Some(new) = self.tree.add_child(parent, initializer) {
+        let (parent, position) = self.tree.spawn_target(id, sibling);
+        if let Some(new) = self.tree.add_child_at(parent, position, initializer) {
             self.tree.focus(new, true);
         }
     }
@@ -555,18 +561,19 @@ impl NodeHolder {
                     self.handle_node_request(restored, NodeRequest::FocusSelf),
                 ))
             })(),
-            "add_child" => (|| {
+            "add_child" | "add_sibling" => (|| {
                 let applet = command::string_arg(args, 0)?;
                 let applet_args = command::strings_arg(args, 1)?;
                 let applet_args: Vec<&str> = applet_args.iter().map(String::as_str).collect();
                 let initializer = self
                     .initializer(applet, &applet_args)
                     .ok_or_else(|| format!("no applet {applet} for {applet_args:?}"))?;
-                let child = self
+                let (parent, position) = self.tree.spawn_target(id, name == "add_sibling");
+                let new = self
                     .tree
-                    .add_child(id, initializer)
-                    .ok_or("couldn't add the child")?;
-                Ok((Value::Node(self.tree.uid(child)), None))
+                    .add_child_at(parent, position, initializer)
+                    .ok_or("couldn't add it")?;
+                Ok((Value::Node(self.tree.uid(new)), None))
             })(),
             "swap_sibling" => command::number_arg(args, 0)
                 .and_then(|offset| request(self, NodeRequest::SwapSibling(offset as isize))),
@@ -699,6 +706,10 @@ impl NodeHolder {
                     self.wl_target = Some(self.tree.spawn_target(id, true));
                 }
             }
+            NodeRequest::OpenSibling(open) if self.group && id == self.tree.root() => {
+                return Some(NodeRequest::OpenSibling(open));
+            }
+            NodeRequest::OpenSibling(open) => self.open_at(id, true, &open),
             NodeRequest::AddWlSurface(surface) => self.tree.add_wl_surface(id, surface),
             NodeRequest::Open(open) => self.open_under(id, &open),
             NodeRequest::GetDirectory => self
