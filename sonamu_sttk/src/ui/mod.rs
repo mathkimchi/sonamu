@@ -79,17 +79,12 @@ pub const INDENT: f32 = 32.0;
 
 /// One run of text in one color
 pub fn text(text: impl Into<String>, color: Color) -> UIElement {
-    UIElement::Text(vec![(text.into(), UIElement::glyphon_attr(color))])
+    UIElement::Text(vec![(text.into(), color)])
 }
 
 /// Runs of text, each in its color
 pub fn spans(spans: impl IntoIterator<Item = (String, Color)>) -> UIElement {
-    UIElement::Text(
-        spans
-            .into_iter()
-            .map(|(text, color)| (text, UIElement::glyphon_attr(color)))
-            .collect(),
-    )
+    UIElement::Text(spans.into_iter().collect())
 }
 
 /// `element` over a container of `size`, `pad` in from each side (eg a message filling an applet)
@@ -128,14 +123,9 @@ pub fn char_width() -> f32 {
     font_size() * 0.6
 }
 
-/// Character cells `text` takes: Nerd Font icons (private use areas, from the symbols font) are about 1.5 wide, so 2
+/// Character cells `text` takes, as drawn (`sonamu_ui::text::columns`)
 pub fn columns(text: &str) -> usize {
-    text.chars()
-        .map(|c| match u32::from(c) {
-            0xe000..=0xf8ff | 0xf0000.. => 2,
-            _ => 1,
-        })
-        .sum()
+    sonamu_ui::text::columns(text)
 }
 
 /// The width of `text` in the monospace font (at least)

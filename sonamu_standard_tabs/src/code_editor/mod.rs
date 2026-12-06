@@ -471,24 +471,6 @@ impl StandardApplet for CodeEditorApplet {
             Style::full_size(),
             std::iter::once(content).chain(bar).collect(),
         )
-
-        // UIElement::Text(vec![
-        //     (
-        //         self.buffer.slice(..self.cursor).to_string(),
-        //         UIElement::glyphon_attr(Color::WHITE),
-        //     ),
-        //     (
-        //         self.buffer.char(self.cursor).to_string(),
-        //         // TODO: right now, this changes fg color,
-        //         // glyphon doesn't do bg so I'll have to deal w that manually later
-        //         // might even need to do glyph rendering manually bruh (i'm cryng)
-        //         UIElement::glyphon_attr(cursor_color),
-        //     ),
-        //     (
-        //         self.buffer.slice((self.cursor + 1)..).to_string(),
-        //         UIElement::glyphon_attr(Color::WHITE),
-        //     ),
-        // ])
     }
 
     fn settings_changed(&mut self, settings: &Settings) {

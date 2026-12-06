@@ -81,10 +81,3 @@ impl serde::Serialize for Color {
         serializer.serialize_str(&format!("#{:08x}", self.to_rgba_u32()))
     }
 }
-#[cfg(feature = "winit_backend")]
-impl From<Color> for glyphon::Color {
-    /// TODO: figure out most idiomatic way of dealing with these references for copy-able types.
-    fn from(value: Color) -> Self {
-        Self(value.to_argb_u32())
-    }
-}

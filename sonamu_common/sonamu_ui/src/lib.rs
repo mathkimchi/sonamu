@@ -4,6 +4,7 @@ pub mod dmabuf;
 pub mod mipmaps;
 pub mod profile;
 pub mod task_logger;
+pub mod text;
 pub mod touchpad_tap;
 pub mod ui_element;
 

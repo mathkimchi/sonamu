@@ -1,18 +1,17 @@
 //! An agnostic_backend to replace the wayland_backend.
 //!
-//! A bulk of this code originates from [Glyphon's hello world](https://github.com/grovesNL/glyphon/blob/main/examples/hello-world.rs)
-//! as well as the old wayland_backend.
+//! Parts originate from the old wayland_backend.
 
 use crate::{
     display_units::DisplayContainerSize,
     ui_element::{Cursor, CursorAreas, PrimitiveScene},
     winit_backend::{
-        rendering::{CharGridRenderer, ImageRenderer, RectangleRenderer, Vertex},
+        rendering::{ImageRenderer, RectangleRenderer, Vertex},
+        text::TextRenderer,
         ui_event::{KeyModifiers, UIEvent},
     },
 };
 use calloop::channel::Sender;
-use glyphon::{FontSystem, SwashCache, TextAtlas};
 use smithay::reexports::winit::{
     event_loop::EventLoopProxy, platform::wayland::EventLoopBuilderExtWayland as _, window::Window,
 };
@@ -26,6 +25,7 @@ use wgpu::{
 pub mod drm;
 pub mod layout;
 mod rendering;
+mod text;
 pub mod ui_event;
 mod winit_impls;
 
@@ -40,23 +40,13 @@ struct WgpuData {
     /// Its format is the one drawn in
     surface_config: SurfaceConfiguration,
 
-    // for glyphon font demo
-    font_system: FontSystem,
-    swash_cache: SwashCache,
-    viewport: glyphon::Viewport,
-    atlas: TextAtlas,
-    text_cache: rendering::TextCache,
     image_cache: rendering::ImageCache,
-    char_grid_cache: rendering::CharGridCache,
     instances: rendering::Instances,
-    text_renderers: rendering::TextRenderers,
-    // text_renderer: glyphon::TextRenderer,
-    // text_buffer: glyphon::Buffer,
 
-    // for wgpu
     rectangle_renderer: RectangleRenderer,
     image_renderer: ImageRenderer,
-    char_grid_renderer: CharGridRenderer,
+    /// Text and char grids
+    text_renderer: TextRenderer,
 
     vertex_buffer: wgpu::Buffer,
 
@@ -129,36 +119,9 @@ impl WgpuData {
         device: wgpu::Device,
         queue: wgpu::Queue,
     ) -> Self {
-        let swapchain_format = surface_config.format;
-        // Set up text renderer
-        let font_system = FontSystem::new();
-        let text_cache = rendering::TextCache::new(&font_system);
-        let swash_cache = SwashCache::new();
-        let cache = glyphon::Cache::new(&device);
-        let viewport = glyphon::Viewport::new(&device, &cache);
-        let atlas = TextAtlas::new(&device, &queue, &cache, swapchain_format);
-        // let text_renderer =
-        //     TextRenderer::new(&mut atlas, &device, MultisampleState::default(), None);
-        // let mut text_buffer = glyphon::Buffer::new(&mut font_system, Metrics::new(12.0, 12.0));
-
-        // let physical_width = (physical_size.width as f64 * scale_factor) as f32;
-        // let physical_height = (physical_size.height as f64 * scale_factor) as f32;
-
-        // text_buffer.set_size(
-        //     &mut font_system,
-        //     Some(physical_width),
-        //     Some(physical_height),
-        // );
-        // text_buffer.set_text(&mut font_system,
-        //     "Hello world! 👋\nThis is rendered with 🦅 glyphon 🦁\nThe text below should be partially clipped.\na b c d e f g h i j k l m n o p q r s t u v w x y z",
-        // &Attrs::new().family(Family::Monospace), Shaping::Advanced,None,);
-        // text_buffer.shape_until_scroll(&mut font_system, false);
-
-        // Set up gpu pipeline
-
         let rectangle_renderer = RectangleRenderer::new(&device, &surface_config);
         let image_renderer = ImageRenderer::new(&device, &surface_config);
-        let char_grid_renderer = CharGridRenderer::new(&device, &surface_config, &queue);
+        let text_renderer = TextRenderer::new(&device, surface_config.format);
 
         let vertex_buffer = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
             label: Some("Vertex Buffer"),
@@ -202,20 +165,11 @@ impl WgpuData {
             queue,
             surface,
             surface_config,
-            font_system,
-            swash_cache,
-            viewport,
-            atlas,
-            text_cache,
             image_cache: rendering::ImageCache::default(),
-            char_grid_cache: rendering::CharGridCache::default(),
             instances: rendering::Instances::default(),
-            text_renderers: rendering::TextRenderers::default(),
-            // text_renderer,
-            // text_buffer,
             rectangle_renderer,
             image_renderer,
-            char_grid_renderer,
+            text_renderer,
             vertex_buffer,
             profile: crate::profile::Profile::new("renderer"),
             gpu_timer,
@@ -227,7 +181,6 @@ impl WgpuData {
 }
 
 /// Data needed to connect to winit.
-/// It comes from https://github.com/grovesNL/glyphon/blob/main/examples/hello-world.rs
 pub struct WinitData {
     wgpu_data: WgpuData,
 

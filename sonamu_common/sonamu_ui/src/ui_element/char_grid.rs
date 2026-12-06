@@ -5,8 +5,7 @@ use crate::{
 };
 use std::sync::atomic::{AtomicU32, Ordering};
 
-/// 0 and 1 are planned to be bold and italic
-/// 2 is cursor line
+/// Bits: 0 bold, 1 italic, 2 cursor line, 3 underline
 #[repr(C)]
 #[derive(
     Copy,
@@ -24,7 +23,14 @@ use std::sync::atomic::{AtomicU32, Ordering};
 pub struct CharCellStyle(pub u32);
 impl CharCellStyle {
     pub const UNSTYLED: Self = Self(0);
+    pub const BOLD: Self = Self(1 << 0);
+    pub const ITALIC: Self = Self(1 << 1);
     pub const CURSOR_LINE: Self = Self(1 << 2);
+    pub const UNDERLINE: Self = Self(1 << 3);
+
+    pub const fn contains(self, other: Self) -> bool {
+        self.0 & other.0 == other.0
+    }
 }
 /// For me, add makes more sense than bitwise OR
 impl std::ops::BitOr for CharCellStyle {

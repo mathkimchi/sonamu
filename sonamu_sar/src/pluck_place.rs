@@ -123,7 +123,7 @@ impl AppletRunner {
         let settings = sonamu_common::settings::get();
         let Color([red, green, blue, _]) = settings.palette.raised(10);
         let text = UITree::leaf_styled(
-            UIElement::Text(vec![(label, UIElement::glyphon_attr(settings.palette.fg))]),
+            UIElement::Text(vec![(label, settings.palette.fg)]),
             Style::absolute([GHOST_PADDING, GHOST_PADDING], [size[0], font_size]),
         );
         Some(UITree::new_styled(

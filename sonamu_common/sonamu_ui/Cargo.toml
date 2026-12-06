@@ -15,16 +15,18 @@ serde = { workspace = true }
 # serde_json = { workspace = true }
 
 # just for winit backend
-glyphon = "^0.11"
 wgpu.workspace = true
 smithay.workspace = true
 # importing dmabufs into wgpu
 ash = "0.38"
 # pollster.workspace = true
 bytemuck = { version = "^1.25.0", features = ["derive"] }
-ttf-parser = "0.18"                                       # is what msdf uses
-msdfgen = "^0.2.1"
-dejavu = "^2.37.0"
+# text: fonts found, glyphs rasterized, packed in an atlas; widths
+fontdb = "^0.24"
+swash = "^0.2.10"
+etagere = "^0.3"
+unicode-width = "^0.2"
+dejavu = "^2.37.0"                                        # embedded fallback font
 # cursor themes for the drm backend
 xcursor = "^0.3"
 

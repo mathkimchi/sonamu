@@ -16,7 +16,7 @@ Runner-only unless noted; the tree doesn't know about these.
 - Fullscreen (#121, `SmithayState::fullscreen`): covers its screen (overlay layers above), gets the mouse, until it stops or focus leaves its tile (`focus_wl_keyboard`).
 - Floating (#148, `smithay/floating.rs`): toplevels with a parent or min == max size. Centered on the pointer's screen, over layers, focused like a layer surface (`layer_focus`). Super+left drag moves (`floating_drag_mouse`, `super_held`).
 - Pinch (#152, DRM): to the wl pointer focus (`AppletRunner::pinch`, `zwp_pointer_gestures_v1`); with none, to the root as `UIEvent::Pinch` (`NodeTree::zoom_pinch`). Swipes/holds aren't forwarded.
-- Magnifier: Ctrl+Super+scroll sets `magnification`; `redraw_ui` wraps the scene in `UIElement::Scaled` around the pointer (input not remapped). DRM cursor scales (`cursor_scale`). Huge text overflowing glyphon's atlas is skipped.
+- Magnifier: Ctrl+Super+scroll sets `magnification`; `redraw_ui` wraps the scene in `UIElement::Scaled` around the pointer (input not remapped). DRM cursor scales (`cursor_scale`). Glyphs above `MAX_GLYPH_EM` are scaled up, not rasterized bigger.
 - No Xwayland of its own (xwayland-satellite via `startup` + `env.DISPLAY`). Launched programs get setting `env` (defaults prefer Wayland; exported to D-Bus on tty) and `WAYLAND_DISPLAY` from `SONAMU_WAYLAND_DISPLAY` (`connect_wl_client`; not in Sonamu's own env, `AppletRunner::run`).
 - Gotcha: a client whose buffer fills (eg resize flood) is dropped with only `ConnectionClosed` in the log.
 
