@@ -193,7 +193,8 @@ pub struct GroupApplet {
     hook: AppletContext,
     /// The node each embedded applet (its contents' mains) is the main of
     nodes: Rc<RefCell<HashMap<EmbeddedId, NodeId>>>,
-    /// Its contents were given back, so its tree is empty
+    /// Its contents were given back, so its tree is empty, without even a root: anything reading the tree checks
+    /// this first (calls and publishes still come until its node is replaced)
     dissolved: bool,
     /// A stored project's work space (#112): its node is a link, closing it closes it
     project: Option<ProjectId>,
@@ -1566,6 +1567,9 @@ impl StandardApplet for GroupApplet {
 
     /// Its panes are framed by its own tree, unless it leaves a lone one unframed; the overview isn't
     fn screen_frames_itself(&self) -> Vec<bool> {
+        if self.dissolved {
+            return Vec::new();
+        }
         (0..self.holder.tree.screen_count())
             .map(|screen| !self.at_root_on(screen) && self.holder.tree.frames_panes(screen))
             .collect()
@@ -1581,6 +1585,9 @@ impl StandardApplet for GroupApplet {
     }
 
     fn screen_focus_uids(&self) -> Vec<Vec<NodeUid>> {
+        if self.dissolved {
+            return Vec::new();
+        }
         (0..self.holder.tree.screen_count())
             .map(|screen| self.holder.tree.screen_focus_uids(screen))
             .collect()
@@ -1739,6 +1746,10 @@ impl StandardApplet for GroupApplet {
 
     /// From a main of its contents
     fn handle_node_call(&mut self, call: NodeCall) {
+        if self.dissolved {
+            let _ = call.reply.send(Err("its group dissolved".to_string()));
+            return;
+        }
         // its inner root and its node are one row, so the root's parent is its node's: asked of its own world, on
         // a thread, since that world may be busy
         let tree = &self.holder.tree;
@@ -1759,6 +1770,9 @@ impl StandardApplet for GroupApplet {
     }
 
     fn command(&mut self, name: &str, _args: Vec<Value>) -> CommandResult {
+        if self.dissolved {
+            return Err("dissolved".to_string());
+        }
         match name {
             // its tree's focus, for `command::focus`
             command::INNER_FOCUS => {
