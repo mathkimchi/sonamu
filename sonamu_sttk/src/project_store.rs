@@ -15,6 +15,12 @@ use std::{
 
 /// `$SONAMU_PROJECTS` (set but empty: none), else `$XDG_DATA_HOME/sonamu/projects` (`~/.local/share` by default)
 pub fn projects_path() -> Option<PathBuf> {
+    // tests never touch the real store
+    if cfg!(test) {
+        return Some(
+            std::env::temp_dir().join(format!("sonamu-test-projects-{}", std::process::id())),
+        );
+    }
     if let Some(path) = std::env::var_os("SONAMU_PROJECTS") {
         return (!path.is_empty()).then(|| path.into());
     }

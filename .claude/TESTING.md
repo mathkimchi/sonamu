@@ -11,3 +11,4 @@
 - Sonamu strips the dev shell's `LD_LIBRARY_PATH` from clients (`connect_wl_client`, #153), so test apps the way Sonamu launches them: via `startup`.
 - Tray: a small zbus program serving `StatusNotifierItem` + `dbusmenu` in the same `dbus-run-session`.
 - Real session log: `~/.local/state/sonamu.log`. Fuzz: `root_node_applet::tests::swipes_keep_every_tab`.
+- In-process tests (`root_node_applet::tests`) run the real tree on a calloop loop; their project store is a temp dir (`projects_path` under `cfg(test)`). Links: `closing_one_link_keeps_the_other`.

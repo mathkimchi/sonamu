@@ -3016,6 +3016,83 @@ mod tests {
         assert_eq!(tree.screen_focus_path(1), inner(2));
     }
 
+    /// Closing one of two links to a project with Super+W on its overview leaves the other working (#112)
+    #[test]
+    fn closing_one_link_keeps_the_other() {
+        use crate::nodular_applet::project_link;
+        let project: ProjectId = "00000000000000c1".parse().unwrap();
+        let link = || SavedTree {
+            main: Some(project_link::saved(
+                project,
+                Some(container(Some("project"), vec![tab("0", Vec::new())])),
+            )),
+            ..SavedTree::default()
+        };
+        let mut registry =
+            BTreeMap::from([("tab".to_string(), Box::new(TabSpawner) as AppletSpawner)]);
+        project_link::register(&mut registry);
+        let mut event_loop = EventLoop::<RootNodeApplet>::try_new().unwrap();
+        let (world, _calls) = calloop::channel::channel();
+        let (request_sender, _requests) = calloop::channel::channel();
+        let mut root = RootNodeApplet::new(
+            GroupApplet::restorer(container(Some("p"), vec![link(), link()])),
+            registry,
+            Saving::default(),
+            SharedState::new(StateKind::Surface, UITree::leaf(UIElement::Nothing)),
+            request_sender,
+            &event_loop.handle(),
+            world,
+        );
+        let inner =
+            |steps: &[usize]| WorldTreePath(steps.iter().map(|&i| Step::Inner(i)).collect());
+        send(
+            &mut event_loop,
+            &mut root,
+            StandardEvent::Screens(named(&[("A", [0, 0, 800, 600])])),
+        );
+        // the first link's overview
+        send(
+            &mut event_loop,
+            &mut root,
+            StandardEvent::Focus(inner(&[0])),
+        );
+        pump(&mut event_loop, &mut root, 200);
+        let super_w = |pressed| {
+            StandardEvent::UIEvent(UIEvent::Key {
+                symbol: Some(KeySymbol::Char('w')),
+                modifiers: KeyModifiers::LOGO,
+                raw_keycode: 17,
+                pressed,
+            })
+        };
+        send(&mut event_loop, &mut root, super_w(true));
+        send(&mut event_loop, &mut root, super_w(false));
+        pump(&mut event_loop, &mut root, 300);
+
+        // only the other link is left, not the project's contents in the closed one's place
+        let saved = root.holder.tree.save();
+        let Some(SavedApplet::Spawner {
+            inner: Some(world), ..
+        }) = &saved.main
+        else {
+            panic!("the root's group isn't saved: {saved:?}");
+        };
+        let mains: Vec<_> = world
+            .children
+            .iter()
+            .map(|child| child.main.as_ref().and_then(project_link::target))
+            .collect();
+        assert_eq!(mains, [Some(project)]);
+        // and it still works: focus goes inside it
+        send(
+            &mut event_loop,
+            &mut root,
+            StandardEvent::Focus(inner(&[0, 0])),
+        );
+        pump(&mut event_loop, &mut root, 200);
+        assert_eq!(root.holder.tree.screen_focus_path(0), inner(&[0, 0]));
+    }
+
     /// Groups' colors reach the root's treeview rows through the groups holding them (#76)
     #[test]
     fn group_colors_in_treeview() {
