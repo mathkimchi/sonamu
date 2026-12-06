@@ -7,7 +7,7 @@ use crate::{
     display_units::{DisplayAreaPx, DisplayContainerSize, ToPx},
     dmabuf,
     touchpad_tap::{self, TapFilter},
-    ui_element::{Cursor, CursorIcon, PrimitiveScene, RoundRect, UIPrimitiveElement},
+    ui_element::{Clip, Cursor, CursorIcon, PrimitiveScene, RoundRect, UIPrimitiveElement},
     ui_event::{
         KeyModifiers, KeySymbol, MouseEvent, MouseEventKind, PinchPhase, SwipePhase, UIEvent,
     },
@@ -691,7 +691,11 @@ impl DrmDisplay {
         {
             return;
         }
-        let mut scene = self.scene_with_cursor().into_owned();
+        // drawn over the scene for this draw only (cloning the scene each draw was costly)
+        let scene_len = self.scene.elements.len();
+        if let Some(cursor) = self.cursor_element() {
+            self.scene.elements.push(cursor);
+        }
         // software brightness: black over the monitor, cursor and all
         for output in &self.outputs {
             let level = self
@@ -702,7 +706,7 @@ impl DrmDisplay {
             if level < 1.0 {
                 let [x, y] = output.origin.map(u32::cast_signed);
                 let [width, height] = output.monitor.size.map(u32::cast_signed);
-                scene.elements.push((
+                self.scene.elements.push((
                     UIPrimitiveElement::RoundRect(RoundRect {
                         corner_radius: 0.0,
                         border_width: 0.0,
@@ -720,7 +724,7 @@ impl DrmDisplay {
             }
             // a capture is of the wl output, ie the main (first) monitor
             let capture = self.capture && index == 0;
-            match output.draw(&mut self.renderer, &scene, capture) {
+            match output.draw(&mut self.renderer, &self.scene, capture) {
                 Ok(captured) => {
                     if capture {
                         self.capture = false;
@@ -732,6 +736,7 @@ impl DrmDisplay {
                 Err(err) => log::warn!("Couldn't draw on {:?}: {err}", output.connector),
             }
         }
+        self.scene.elements.truncate(scene_len);
         if std::mem::take(&mut self.unpresented) {
             let _ = self
                 .display_notification_queue
@@ -751,8 +756,8 @@ impl DrmDisplay {
         self.draw_outputs();
     }
 
-    /// The scene, with the cursor drawn in (a software cursor) unless hidden
-    fn scene_with_cursor(&mut self) -> std::borrow::Cow<'_, PrimitiveScene> {
+    /// The cursor to draw over the scene (a software cursor), unless hidden
+    fn cursor_element(&mut self) -> Option<(UIPrimitiveElement, DisplayAreaPx, Option<Clip>)> {
         let cursor = self
             .scene
             .cursors
@@ -760,7 +765,7 @@ impl DrmDisplay {
             .cloned()
             .unwrap_or(Cursor::Named(CursorIcon::Default));
         if cursor == Cursor::Hidden {
-            std::borrow::Cow::Borrowed(&self.scene)
+            None
         } else {
             if self
                 .cursor_image
@@ -770,11 +775,9 @@ impl DrmDisplay {
                 let image = self.load_cursor(&cursor);
                 self.cursor_image = Some((cursor, image));
             }
-            // software cursor
-            let mut scene = self.scene.clone();
             let [x, y] = self.pointer.map(|value| value as i32);
-            let scaled = |value: u32| (value as f32 * scene.cursor_scale).round() as i32;
-            scene.elements.push(
+            let scaled = |value: u32| (value as f32 * self.scene.cursor_scale).round() as i32;
+            Some(
                 match self
                     .cursor_image
                     .as_ref()
@@ -807,8 +810,7 @@ impl DrmDisplay {
                         None,
                     ),
                 },
-            );
-            std::borrow::Cow::Owned(scene)
+            )
         }
     }
 
