@@ -47,6 +47,7 @@ struct WgpuData {
     atlas: TextAtlas,
     text_cache: rendering::TextCache,
     image_cache: rendering::ImageCache,
+    char_grid_cache: rendering::CharGridCache,
     instances: rendering::Instances,
     /// Reused across frames: one per text drawn in a frame
     text_renderers: Vec<glyphon::TextRenderer>,
@@ -204,6 +205,7 @@ impl WgpuData {
             atlas,
             text_cache,
             image_cache: rendering::ImageCache::default(),
+            char_grid_cache: rendering::CharGridCache::default(),
             instances: rendering::Instances::default(),
             text_renderers: Vec::new(),
             // text_renderer,
