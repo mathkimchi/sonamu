@@ -269,6 +269,10 @@ impl Host {
             for view in &host.views {
                 view.send(ToView::Damage(kind));
             }
+            // no view reads it, so it's read now: the project keeps publishing (eg its latest, for unload's save)
+            if host.views.is_empty() {
+                host.handle(ToHost::Read(kind));
+            }
             return;
         }
         let view = host.active.and_then(|id| host.view(id));
