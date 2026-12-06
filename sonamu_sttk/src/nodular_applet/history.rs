@@ -364,4 +364,25 @@ mod tests {
         assert_eq!(ids(&take_at(&mut entries, 1)), [4]);
         assert_eq!(ids(&entries), [2, 5]);
     }
+
+    /// A close joins a fresh group once; a refused one closing later is on its own
+    #[test]
+    fn take_group_ignores_old_groups() {
+        let [fresh, old] = [(); 2].map(|()| NodeUid::new());
+        let now = Instant::now();
+        let mut history = History {
+            entries: Vec::new(),
+            pending: BTreeMap::new(),
+            next_id: 1,
+            grouping: BTreeMap::from([
+                (fresh, (1, now)),
+                (old, (2, now.checked_sub(GROUP_TIME * 2).unwrap())),
+            ]),
+            changed: false,
+            revision: 0,
+        };
+        assert_eq!(history.take_group(fresh), Some(1));
+        assert_eq!(history.take_group(fresh), None);
+        assert_eq!(history.take_group(old), None);
+    }
 }
