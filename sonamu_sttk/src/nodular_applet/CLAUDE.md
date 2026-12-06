@@ -14,6 +14,12 @@
 - Pluck/place moves ownership: `ClientHandle::detach` → `DetachedTree { main, wl_surface, children, uid, awaiting, hibernated }` → `DetachedClient::attach` (queued requests replay). The structural node plucks itself if its applet has nothing pluckable; place adds as last child if the applet can't. Structural plucks run after the event batch (`to_pluck`): calloop panics detaching the dispatcher currently dispatching. A fast drag can drop before its pluck ends: `RootNodeApplet::last_drop` re-resolves the drop by node.
 - Generic `StandardApplet` hooks: `pluck`/`place` (`Answer::Later` to answer afterwards), `close_requested(with_children)` (default close; wl asks client; group dissolves, or with children stops its contents and closes), `take_wl_surface` (default gives it back → node's child), `update` (after each batch), `is_traversing`, `node_action`.
 
+## Closing
+
+- Close: the node closes itself; its children go to its parent. A node holding inner children chooses: keep them (hand them to its parent, eg a group dissolves) or close with them.
+- Close with children: a standalone node closes itself and its owner closes its children too, children first. A node holding inner children just closes itself; they go with it.
+- Link: either close only severs it (like detaching): its project's contents aren't closed, other links to the project are unaffected. The project unloads after its last link goes (reference count).
+
 ## Groups (`nodular_applet/group_applet.rs`)
 
 - A plain `StandardApplet` holding a `NodeHolder`; nothing above knows it's a group. Its tree's root is a container (no main, the group's name) and *is* the group's row.
