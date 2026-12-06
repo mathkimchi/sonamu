@@ -77,8 +77,9 @@ pub struct NodeHolder {
     pub directory: Option<std::path::PathBuf>,
     /// For `NodeAction::Spawn` (eg a file manager)
     applet_spawners: AppletSpawnerRegistry,
-    /// Where the next new wl surface goes, for a program `NodeAction::Spawn` started
-    wl_target: Option<(NodeId, SpawnPosition)>,
+    /// Where the next new wl surface goes, for a program `NodeAction::Spawn` started: under the node, or
+    /// (`true`) right after it. By node, not index, as its siblings may change before the window comes.
+    wl_target: Option<(NodeId, bool)>,
 
     /// At most one at a time, since the holder's node sends one at a time
     pending: Option<Pending>,
@@ -286,7 +287,7 @@ impl NodeHolder {
                     browser()
                 };
                 if self.run(&program) {
-                    self.wl_target = Some((parent, position));
+                    self.wl_target = Some((id, sibling));
                 }
                 return;
             }
@@ -412,11 +413,12 @@ impl NodeHolder {
             return;
         };
         let surface = *surface;
-        if let Some((parent, position)) = self
+        if let Some((id, sibling)) = self
             .wl_target
             .take()
-            .filter(|&(parent, _)| self.tree.contains_node(parent))
+            .filter(|&(id, _)| self.tree.contains_node(id))
         {
+            let (parent, position) = self.tree.spawn_target(id, sibling);
             self.tree.add_wl_surface_at(parent, position, surface);
             return;
         }
@@ -705,7 +707,7 @@ impl NodeHolder {
             }
             NodeRequest::RunSibling(program) => {
                 if self.run(&program) {
-                    self.wl_target = Some(self.tree.spawn_target(id, true));
+                    self.wl_target = Some((id, true));
                 }
             }
             NodeRequest::OpenSibling(open) if self.group && id == self.tree.root() => {
