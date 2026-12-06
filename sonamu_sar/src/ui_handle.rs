@@ -156,9 +156,12 @@ impl UIHandle {
             } else {
                 UIDisplay::run_display
             };
-            thread::spawn(move || {
-                run_display(is_running, tx, ui_content, gpu, &proxy_tx, notification_tx);
-            });
+            thread::Builder::new()
+                .name("display".to_string())
+                .spawn(move || {
+                    run_display(is_running, tx, ui_content, gpu, &proxy_tx, notification_tx);
+                })
+                .expect("can spawn the display thread");
 
             dbg!("Started UI thread");
         }

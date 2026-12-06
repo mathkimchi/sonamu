@@ -26,21 +26,25 @@ static NOTIFICATION: Replacing = Replacing::new();
 
 /// Checks the batteries on a thread for as long as the process runs
 pub fn watch() {
-    thread::spawn(|| {
-        // the lowest threshold warned about since it last charged
-        let mut warned = None;
-        loop {
-            if let Some((capacity, discharging)) = read() {
-                ON_BATTERY.store(discharging, Ordering::Relaxed);
-                let warning = warning(capacity, discharging, warned);
-                if let Some(threshold) = warning.filter(|&threshold| Some(threshold) != warned) {
-                    notify(capacity, threshold);
+    let spawned = thread::Builder::new()
+        .name("battery".to_string())
+        .spawn(|| {
+            // the lowest threshold warned about since it last charged
+            let mut warned = None;
+            loop {
+                if let Some((capacity, discharging)) = read() {
+                    ON_BATTERY.store(discharging, Ordering::Relaxed);
+                    let warning = warning(capacity, discharging, warned);
+                    if let Some(threshold) = warning.filter(|&threshold| Some(threshold) != warned)
+                    {
+                        notify(capacity, threshold);
+                    }
+                    warned = warning;
                 }
-                warned = warning;
+                thread::sleep(CHECK_INTERVAL);
             }
-            thread::sleep(CHECK_INTERVAL);
-        }
-    });
+        });
+    spawned.expect("can spawn the battery thread");
 }
 
 /// The lowest threshold `capacity` is at or under while discharging, or the one already warned about if lower

@@ -51,9 +51,13 @@ impl ClientHandle {
             on_request,
         );
 
-        thread::spawn(|| {
-            client_initializer.init(surface, treeview, event_rx, request_tx);
-        });
+        // named for profiling (`top -H`, perf)
+        thread::Builder::new()
+            .name("applet".to_string())
+            .spawn(|| {
+                client_initializer.init(surface, treeview, event_rx, request_tx);
+            })
+            .expect("can spawn the applet's thread");
 
         handle
     }

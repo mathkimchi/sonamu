@@ -119,21 +119,24 @@ impl System {
         {
             let snapshot = Arc::clone(&snapshot);
             let want_processes = Arc::clone(&want_processes);
-            thread::spawn(move || {
-                // not from a test run in a window
-                if sonamu_common::ON_TTY.load(Ordering::Relaxed) {
-                    set_profile(PROFILES[0]);
-                }
-                let mut reader = Reader {
-                    profiles: profiles_proxy(),
-                    ..Reader::default()
-                };
-                loop {
-                    let read = reader.read(want_processes.load(Ordering::Relaxed));
-                    *snapshot.lock().unwrap() = read;
-                    thread::sleep(INTERVAL);
-                }
-            });
+            let spawned = thread::Builder::new()
+                .name("bar readings".to_string())
+                .spawn(move || {
+                    // not from a test run in a window
+                    if sonamu_common::ON_TTY.load(Ordering::Relaxed) {
+                        set_profile(PROFILES[0]);
+                    }
+                    let mut reader = Reader {
+                        profiles: profiles_proxy(),
+                        ..Reader::default()
+                    };
+                    loop {
+                        let read = reader.read(want_processes.load(Ordering::Relaxed));
+                        *snapshot.lock().unwrap() = read;
+                        thread::sleep(INTERVAL);
+                    }
+                });
+            spawned.expect("can spawn the bar's readings thread");
         }
         Self {
             snapshot,
