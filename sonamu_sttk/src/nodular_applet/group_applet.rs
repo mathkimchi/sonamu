@@ -1759,6 +1759,11 @@ impl StandardApplet for GroupApplet {
         if self.dissolved {
             return;
         }
+        // a project's work space is shared by its links: closing its root closes only the link used last
+        if self.holder.dissolve && self.project.is_some() {
+            self.holder.dissolve = false;
+            self.hook.request(NodeRequest::Close);
+        }
         if self.holder.dissolve {
             let contents = self.holder.tree.detach_all();
             self.hook.request(NodeRequest::Unwrap(contents));
