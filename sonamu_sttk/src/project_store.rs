@@ -459,4 +459,41 @@ mod tests {
         assert_eq!(store.load_tree(), tree);
         assert!(store.trash(&mut tree, b, true).is_err());
     }
+
+    /// A move takes the subtree along, among siblings or into another; never into itself
+    #[test]
+    fn moves_keep_subtrees() {
+        let [a, b, c, d] = [1, 2, 3, 4].map(ProjectId);
+        let node = |id, children| ProjectTree { id, children };
+        let mut tree = node(
+            ProjectId::ROOT,
+            vec![node(a, vec![leaf(b)]), leaf(c), leaf(d)],
+        );
+        let ids = |tree: &ProjectTree| {
+            tree.children
+                .iter()
+                .map(|child| child.id)
+                .collect::<Vec<_>>()
+        };
+
+        assert!(tree.move_to(a, d, Place::After));
+        assert_eq!(ids(&tree), [c, d, a]);
+        assert_eq!(ids(&tree.children[2]), [b]);
+        assert!(tree.move_to(a, c, Place::Before));
+        assert_eq!(ids(&tree), [a, c, d]);
+        assert!(tree.move_to(d, b, Place::Inside));
+        assert_eq!(ids(tree.find(b).unwrap()), [d]);
+        assert!(tree.move_to(b, c, Place::Before));
+        assert_eq!(ids(&tree), [a, b, c]);
+        assert_eq!(ids(&tree.children[0]), []);
+
+        let unchanged = tree.clone();
+        assert!(!tree.move_to(b, d, Place::Inside));
+        assert!(!tree.move_to(b, d, Place::After));
+        assert!(!tree.move_to(b, b, Place::Before));
+        assert!(!tree.move_to(ProjectId::ROOT, a, Place::Inside));
+        assert!(!tree.move_to(a, ProjectId::ROOT, Place::Before));
+        assert!(!tree.move_to(ProjectId(9), a, Place::Inside));
+        assert_eq!(tree, unchanged);
+    }
 }

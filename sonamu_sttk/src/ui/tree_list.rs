@@ -753,6 +753,84 @@ mod tests {
         );
     }
 
+    fn pointer(
+        list: &mut TreeList<usize>,
+        rows: &[TreeRow<usize>],
+        kind: MouseEventKind,
+        [x, row]: [f32; 2],
+    ) -> TreeAction<usize> {
+        let event = MouseEvent {
+            position: [f64::from(x), f64::from(row * row_height())],
+            kind,
+            time_msec: None,
+        };
+        list.handle_mouse(rows, &event, &area(10))
+    }
+
+    fn release() -> MouseEventKind {
+        MouseEventKind::Button {
+            button: BTN_LEFT,
+            pressed: false,
+        }
+    }
+
+    /// A drag drops onto the row under the pointer, at its zone; a click on the selected row opens it on release
+    #[test]
+    fn drags() {
+        let rows = rows(&[0, 1, 0]);
+        let mut list = TreeList::new(true);
+        list.draggable = true;
+        let area = area(10);
+        assert_eq!(
+            press(&mut list, &rows, &area, [200.0, 0.0]),
+            TreeAction::Moved
+        );
+        assert_eq!(
+            pointer(&mut list, &rows, MouseEventKind::Motion, [200.0, 2.1]),
+            TreeAction::Moved
+        );
+        assert_eq!(list.dragged(), Some(&0));
+        assert_eq!(
+            pointer(&mut list, &rows, release(), [200.0, 2.1]),
+            TreeAction::Drop {
+                dragged: 0,
+                onto: 2,
+                zone: DropZone::Top
+            }
+        );
+        assert_eq!(list.dragged(), None);
+
+        // onto itself: nothing
+        press(&mut list, &rows, &area, [200.0, 1.0]);
+        pointer(&mut list, &rows, MouseEventKind::Motion, [300.0, 1.5]);
+        assert_eq!(
+            pointer(&mut list, &rows, release(), [300.0, 1.5]),
+            TreeAction::Moved
+        );
+
+        // a click: the press selects, the release of a press on the selected row opens it
+        assert_eq!(
+            press(&mut list, &rows, &area, [200.0, 2.0]),
+            TreeAction::Moved
+        );
+        assert_eq!(
+            pointer(&mut list, &rows, release(), [200.0, 2.5]),
+            TreeAction::Ignored
+        );
+        press(&mut list, &rows, &area, [200.0, 2.0]);
+        assert_eq!(
+            pointer(&mut list, &rows, release(), [200.0, 2.5]),
+            TreeAction::Open(2)
+        );
+    }
+
+    #[test]
+    fn drop_zones() {
+        assert_eq!(DropZone::at(0.1), DropZone::Top);
+        assert_eq!(DropZone::at(0.5), DropZone::Middle);
+        assert_eq!(DropZone::at(0.9), DropZone::Bottom);
+    }
+
     #[test]
     fn wheel_scrolls() {
         let rows = rows(&[0; 20]);
