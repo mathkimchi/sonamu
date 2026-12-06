@@ -17,7 +17,7 @@ use sonamu_common::{
 use sonamu_ui::{
     PointerGrab,
     display_units::{DisplayAreaPx, DisplayContainerSize},
-    ui_element::{PrimitiveScene, Style, UIElement, UITree},
+    ui_element::{PrimitiveScene, SceneLayout, Style, UIElement, UITree},
     ui_event::{KeyModifiers, KeySymbol, MouseEvent, MouseEventKind, PinchPhase, UIEvent},
     winit_backend::{ScreenArea, layout::Placement},
 };
@@ -78,6 +78,13 @@ pub struct AppletRunner {
     pinch_to_root: bool,
     /// How much the whole window is magnified around the pointer (Ctrl+Super+scroll, like KDE's zoom); 1: off
     magnification: f32,
+    /// The last content and size laid out, reused while they're unchanged (eg a client's new buffer)
+    layout: Option<(UITree, DisplayContainerSize, SceneLayout)>,
+    /// The root's and the bar's last published trees, fetched when `*_damaged`
+    root_surface: UITree,
+    bar_surface: UITree,
+    root_damaged: bool,
+    bar_damaged: bool,
 }
 impl AppletRunner {
     fn new(
@@ -133,6 +140,11 @@ impl AppletRunner {
             is_keybind,
             pinch_to_root: false,
             magnification: 1.0,
+            layout: None,
+            root_surface: UITree::leaf(UIElement::Nothing),
+            bar_surface: UITree::leaf(UIElement::Nothing),
+            root_damaged: true,
+            bar_damaged: true,
         }
     }
 
@@ -421,6 +433,7 @@ impl AppletRunner {
     fn handle_bar_request(&mut self, request: BarRequest) {
         match request {
             BarRequest::Standard(StandardRequest::Damage(StateKind::Surface)) => {
+                self.bar_damaged = true;
                 self.needs_redraw = true;
             }
             BarRequest::Standard(request) => {
@@ -681,6 +694,7 @@ impl AppletRunner {
     pub(crate) fn handle_client_request(&mut self, request: StandardRequest) {
         match request {
             StandardRequest::Damage(StateKind::Surface) => {
+                self.root_damaged = true;
                 self.needs_redraw = true;
             }
             // the root draws its treeview into its surface
@@ -749,6 +763,57 @@ impl AppletRunner {
     }
 
     fn redraw_ui(&mut self) {
+        // fetched (and acked) only once published
+        if std::mem::take(&mut self.root_damaged) {
+            self.root_surface = self.root_client.get_surface();
+            self.layout = None;
+        }
+        if std::mem::take(&mut self.bar_damaged) {
+            self.bar_surface = self.bar_client.get_surface();
+            self.layout = None;
+        }
+        // laid out again only if changed, compared without the root's and bar's (big) trees
+        let placeholder = || UITree::leaf(UIElement::Nothing);
+        let key = self.content(placeholder(), placeholder());
+        if self
+            .layout
+            .as_ref()
+            .is_none_or(|(laid_out, size, _)| *size != self.window_size || *laid_out != key)
+        {
+            let content = self.content(self.root_surface.clone(), self.bar_surface.clone());
+            let layout = SceneLayout::new(&content, self.window_size);
+            self.layout = Some((key, self.window_size, layout));
+        }
+        let (_, _, layout) = self.layout.as_ref().expect("laid out above");
+        let mut scene = layout.fill(|surface_id| {
+            // NOTE: currently only handles subsurfaces being the wl surfaces
+            let wl_surface_id = WlSurfaceId::from_u64(surface_id);
+            self.smithay_state
+                .get_wl_surface_as_element(
+                    wl_surface_id,
+                    &self.ui_handle.device,
+                    &self.ui_handle.queue,
+                )
+                .unwrap_or_else(|| {
+                    UITree::leaf(UIElement::Backgrounded(sonamu_ui::color::Color::RED))
+                })
+        });
+        // where the tiles are laid out, which the pointer's position is in
+        let tile_areas: Vec<_> = scene
+            .subsurface_areas
+            .iter()
+            .map(|&(surface_id, area)| (WlSurfaceId::from_u64(surface_id), self.unmagnified(area)))
+            .collect();
+        self.smithay_state.set_tile_areas(tile_areas.into_iter());
+        scene.cursor_scale = self.magnification;
+        self.ui_handle.set_ui_content(scene);
+        if self.smithay_state.wants_capture() {
+            self.ui_handle.capture();
+        }
+    }
+
+    /// Everything drawn, with `root` and `bar` as the root's and the bar's trees
+    fn content(&mut self, root: UITree, bar: UITree) -> UITree {
         // background and bottom layers, the root's content in the area left by the exclusive zones
         // (or a fullscreen toplevel over the whole window instead of them),
         // then top (unless fullscreen) and overlay layers, floating toplevels, then what's plucked
@@ -777,7 +842,7 @@ impl AppletRunner {
                             self.window_size.height as f32,
                         ],
                     ),
-                    vec![self.root_client.get_surface()],
+                    vec![root],
                 ));
                 // over the root, under top layers (like one): it draws itself atop each screen
                 layers.push(UITree::new_container_styled(
@@ -788,7 +853,7 @@ impl AppletRunner {
                             self.window_size.height as f32,
                         ],
                     ),
-                    vec![self.bar_client.get_surface()],
+                    vec![bar],
                 ));
                 layers
             };
@@ -812,34 +877,11 @@ impl AppletRunner {
                 .floating_elements(&self.ui_handle.device, &self.ui_handle.queue),
         );
         layers.extend(self.plucked_ghost());
-        let mut content = UITree::new_container(layers);
+        let content = UITree::new_container(layers);
         if self.magnification > 1.0 {
-            content = self.magnified(content);
-        }
-        let mut scene = PrimitiveScene::from_ui_tree(content, self.window_size, |surface_id| {
-            // NOTE: currently only handles subsurfaces being the wl surfaces
-            let wl_surface_id = WlSurfaceId::from_u64(surface_id);
-            self.smithay_state
-                .get_wl_surface_as_element(
-                    wl_surface_id,
-                    &self.ui_handle.device,
-                    &self.ui_handle.queue,
-                )
-                .unwrap_or_else(|| {
-                    UITree::leaf(UIElement::Backgrounded(sonamu_ui::color::Color::RED))
-                })
-        });
-        // where the tiles are laid out, which the pointer's position is in
-        let tile_areas: Vec<_> = scene
-            .subsurface_areas
-            .iter()
-            .map(|&(surface_id, area)| (WlSurfaceId::from_u64(surface_id), self.unmagnified(area)))
-            .collect();
-        self.smithay_state.set_tile_areas(tile_areas.into_iter());
-        scene.cursor_scale = self.magnification;
-        self.ui_handle.set_ui_content(scene);
-        if self.smithay_state.wants_capture() {
-            self.ui_handle.capture();
+            self.magnified(content)
+        } else {
+            content
         }
     }
 }

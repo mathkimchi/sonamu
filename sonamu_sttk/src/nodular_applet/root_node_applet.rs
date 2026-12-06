@@ -2808,7 +2808,7 @@ mod tests {
                 pump(&mut event_loop, &mut root, rng.below(2) * 100);
                 // as the runner draws it
                 PrimitiveScene::from_ui_tree(
-                    surface.get(),
+                    &surface.get(),
                     DisplayContainerSize::new(5120, 1600),
                     |_| UITree::leaf(UIElement::Nothing),
                 );

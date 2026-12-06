@@ -3,6 +3,7 @@ use crate::{
     display_units::{DisplayArea, DisplayAreaPx, DisplayContainerSize, ToPx},
 };
 pub use smithay::reexports::winit::cursor::CursorIcon;
+use std::collections::HashMap;
 use std::sync::{
     Arc,
     atomic::{AtomicU64, Ordering},
@@ -283,31 +284,39 @@ impl PrimitiveScene {
     */
 
     /// Adds `ui_tree` into `taffy` with each node's `UIElement` and cursor as its context.
-    /// Subsurfaces are resolved here: the returned tree becomes the subsurface node's child.
+    /// A subsurface node gets an empty child standing in for its content (`SceneLayout::fill`), put in `holes`.
     fn build_taffy_tree(
         taffy: &mut taffy::TaffyTree<NodeContext>,
-        ui_tree: UITree,
-        subsurfaces: &impl Fn(u64) -> UITree,
+        ui_tree: &UITree,
+        holes: &mut HashMap<taffy::NodeId, u64>,
     ) -> taffy::NodeId {
         let UITree {
             node,
             style,
             cursor,
-            mut children,
+            children,
         } = ui_tree;
 
-        if let UIElement::Subsurface(surface_id) = node {
-            children.push(subsurfaces(surface_id));
-        }
-
-        let child_ids: Vec<_> = children
-            .into_iter()
-            .map(|child| Self::build_taffy_tree(taffy, child, subsurfaces))
+        let mut child_ids: Vec<_> = children
+            .iter()
+            .map(|child| Self::build_taffy_tree(taffy, child, holes))
             .collect();
+        if let &UIElement::Subsurface(surface_id) = node {
+            // laid out like a client's content, which only has absolutely placed children
+            let placeholder = UITree::new(
+                UIElement::Nothing,
+                vec![UITree::leaf_styled(
+                    UIElement::Nothing,
+                    Style::absolute([0.0; 2], [0.0; 2]),
+                )],
+            );
+            let id = Self::build_taffy_tree(taffy, &placeholder, holes);
+            holes.insert(id, surface_id);
+            child_ids.push(id);
+        }
+        let (node, cursor) = (node.clone(), cursor.clone());
 
-        let node_id = taffy
-            .new_with_children((&style).into(), &child_ids)
-            .unwrap();
+        let node_id = taffy.new_with_children(style.into(), &child_ids).unwrap();
         taffy
             .set_node_context(node_id, Some((node, cursor)))
             .unwrap();
@@ -324,12 +333,21 @@ impl PrimitiveScene {
         parent_location: taffy::Point<f32>,
         clip: Option<Clip>,
         transform: Transform,
+        holes: &mut Holes,
     ) {
         let layout = *taffy.layout(node_id).unwrap();
         let location = taffy::Point {
             x: parent_location.x + layout.location.x,
             y: parent_location.y + layout.location.y,
         };
+        let origin = Origin {
+            location,
+            clip,
+            transform,
+        };
+        if holes.take(node_id, self, layout.size, origin) {
+            return;
+        }
         let [left, top] = transform.apply([location.x, location.y]);
         let area = DisplayAreaPx::from_f32(
             left,
@@ -392,7 +410,31 @@ impl PrimitiveScene {
         let style = taffy.style(node_id).unwrap();
         // a node with an explicit size is a box: its children can't draw outside it
         let is_box = !style.size.width.is_auto() && !style.size.height.is_auto();
-        let child_clip = match &primitive {
+        let child_clip = Self::child_clip(primitive.as_ref(), area, clip, is_box);
+        if let Some(primitive) = primitive {
+            self.elements.push((primitive, area, clip));
+        }
+
+        for child_id in taffy.children(node_id).unwrap() {
+            self.add_taffy_node(
+                taffy,
+                child_id,
+                location,
+                child_clip,
+                child_transform,
+                holes,
+            );
+        }
+    }
+
+    /// The clip of a node's children: cut to its rounded inside, or to it if it's a box
+    fn child_clip(
+        primitive: Option<&UIPrimitiveElement>,
+        area: DisplayAreaPx,
+        clip: Option<Clip>,
+        is_box: bool,
+    ) -> Option<Clip> {
+        match primitive {
             Some(UIPrimitiveElement::RoundRect(rect)) if rect.corner_radius > 0.0 => {
                 let width = rect.border_width.to_px().cast_signed();
                 let DisplayAreaPx([[left, top], [right, bot]]) = area;
@@ -416,31 +458,32 @@ impl PrimitiveScene {
                 },
             }),
             _ => clip,
-        };
-        if let Some(primitive) = primitive {
-            self.elements.push((primitive, area, clip));
-        }
-
-        for child_id in taffy.children(node_id).unwrap() {
-            self.add_taffy_node(taffy, child_id, location, child_clip, child_transform);
         }
     }
 
     pub fn from_ui_tree(
-        content: UITree,
+        content: &UITree,
         screen_size: DisplayContainerSize,
         subsurfaces: impl Fn(u64) -> UITree,
     ) -> Self {
-        // TODO: keep the taffy tree between frames to use its cache
-        let mut taffy = taffy::TaffyTree::new();
-        let root = Self::build_taffy_tree(&mut taffy, content, &subsurfaces);
+        SceneLayout::new(content, screen_size).fill(subsurfaces)
+    }
 
+    /// Lays out the tree at `root` in `width` x `height`, and adds it from `origin`
+    fn lay_out(
+        &mut self,
+        taffy: &mut taffy::TaffyTree<NodeContext>,
+        root: taffy::NodeId,
+        [width, height]: [f32; 2],
+        origin: Origin,
+        holes: &mut Holes,
+    ) {
         taffy
             .compute_layout_with_measure(
                 root,
                 taffy::Size {
-                    width: taffy::AvailableSpace::Definite(screen_size.width as f32),
-                    height: taffy::AvailableSpace::Definite(screen_size.height as f32),
+                    width: taffy::AvailableSpace::Definite(width),
+                    height: taffy::AvailableSpace::Definite(height),
                 },
                 |inputs, _node_id, _element, style| {
                     // leaves with auto size take all the space they can
@@ -466,15 +509,133 @@ impl PrimitiveScene {
                 },
             )
             .unwrap();
+        let Origin {
+            location,
+            clip,
+            transform,
+        } = origin;
+        self.add_taffy_node(taffy, root, location, clip, transform, holes);
+    }
+}
 
-        let mut scene = Self::new_empty();
-        scene.add_taffy_node(
+/// A laid out `UITree` with its subsurfaces' content left out: filled in each frame (`fill`), so a client's new
+/// buffer doesn't lay out the rest again
+#[derive(Debug, Clone)]
+pub struct SceneLayout {
+    scene: PrimitiveScene,
+    /// In drawing order
+    holes: Vec<Hole>,
+}
+/// Where a laid out node's children are drawn from
+#[derive(Debug, Clone, Copy)]
+struct Origin {
+    location: taffy::Point<f32>,
+    clip: Option<Clip>,
+    transform: Transform,
+}
+/// Where a subsurface's content goes
+#[derive(Debug, Clone)]
+struct Hole {
+    surface_id: u64,
+    /// Its content is drawn before `scene.elements[element]`, and its cursors go before `scene.cursors.0[cursor]`
+    element: usize,
+    cursor: usize,
+    size: taffy::Size<f32>,
+    origin: Origin,
+}
+/// The nodes standing in for subsurfaces' content (`build_taffy_tree`), and those laid out
+#[derive(Default)]
+struct Holes {
+    ids: HashMap<taffy::NodeId, u64>,
+    found: Vec<Hole>,
+}
+impl Holes {
+    /// Records `node_id`, laid out in `scene` at `origin`, if it stands in for a subsurface's content
+    fn take(
+        &mut self,
+        node_id: taffy::NodeId,
+        scene: &PrimitiveScene,
+        size: taffy::Size<f32>,
+        origin: Origin,
+    ) -> bool {
+        let Some(surface_id) = self.ids.remove(&node_id) else {
+            return false;
+        };
+        self.found.push(Hole {
+            surface_id,
+            element: scene.elements.len(),
+            cursor: scene.cursors.0.len(),
+            size,
+            origin,
+        });
+        true
+    }
+}
+impl SceneLayout {
+    #[must_use]
+    pub fn new(content: &UITree, screen_size: DisplayContainerSize) -> Self {
+        let mut taffy = taffy::TaffyTree::new();
+        let mut holes = Holes::default();
+        let root = PrimitiveScene::build_taffy_tree(&mut taffy, content, &mut holes.ids);
+        let mut scene = PrimitiveScene::new_empty();
+        scene.lay_out(
             &mut taffy,
             root,
-            taffy::Point { x: 0.0, y: 0.0 },
-            None,
-            Transform::IDENTITY,
+            [screen_size.width as f32, screen_size.height as f32],
+            Origin {
+                location: taffy::Point { x: 0.0, y: 0.0 },
+                clip: None,
+                transform: Transform::IDENTITY,
+            },
+            &mut holes,
         );
+        Self {
+            scene,
+            holes: holes.found,
+        }
+    }
+
+    /// The scene, with each subsurface's content from `subsurfaces` (laid out in its place)
+    #[must_use]
+    pub fn fill(&self, subsurfaces: impl Fn(u64) -> UITree) -> PrimitiveScene {
+        let mut scene = PrimitiveScene {
+            elements: Vec::with_capacity(self.scene.elements.len()),
+            cursors: CursorAreas::default(),
+            subsurface_areas: self.scene.subsurface_areas.clone(),
+            cursor_scale: self.scene.cursor_scale,
+        };
+        let (mut element, mut cursor) = (0, 0);
+        for hole in &self.holes {
+            scene
+                .elements
+                .extend_from_slice(&self.scene.elements[element..hole.element]);
+            scene
+                .cursors
+                .0
+                .extend_from_slice(&self.scene.cursors.0[cursor..hole.cursor]);
+            (element, cursor) = (hole.element, hole.cursor);
+            let mut taffy = taffy::TaffyTree::new();
+            let mut no_holes = Holes::default();
+            let root = PrimitiveScene::build_taffy_tree(
+                &mut taffy,
+                &subsurfaces(hole.surface_id),
+                &mut no_holes.ids,
+            );
+            scene.lay_out(
+                &mut taffy,
+                root,
+                [hole.size.width, hole.size.height],
+                hole.origin,
+                &mut no_holes,
+            );
+        }
+        scene
+            .elements
+            .extend_from_slice(&self.scene.elements[element..]);
+        scene
+            .cursors
+            .0
+            .extend_from_slice(&self.scene.cursors.0[cursor..]);
         scene
     }
 }
