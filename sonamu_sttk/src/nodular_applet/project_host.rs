@@ -165,6 +165,7 @@ struct View {
     waker: AppletWaker,
     /// At least one (`None` until its holder sizes it)
     sizes: Vec<Option<DisplayContainerSize>>,
+    /// Below `sizes.len()`
     active: usize,
     uid: Option<NodeUid>,
     offset: usize,
@@ -178,15 +179,18 @@ impl View {
 
 struct Host {
     id: ProjectId,
+    /// `None` once unloaded (the loop is stopping)
     project: Option<ClientHandle>,
+    /// In link order: each one's `offset` is the screens of those before it
     views: Vec<View>,
-    /// The view used last
+    /// The view used last; `None` iff there are no views
     active: Option<ViewId>,
     /// The project's last `ScreenViews`
     sent: Option<(Vec<Option<DisplayContainerSize>>, usize)>,
     /// Damage the project published that no view read yet (surface, treeview)
     unread: [bool; 2],
-    /// `HostHandle::links`
+    /// `HostHandle::links`: at least `views.len()` (counted before a view attaches), so `unload` waits for a link
+    /// handed the host but not attached yet
     links: Arc<AtomicUsize>,
     /// The pending `unload_later`
     unload_timer: Option<RegistrationToken>,

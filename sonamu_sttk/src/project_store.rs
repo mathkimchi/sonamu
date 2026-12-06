@@ -82,7 +82,8 @@ pub enum Place {
     After,
 }
 
-/// `tree.json`: the projects' hierarchy, the only place parents are kept; its root is `ProjectId::ROOT`
+/// `tree.json`: the projects' hierarchy, the only place parents are kept; its root is `ProjectId::ROOT`, found
+/// nowhere else, and no id is in it twice (`load_tree` makes it so, `create`/`move_to`/`trash` keep it)
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct ProjectTree {
     pub id: ProjectId,

@@ -44,10 +44,13 @@ pub enum WorldParent {
     Node(NodeUid),
 }
 
-/// Where nodes are, for `inside`
+/// Where nodes are, for `inside`. Each holder's thread keeps its own entries; a node is entered into a world only
+/// after its pluck from the one before was answered, so the worlds nest as the trees do (as they were at some
+/// point), with no cycle up through `parents`.
 #[derive(Default)]
 struct Worlds {
-    /// Each node's world (`NodeTree::world_id`)
+    /// Each node's world (`NodeTree::world_id`). A plucked node keeps its old one until it's placed (a dropped one
+    /// for good), so meanwhile `inside` looks up from where it was.
     node_world: HashMap<NodeUid, u64>,
     parents: HashMap<u64, WorldParent>,
     /// Links' nodes, with their projects
@@ -122,6 +125,7 @@ pub fn unlink_if_inside(uid: NodeUid, project: ProjectId) -> bool {
     inside
 }
 
+/// Ends: up through worlds is finite (they nest, see `Worlds`), and each project's links are pushed once (`seen`)
 fn inside_of(worlds: &Worlds, uid: NodeUid, project: ProjectId) -> bool {
     let mut stack = vec![uid];
     let mut seen = Vec::new();

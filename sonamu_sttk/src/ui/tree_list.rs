@@ -169,7 +169,7 @@ pub enum Move {
     Sibling(isize),
 }
 
-/// The row a move from `from` lands on, in rows of `depths`; from no row, children are the top level's
+/// The row a move from `from` (a row of `depths`) lands on; from no row, children are the top level's
 pub fn target(depths: &[usize], from: Option<usize>, to: Move) -> Option<usize> {
     let count = depths.len();
     let children = || -> Box<dyn Iterator<Item = usize> + '_> {
@@ -222,9 +222,12 @@ pub struct TreeArea {
 
 /// What the list is doing: the selected row (by id), how far it's scrolled, which row the pointer is on
 pub struct TreeList<Id> {
+    /// Maybe not shown (filtered out, collapsed, gone): kept, so it comes back
     selected: Option<Id>,
+    /// May be past the end after the rows shrink: read clamped (`scroll()`)
     scroll: usize,
     scrolled: super::ScrollSteps,
+    /// As of the last pointer event: may be past the rows handed since
     hovered: Option<usize>,
     /// `1`-`9`, `0` move like traversal's (else they're the applet's, eg typed into a filter)
     numbers: bool,
