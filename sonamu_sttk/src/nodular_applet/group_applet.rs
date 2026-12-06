@@ -241,7 +241,7 @@ impl Default for SubProjects {
     fn default() -> Self {
         Self {
             expanded: false,
-            list: TreeList::new(true),
+            list: TreeList::new(true).draggable(),
             rows: Vec::new(),
             tree: None,
             metas: HashMap::new(),
@@ -585,8 +585,19 @@ impl GroupApplet {
     /// What the sub-project list asked for
     fn sub_project_action(&mut self, action: TreeAction<SubRow>) {
         match action {
-            // not draggable
-            TreeAction::Ignored | TreeAction::Moved | TreeAction::Drop { .. } => {}
+            TreeAction::Ignored | TreeAction::Moved => {}
+            TreeAction::Drop {
+                dragged: SubRow::Project(id),
+                onto: SubRow::Project(to),
+                zone,
+            } => {
+                if let Err(err) = project_link::move_project(id, to, zone) {
+                    log::warn!("{err}");
+                }
+                self.sub_projects.read = None;
+                self.update_sub_projects();
+            }
+            TreeAction::Drop { .. } => {}
             TreeAction::Toggle(SubRow::Project(id)) => {
                 let collapsed = &mut self.sub_projects.collapsed;
                 if !collapsed.remove(&id) {
@@ -912,32 +923,36 @@ impl GroupApplet {
         true
     }
 
+    /// The sub-project list's: hover anywhere (to leave it), presses and scrolls on it, a drag's release anywhere;
+    /// whether it took the event
+    fn sub_project_mouse(&mut self, event: &MouseEvent) -> bool {
+        let area = self.sub_project_area();
+        let y = event.position[1] as f32;
+        let on_list = (area.top..area.top + area.height).contains(&y);
+        let release = matches!(event.kind, MouseEventKind::Button { pressed: false, .. });
+        let dragging = self.sub_projects.list.dragged().is_some();
+        let taken = on_list
+            && matches!(
+                event.kind,
+                MouseEventKind::Scroll { .. } | MouseEventKind::Button { pressed: true, .. }
+            )
+            || release && dragging;
+        if on_list || release || matches!(event.kind, MouseEventKind::Motion) {
+            let action =
+                (self.sub_projects.list).handle_mouse(&self.sub_projects.rows, event, &area);
+            self.sub_project_action(action);
+        }
+        taken
+    }
+
     /// The overview's keys and clicks; gives back what it doesn't take
     fn handle_overview_event(&mut self, ui_event: UIEvent) -> Option<UIEvent> {
-        // the sub-project list's: hover anywhere (to leave it), presses and scrolls on it
         if let UIEvent::Mouse(mouse_event) = ui_event
             && self.sub_projects_shown() > 0
+            && self.sub_project_mouse(&mouse_event)
         {
-            let area = self.sub_project_area();
-            let y = mouse_event.position[1] as f32;
-            let on_list = (area.top..area.top + area.height).contains(&y);
-            let taken = on_list
-                && matches!(
-                    mouse_event.kind,
-                    MouseEventKind::Scroll { .. } | MouseEventKind::Button { pressed: true, .. }
-                );
-            if on_list || matches!(mouse_event.kind, MouseEventKind::Motion) {
-                let action = (self.sub_projects.list).handle_mouse(
-                    &self.sub_projects.rows,
-                    &mouse_event,
-                    &area,
-                );
-                self.sub_project_action(action);
-            }
-            if taken {
-                self.hook.damage_treeview();
-                return None;
-            }
+            self.hook.damage_treeview();
+            return None;
         }
         // its tree's zoom-out view's right-click menu
         if let UIEvent::Mouse(mut mouse_event) = ui_event

@@ -6,8 +6,9 @@ use crate::{
     nodular_applet::{
         AppletSpawner, AppletSpawnerTrait, NodularAppletInitializer, project_host::LinkView,
     },
-    project_store::{ProjectId, ProjectMeta, ProjectStore, projects_path},
+    project_store::{Place, ProjectId, ProjectMeta, ProjectStore, projects_path},
     session,
+    ui::tree_list::DropZone,
 };
 use sonamu_common::{
     command::NodeUid,
@@ -155,6 +156,24 @@ pub fn loaded(id: ProjectId) -> bool {
         .lock()
         .unwrap_or_else(PoisonError::into_inner)
         .contains(&id)
+}
+
+/// Moves the dragged project (with its sub-projects) to where it was dropped on `to`, in the store's latest tree
+/// (others may have changed it); the error says why not
+pub fn move_project(id: ProjectId, to: ProjectId, zone: DropZone) -> Result<(), String> {
+    let store = store().ok_or("No project store")?;
+    let place = match zone {
+        DropZone::Top => Place::Before,
+        DropZone::Middle => Place::Inside,
+        DropZone::Bottom => Place::After,
+    };
+    let mut tree = store.load_tree();
+    if !tree.move_to(id, to, place) {
+        return Err("Can't move it into itself".to_string());
+    }
+    store
+        .save_tree(&tree)
+        .map_err(|err| format!("Couldn't move it: {err}"))
 }
 
 /// A link to `id`, with its work space if loaded

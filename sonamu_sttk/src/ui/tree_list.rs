@@ -257,6 +257,13 @@ impl<Id: Clone + PartialEq> TreeList<Id> {
         }
     }
 
+    /// With rows that can be dragged (`draggable`)
+    #[must_use]
+    pub fn draggable(mut self) -> Self {
+        self.draggable = true;
+        self
+    }
+
     pub const fn selected(&self) -> Option<&Id> {
         self.selected.as_ref()
     }

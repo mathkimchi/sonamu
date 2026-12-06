@@ -7,7 +7,7 @@ use crate::{
         AppletContext, AppletSpawner, AppletSpawnerTrait, NodeRequest, NodularAppletInitializer,
         StandardApplet, node_tree::GROUP_ICON, project_link,
     },
-    project_store::{Place, ProjectId, ProjectMeta, ProjectStore, ProjectTree},
+    project_store::{ProjectId, ProjectMeta, ProjectStore, ProjectTree},
     standard_keybinds::handle_standard_keybinds,
     ui::{
         self, PAD, Rows,
@@ -75,13 +75,12 @@ impl ProjectManagerApplet {
                 parent,
                 filter: TextInput::new(String::new()),
                 rows: Vec::new(),
-                list: TreeList::new(false),
+                list: TreeList::new(false).draggable(),
                 renaming: None,
                 deleting: None,
                 message: None,
                 size: DisplayContainerSize::new(800, 600),
             };
-            manager.list.draggable = true;
             manager.reload();
             Box::new(manager) as Box<dyn StandardApplet>
         })
@@ -229,22 +228,11 @@ impl ProjectManagerApplet {
 
     /// Moves the dragged project next to or into the one it was dropped on
     fn drop(&mut self, dragged: Row, onto: Row, zone: DropZone) {
-        let (Some(store), Row::Project(id), Row::Project(to)) = (&self.store, dragged, onto) else {
+        let (Row::Project(id), Row::Project(to)) = (dragged, onto) else {
             return;
         };
-        let place = match zone {
-            DropZone::Top => Place::Before,
-            DropZone::Middle => Place::Inside,
-            DropZone::Bottom => Place::After,
-        };
-        // the store's latest tree, which another manager may have changed
-        let mut tree = store.load_tree();
-        if !tree.move_to(id, to, place) {
-            self.message = Some("Can't move it into itself".to_string());
-            return;
-        }
-        if let Err(err) = store.save_tree(&tree) {
-            self.message = Some(format!("Couldn't move it: {err}"));
+        if let Err(err) = project_link::move_project(id, to, zone) {
+            self.message = Some(err);
         }
         self.reload();
     }
