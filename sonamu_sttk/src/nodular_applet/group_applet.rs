@@ -587,11 +587,16 @@ impl GroupApplet {
         match action {
             TreeAction::Ignored | TreeAction::Moved => {}
             TreeAction::Drop {
-                dragged: SubRow::Project(id),
+                dragged,
                 onto: SubRow::Project(to),
                 zone,
             } => {
-                if let Err(err) = project_link::move_project(id, to, zone) {
+                let dropped = match dragged {
+                    SubRow::Project(id) => project_link::move_project(id, to, zone),
+                    // `+ new sub-project`: makes one there
+                    SubRow::New => project_link::create_at(to, zone, "Project").map(drop),
+                };
+                if let Err(err) = dropped {
                     log::warn!("{err}");
                 }
                 self.sub_projects.read = None;

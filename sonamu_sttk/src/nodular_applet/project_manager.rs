@@ -227,14 +227,37 @@ impl ProjectManagerApplet {
     }
 
     /// Moves the dragged project next to or into the one it was dropped on
+    /// (`+ New project`: makes one there, to be named)
     fn drop(&mut self, dragged: Row, onto: Row, zone: DropZone) {
-        let (Row::Project(id), Row::Project(to)) = (dragged, onto) else {
+        let Row::Project(to) = onto else {
             return;
         };
-        if let Err(err) = project_link::move_project(id, to, zone) {
-            self.message = Some(err);
-        }
+        let dropped = match dragged {
+            Row::Project(id) => project_link::move_project(id, to, zone).map(|()| None),
+            Row::New => project_link::create_at(to, zone, self.new_name()).map(Some),
+        };
         self.reload();
+        match dropped {
+            Ok(Some(new)) => self.name_new(new),
+            Ok(None) => {}
+            Err(err) => self.message = Some(err),
+        }
+    }
+
+    /// The filter's text, else a default
+    fn new_name(&self) -> &str {
+        match self.filter.text.trim() {
+            "" => "Project",
+            name => name,
+        }
+    }
+
+    /// Selects the new project, unfiltered, and starts renaming it
+    fn name_new(&mut self, id: ProjectId) {
+        self.filter = TextInput::new(String::new());
+        self.update_rows();
+        self.select(id);
+        self.renaming = Some(TextInput::new(self.metas[&id].name.clone()));
     }
 
     /// Turns its tab into a link to the project
@@ -248,12 +271,8 @@ impl ProjectManagerApplet {
     /// A new project under `parent`, named after the filter
     fn create(&mut self, parent: ProjectId) -> Option<ProjectId> {
         let store = self.store.as_ref()?;
-        let name = match self.filter.text.trim() {
-            "" => "Project",
-            name => name,
-        };
         let meta = ProjectMeta {
-            name: name.to_string(),
+            name: self.new_name().to_string(),
             ..ProjectMeta::default()
         };
         // the store's latest tree, which another manager may have changed
@@ -362,10 +381,7 @@ impl ProjectManagerApplet {
             }
             KeySymbol::Char('n') if modifiers.ctrl => {
                 if let Some(id) = self.create(selected.unwrap_or(self.parent)) {
-                    self.filter = TextInput::new(String::new());
-                    self.update_rows();
-                    self.select(id);
-                    self.renaming = Some(TextInput::new(self.metas[&id].name.clone()));
+                    self.name_new(id);
                 }
             }
             KeySymbol::Char('r') if modifiers.ctrl => match selected {

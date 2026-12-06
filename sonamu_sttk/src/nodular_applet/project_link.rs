@@ -176,18 +176,39 @@ pub fn loaded(id: ProjectId) -> bool {
 /// (others may have changed it); the error says why not
 pub fn move_project(id: ProjectId, to: ProjectId, zone: DropZone) -> Result<(), String> {
     let store = store().ok_or("No project store")?;
-    let place = match zone {
-        DropZone::Top => Place::Before,
-        DropZone::Middle => Place::Inside,
-        DropZone::Bottom => Place::After,
-    };
     let mut tree = store.load_tree();
-    if !tree.move_to(id, to, place) {
+    if !tree.move_to(id, to, place(zone)) {
         return Err("Can't move it into itself".to_string());
     }
     store
         .save_tree(&tree)
         .map_err(|err| format!("Couldn't move it: {err}"))
+}
+
+/// A new project named `name` where a drag of `+ New project` was dropped on `to`
+pub fn create_at(to: ProjectId, zone: DropZone, name: &str) -> Result<ProjectId, String> {
+    let store = store().ok_or("No project store")?;
+    let meta = ProjectMeta {
+        name: name.to_string(),
+        ..ProjectMeta::default()
+    };
+    let mut tree = store.load_tree();
+    let id = store
+        .create(&mut tree, ProjectId::ROOT, &meta)
+        .map_err(|err| format!("Couldn't make it: {err}"))?;
+    tree.move_to(id, to, place(zone));
+    store
+        .save_tree(&tree)
+        .map_err(|err| format!("Couldn't place it: {err}"))?;
+    Ok(id)
+}
+
+const fn place(zone: DropZone) -> Place {
+    match zone {
+        DropZone::Top => Place::Before,
+        DropZone::Middle => Place::Inside,
+        DropZone::Bottom => Place::After,
+    }
 }
 
 /// A link to `id`, with its work space if loaded
