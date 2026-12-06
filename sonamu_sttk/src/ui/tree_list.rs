@@ -461,6 +461,20 @@ mod tests {
         list.handle_mouse(rows, &event, area)
     }
 
+    /// The underline is under the name only: not its expander nor its lead (eg the inactive mark)
+    #[test]
+    fn underline_skips_lead() {
+        let row = TreeRow {
+            expander: Some(false),
+            lead: "☾ ".to_string(),
+            underline: true,
+            ..TreeRow::new(0, 0, "abc")
+        };
+        let [start, width] = underline_span(&row);
+        assert!((start - crate::ui::text_width("▾ ☾ ")).abs() < 1e-3);
+        assert!((width - crate::ui::text_width("abc")).abs() < 1e-3);
+    }
+
     #[test]
     fn target_moves() {
         let depths = [0, 1, 1, 2, 0];
