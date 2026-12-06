@@ -143,7 +143,10 @@ pub fn save_all() {
     }
 }
 
+/// Read and written in one step, so a save of an older state (eg the root's while the host's runs) never lands last
 fn save(treeview: &SharedState<Treeview>) {
+    static SAVING: Mutex<()> = Mutex::new(());
+    let _saving = SAVING.lock().unwrap_or_else(PoisonError::into_inner);
     if let Some(mut saved) = treeview.get().saved {
         project_link::flush(&mut saved);
     }
@@ -758,7 +761,7 @@ impl StandardApplet for LinkView {
             project_link::set_link(uid, Some(self.project));
             let _ = self.host.to_host.send(ToHost::Uid(self.id, uid));
         }
-        if project_link::inside(uid, self.project) {
+        if project_link::unlink_if_inside(uid, self.project) {
             self.broken = true;
             self.hook
                 .request(NodeRequest::Replace(project_link::broken_initializer()));

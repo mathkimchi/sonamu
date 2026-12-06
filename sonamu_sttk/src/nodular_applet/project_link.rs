@@ -88,7 +88,20 @@ pub fn set_link(uid: NodeUid, project: Option<ProjectId>) {
 /// Whether the node is in the project's work space: up through the worlds it's in, and every link showing a project
 /// on the way (a link in its own project would show it inside itself, without end)
 pub fn inside(uid: NodeUid, project: ProjectId) -> bool {
-    let worlds = worlds();
+    inside_of(&worlds(), uid, project)
+}
+
+/// A link that is `inside` its own project stops being one, in the same step, so links in a cycle don't all break
+pub fn unlink_if_inside(uid: NodeUid, project: ProjectId) -> bool {
+    let mut worlds = worlds();
+    let inside = inside_of(&worlds, uid, project);
+    if inside {
+        worlds.links.remove(&uid);
+    }
+    inside
+}
+
+fn inside_of(worlds: &Worlds, uid: NodeUid, project: ProjectId) -> bool {
     let mut stack = vec![uid];
     let mut seen = Vec::new();
     while let Some(uid) = stack.pop() {
