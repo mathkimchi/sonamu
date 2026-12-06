@@ -2,6 +2,7 @@
 //! so it crosses into and out of applets' inner trees like any other level.
 
 use super::treeview::TreeviewRow;
+use crate::ui::tree_list::{self, Move};
 use sonamu_common::{settings, utils::tree::world_tree::WorldTreePath};
 use sonamu_ui::ui_event::{KeyModifiers, UIEvent};
 use std::collections::HashMap;
@@ -81,54 +82,32 @@ pub fn target(
     let Some(from) = from else {
         return rows.first().map(|row| row.path.clone());
     };
-    let depth = rows[from].depth;
-    // its rows' children
-    let children = || {
-        rows[from + 1..]
-            .iter()
-            .take_while(move |row| row.depth > depth)
-            .filter(move |row| row.depth == depth + 1)
-    };
+    let depths: Vec<_> = rows.iter().map(|row| row.depth).collect();
+    let to = |to| tree_list::target(&depths, Some(from), to);
     let row = match traversal {
-        Traversal::Next => &rows[(from + 1) % rows.len()],
-        Traversal::Prev => &rows[(from + rows.len() - 1) % rows.len()],
+        Traversal::Next => to(Move::Next),
+        Traversal::Prev => to(Move::Prev),
         Traversal::Parent => {
-            let Some(row) = rows[..from].iter().rev().find(|row| row.depth < depth) else {
+            let Some(row) = to(Move::Parent) else {
                 // past the view root: its parent, which widens the view
                 let mut parent = rows[from].path.clone();
                 return parent.0.pop().map(|_| parent);
             };
-            row
+            Some(row)
         }
-        Traversal::Child(index) => children().nth(index)?,
+        Traversal::Child(index) => to(Move::Child(index)),
         Traversal::RecentChild => {
             let path = remembered.get(&rows[from].path);
-            children()
-                .find(|row| Some(&row.path) == path)
-                .or_else(|| children().next())?
+            let mut children = (0..).map_while(|index| to(Move::Child(index)));
+            children
+                .find(|&row| Some(&rows[row].path) == path)
+                .or_else(|| to(Move::Child(0)))
         }
-        Traversal::LastChild => children().last()?,
-        Traversal::Sibling(shift) => {
-            let before = rows[..from]
-                .iter()
-                .rev()
-                .take_while(|row| row.depth >= depth)
-                .filter(|row| row.depth == depth);
-            let after = rows[from + 1..]
-                .iter()
-                .take_while(|row| row.depth >= depth)
-                .filter(|row| row.depth == depth);
-            let found = if shift < 0 {
-                before.take(shift.unsigned_abs()).last()
-            } else {
-                after.take(shift.unsigned_abs()).last()
-            };
-            // clamped at the first / last sibling
-            found?
-        }
-        Traversal::Select | Traversal::Enter => return None,
+        Traversal::LastChild => to(Move::LastChild),
+        Traversal::Sibling(shift) => to(Move::Sibling(shift)),
+        Traversal::Select | Traversal::Enter => None,
     };
-    Some(row.path.clone())
+    Some(rows[row?].path.clone())
 }
 
 #[cfg(test)]

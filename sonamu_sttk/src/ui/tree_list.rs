@@ -1,0 +1,399 @@
+//! A tree shown as a list of indented rows (the project overview's sub-projects, the project manager, the file
+//! manager, the world treeview): selection, scrolling, hover, keys and clicks alike everywhere.
+//!
+//! The applet owns its data and collapse state and hands the flattened rows each time; this keeps what the list is
+//! doing (selection by id, so it survives rebuilds) and says what the applet should do (`TreeAction`).
+
+use super::{INDENT, PAD, Rows, rect, with_opacity};
+use sonamu_common::settings;
+use sonamu_ui::{
+    color::Color,
+    ui_element::{Style, UIElement, UITree, font_size},
+    ui_event::{BTN_LEFT, KeySymbol, MouseEvent, MouseEventKind},
+};
+
+/// The expander's width (`▾`/`▸`, clicked to toggle), at the start of its row's text
+fn expander_width() -> f32 {
+    font_size()
+}
+
+/// Where a row's text (and expander) starts, from the area's left
+fn text_left(depth: usize) -> f32 {
+    PAD + depth as f32 * INDENT
+}
+
+/// One shown row
+#[derive(Debug, Clone, PartialEq)]
+pub struct TreeRow<Id> {
+    pub id: Id,
+    pub depth: usize,
+    /// Icon and label
+    pub text: String,
+    /// Else the palette's text color
+    pub color: Option<Color>,
+    /// `Some(collapsed)` if it has children
+    pub expander: Option<bool>,
+    /// Drawn at half alpha (eg inactive)
+    pub dim: bool,
+    pub underline: bool,
+    /// After the text (eg `●`)
+    pub mark: Option<(String, Color)>,
+}
+
+impl<Id> TreeRow<Id> {
+    /// A plain row
+    pub fn new(id: Id, depth: usize, text: impl Into<String>) -> Self {
+        Self {
+            id,
+            depth,
+            text: text.into(),
+            color: None,
+            expander: None,
+            dim: false,
+            underline: false,
+            mark: None,
+        }
+    }
+}
+
+/// What a key or click asks the applet to do
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum TreeAction<Id> {
+    /// Not the list's
+    Ignored,
+    /// The selection, scroll or hover changed: redraw
+    Moved,
+    Open(Id),
+    /// Collapse or expand it
+    Toggle(Id),
+}
+
+/// A move from a row, by depth only
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Move {
+    /// The next / previous row, wrapping around
+    Next,
+    Prev,
+    Parent,
+    /// The nth child (from 0)
+    Child(usize),
+    LastChild,
+    /// Among its siblings, clamped at the first / last (none that way: no move)
+    Sibling(isize),
+}
+
+/// The row a move from `from` lands on, in rows of `depths`; from no row, children are the top level's
+pub fn target(depths: &[usize], from: Option<usize>, to: Move) -> Option<usize> {
+    let count = depths.len();
+    let children = || -> Box<dyn Iterator<Item = usize> + '_> {
+        match from {
+            None => Box::new((0..count).filter(|&row| depths[row] == 0)),
+            Some(from) => {
+                let depth = depths[from];
+                Box::new(
+                    (from + 1..count)
+                        .take_while(move |&row| depths[row] > depth)
+                        .filter(move |&row| depths[row] == depth + 1),
+                )
+            }
+        }
+    };
+    let siblings = |from: usize, ahead: bool| {
+        let depth = depths[from];
+        let rows: Box<dyn Iterator<Item = usize>> = if ahead {
+            Box::new(from + 1..count)
+        } else {
+            Box::new((0..from).rev())
+        };
+        rows.take_while(move |&row| depths[row] >= depth)
+            .filter(move |&row| depths[row] == depth)
+    };
+    match (to, from) {
+        (_, _) if count == 0 => None,
+        (Move::Next, None) => Some(0),
+        (Move::Prev, None) => Some(count - 1),
+        (Move::Next, Some(from)) => Some((from + 1) % count),
+        (Move::Prev, Some(from)) => Some((from + count - 1) % count),
+        (Move::Parent | Move::Sibling(_), None) => None,
+        (Move::Parent, Some(from)) => (0..from).rev().find(|&row| depths[row] < depths[from]),
+        (Move::Child(index), _) => children().nth(index),
+        (Move::LastChild, _) => children().last(),
+        (Move::Sibling(shift), Some(from)) => {
+            siblings(from, shift > 0).take(shift.unsigned_abs()).last()
+        }
+    }
+}
+
+/// Where the list is drawn, in the applet's coordinates
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct TreeArea {
+    pub left: f32,
+    pub top: f32,
+    pub width: f32,
+    pub height: f32,
+}
+
+/// What the list is doing: the selected row (by id), how far it's scrolled, which row the pointer is on
+pub struct TreeList<Id> {
+    selected: Option<Id>,
+    scroll: usize,
+    scrolled: super::ScrollSteps,
+    hovered: Option<usize>,
+    /// `1`-`9`, `0` move like traversal's (else they're the applet's, eg typed into a filter)
+    pub numbers: bool,
+}
+
+impl<Id: Clone + PartialEq> TreeList<Id> {
+    pub fn new(numbers: bool) -> Self {
+        Self {
+            selected: None,
+            scroll: 0,
+            scrolled: super::ScrollSteps::default(),
+            hovered: None,
+            numbers,
+        }
+    }
+
+    pub const fn selected(&self) -> Option<&Id> {
+        self.selected.as_ref()
+    }
+
+    /// The selected row's index, if it is still shown
+    pub fn selected_index(&self, rows: &[TreeRow<Id>]) -> Option<usize> {
+        let selected = self.selected.as_ref()?;
+        rows.iter().position(|row| row.id == *selected)
+    }
+
+    /// Selects `id` (eg the world treeview's focus), scrolled into view
+    pub fn set_selected(&mut self, id: Option<Id>, rows: &[TreeRow<Id>], area: &TreeArea) {
+        self.selected = id;
+        if let Some(index) = self.selected_index(rows) {
+            self.scroll = super::scroll_to(self.scroll(rows.len(), area), index, shown(area));
+        }
+    }
+
+    /// Selects row `index`, scrolled into view
+    fn select(&mut self, index: usize, rows: &[TreeRow<Id>], area: &TreeArea) -> TreeAction<Id> {
+        self.set_selected(Some(rows[index].id.clone()), rows, area);
+        TreeAction::Moved
+    }
+
+    /// How far it's scrolled, clamped to `count` rows
+    fn scroll(&self, count: usize, area: &TreeArea) -> usize {
+        self.scroll.min(super::max_scroll(count, shown(area)))
+    }
+
+    fn layout(&self, count: usize, area: &TreeArea) -> Rows {
+        Rows::new(area.top).scrolled(self.scroll(count, area))
+    }
+
+    /// The row at `position`, if it is on one
+    fn row_at(&self, count: usize, area: &TreeArea, [x, y]: [f64; 2]) -> Option<usize> {
+        let inside = (f64::from(area.left)..f64::from(area.left + area.width)).contains(&x)
+            && y < f64::from(area.top + area.height);
+        let row = self.layout(count, area).row_at(y)?;
+        (inside && row < count).then_some(row)
+    }
+
+    pub const fn hovered(&self) -> Option<usize> {
+        self.hovered
+    }
+
+    pub fn handle_key(
+        &mut self,
+        rows: &[TreeRow<Id>],
+        key: KeySymbol,
+        area: &TreeArea,
+    ) -> TreeAction<Id> {
+        let count = rows.len();
+        let from = self.selected_index(rows);
+        let depths: Vec<_> = rows.iter().map(|row| row.depth).collect();
+        let shown = shown(area);
+        let to = match key {
+            _ if count == 0 => None,
+            KeySymbol::ArrowKeyDown => super::step(from, true, count),
+            KeySymbol::ArrowKeyUp => super::step(from, false, count),
+            KeySymbol::PageDown => {
+                Some(from.map_or(0, |from| (from + super::page(shown)).min(count - 1)))
+            }
+            KeySymbol::PageUp => {
+                Some(from.map_or(0, |from| from.saturating_sub(super::page(shown))))
+            }
+            KeySymbol::Enter => {
+                return from.map_or(TreeAction::Ignored, |from| {
+                    TreeAction::Open(rows[from].id.clone())
+                });
+            }
+            KeySymbol::ArrowKeyLeft | KeySymbol::ArrowKeyRight => {
+                let collapse = matches!(key, KeySymbol::ArrowKeyLeft);
+                let Some(from) = from else {
+                    return TreeAction::Ignored;
+                };
+                // an expanded row collapses, a collapsed one expands; else to its parent / first child
+                if rows[from].expander == Some(!collapse) {
+                    return TreeAction::Toggle(rows[from].id.clone());
+                }
+                let to = if collapse {
+                    Move::Parent
+                } else {
+                    Move::Child(0)
+                };
+                target(&depths, Some(from), to)
+            }
+            KeySymbol::Char(digit @ '0'..='9') if self.numbers => {
+                let to = match digit {
+                    '0' => Move::Parent,
+                    '9' => Move::LastChild,
+                    _ => Move::Child(digit as usize - '1' as usize),
+                };
+                target(&depths, from, to)
+            }
+            _ => None,
+        };
+        to.map_or(TreeAction::Ignored, |to| self.select(to, rows, area))
+    }
+
+    pub fn handle_mouse(
+        &mut self,
+        rows: &[TreeRow<Id>],
+        event: &MouseEvent,
+        area: &TreeArea,
+    ) -> TreeAction<Id> {
+        let count = rows.len();
+        let row = self.row_at(count, area, event.position);
+        match event.kind {
+            MouseEventKind::Motion => {
+                let moved = self.hovered != row;
+                self.hovered = row;
+                if moved {
+                    TreeAction::Moved
+                } else {
+                    TreeAction::Ignored
+                }
+            }
+            MouseEventKind::Scroll { delta, v120, .. } => {
+                let steps = self.scrolled.add(delta, v120) as isize;
+                let max = super::max_scroll(count, shown(area));
+                let scroll = self
+                    .scroll(count, area)
+                    .saturating_add_signed(steps)
+                    .min(max);
+                let moved = scroll != self.scroll;
+                self.scroll = scroll;
+                // the pointer is on another row now
+                self.hovered = self.row_at(count, area, event.position);
+                if moved {
+                    TreeAction::Moved
+                } else {
+                    TreeAction::Ignored
+                }
+            }
+            MouseEventKind::Button {
+                button: BTN_LEFT,
+                pressed: true,
+            } => {
+                let Some(index) = row else {
+                    return TreeAction::Ignored;
+                };
+                let left = f64::from(area.left + text_left(rows[index].depth));
+                let x = event.position[0];
+                if rows[index].expander.is_some()
+                    && (left..left + f64::from(expander_width())).contains(&x)
+                {
+                    TreeAction::Toggle(rows[index].id.clone())
+                } else if self.selected_index(rows) == Some(index) {
+                    TreeAction::Open(rows[index].id.clone())
+                } else {
+                    self.select(index, rows, area)
+                }
+            }
+            MouseEventKind::Button { .. } => TreeAction::Ignored,
+        }
+    }
+
+    /// The rows, their backgrounds, guides and the scrollbar; `focused`: the selection is drawn as the keys'
+    pub fn draw(&self, rows: &[TreeRow<Id>], area: &TreeArea, focused: bool) -> Vec<UITree> {
+        let palette = &settings::get().palette;
+        let count = rows.len();
+        let layout = self.layout(count, area);
+        let shown = shown(area);
+        let selected = self.selected_index(rows);
+        let mut drawn: Vec<UITree> = (layout.scroll..count.min(layout.scroll + shown))
+            .map(|index| {
+                let row = &rows[index];
+                let background = if selected == Some(index) {
+                    Some(if focused {
+                        super::selected_bg(palette)
+                    } else {
+                        super::raised_bg(palette)
+                    })
+                } else {
+                    (self.hovered == Some(index)).then(|| super::raised_bg(palette))
+                };
+                let mut parts: Vec<UITree> = (0..row.depth)
+                    .map(|level| {
+                        rect(
+                            super::guide(palette),
+                            [PAD + level as f32 * INDENT + INDENT / 2.0 - 1.0, 0.0],
+                            [2.0, layout.height],
+                        )
+                    })
+                    .collect();
+                let color = match row.color {
+                    Some(Color([r, g, b, _])) if row.dim => Color([r, g, b, 0x80]),
+                    Some(color) => with_opacity(color),
+                    None if row.dim => with_opacity(palette.inactive),
+                    None => with_opacity(palette.fg),
+                };
+                let left = text_left(row.depth);
+                let text = match row.expander {
+                    Some(true) => format!("▸ {}", row.text),
+                    Some(false) => format!("▾ {}", row.text),
+                    None => row.text.clone(),
+                };
+                let text_end = left + super::text_width(&text);
+                if row.underline {
+                    let start = text_end - super::text_width(&row.text);
+                    let top = layout.text_top() + font_size() * 1.15;
+                    parts.push(rect(
+                        color,
+                        [start, top],
+                        [super::text_width(&row.text), 1.0],
+                    ));
+                }
+                parts.push(layout.text(super::text(text, color), left, area.width));
+                if let Some((mark, mark_color)) = &row.mark {
+                    let mark_left = text_end + super::char_width();
+                    parts.push(layout.text(
+                        super::text(mark.clone(), *mark_color),
+                        mark_left,
+                        area.width,
+                    ));
+                }
+                UITree::new_styled(
+                    background.map_or(UIElement::Nothing, UIElement::Backgrounded),
+                    Style::absolute(
+                        [area.left, layout.top_of(index)],
+                        [area.width, layout.height],
+                    ),
+                    parts,
+                )
+                .with_pointer()
+            })
+            .collect();
+        drawn.extend(super::scrollbar(
+            palette,
+            area.left + super::scrollbar_x(area.width),
+            [area.top, shown as f32 * layout.height],
+            layout.scroll,
+            shown,
+            count,
+        ));
+        drawn
+    }
+}
+
+/// How many rows fit in `area`
+fn shown(area: &TreeArea) -> usize {
+    Rows::new(area.top).fitting(area.top + area.height)
+}
