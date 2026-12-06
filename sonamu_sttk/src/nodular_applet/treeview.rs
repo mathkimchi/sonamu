@@ -468,6 +468,24 @@ impl TreeviewPointer {
     ) -> TreeviewResponse {
         let [x, y] = event.position;
         let area = list_area([width, height]);
+        // the list's hover and scrolling, before the rows are hit (a scroll moves them); no hover while dragging:
+        // the drop marker shows where
+        if !matches!(event.kind, MouseEventKind::Button { .. }) {
+            let dragging = self.press.as_ref().is_some_and(|press| press.dragging);
+            let list_rows = list_rows(rows, None);
+            let away = MouseEvent {
+                kind: MouseEventKind::Motion,
+                position: [-1.0; 2],
+                ..*event
+            };
+            let scroll = matches!(event.kind, MouseEventKind::Scroll { .. });
+            if in_treeview && (scroll || !dragging) {
+                self.list.handle_mouse(&list_rows, event, &area);
+            }
+            if !in_treeview || dragging {
+                self.list.handle_mouse(&list_rows, &away, &area);
+            }
+        }
         let layout = self.list.layout(rows.len(), &area);
         let row = in_treeview
             .then(|| layout.row_at(y))
@@ -493,17 +511,6 @@ impl TreeviewPointer {
         }
         let on_close =
             row.is_some_and(|index| rows[index].closable && x >= f64::from(width - close_width()));
-        let dragging = self.press.as_ref().is_some_and(|press| press.dragging);
-        // the list's hover and scrolling (no hover while dragging: the drop marker shows where)
-        if !matches!(event.kind, MouseEventKind::Button { .. }) {
-            let mut event = *event;
-            if !in_treeview || dragging {
-                event.kind = MouseEventKind::Motion;
-                event.position = [-1.0; 2];
-            }
-            self.list
-                .handle_mouse(&list_rows(rows, None), &event, &area);
-        }
         let mut damaged = std::mem::replace(&mut self.hovered, row) != row;
         damaged |= std::mem::replace(&mut self.hovered_close, on_close) != on_close;
         damaged |= std::mem::replace(&mut self.zone, zone) != zone;
