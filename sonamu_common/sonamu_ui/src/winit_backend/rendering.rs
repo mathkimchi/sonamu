@@ -1601,7 +1601,15 @@ impl DrawingSharedData<'_> {
                 self.draw_char_grid(char_grid, display_area_px, clip);
             }
             UIPrimitiveElement::Texture(texture) => {
-                self.draw_texture(&texture.view, display_area_px, clip, texture.opaque);
+                let size = texture.view.texture().size();
+                let drawn = display_area_px.size();
+                let view = match &texture.mipmaps {
+                    Some(mipmaps) if drawn.width < size.width || drawn.height < size.height => {
+                        mipmaps.view(self.device, self.queue)
+                    }
+                    _ => &texture.view,
+                };
+                self.draw_texture(view, display_area_px, clip, texture.opaque);
             }
             // an empty texture is invalid
             UIPrimitiveElement::Image(image) if image.size().contains(&0) => {}

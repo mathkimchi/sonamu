@@ -144,3 +144,36 @@ pub fn generate(device: &wgpu::Device, queue: &wgpu::Queue, texture: &wgpu::Text
     }
     queue.submit([encoder.finish()]);
 }
+
+/// A texture whose smaller levels are made the first time it's drawn small (`view`), not when it's made:
+/// most (eg clients' buffers, a new one each commit) are only drawn at full size
+#[derive(Debug)]
+pub struct Lazy {
+    /// Made with `level_count` levels and `USAGE`
+    texture: wgpu::Texture,
+    levels: OnceLock<wgpu::TextureView>,
+}
+impl Lazy {
+    #[must_use]
+    pub const fn new(texture: wgpu::Texture) -> Self {
+        Self {
+            texture,
+            levels: OnceLock::new(),
+        }
+    }
+
+    /// Its view with every level, generated the first time
+    pub fn view(&self, device: &wgpu::Device, queue: &wgpu::Queue) -> &wgpu::TextureView {
+        self.levels.get_or_init(|| {
+            generate(device, queue, &self.texture);
+            self.texture
+                .create_view(&wgpu::TextureViewDescriptor::default())
+        })
+    }
+}
+/// The same texture
+impl PartialEq for Lazy {
+    fn eq(&self, other: &Self) -> bool {
+        std::ptr::eq(self, other)
+    }
+}

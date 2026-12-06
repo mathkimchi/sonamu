@@ -111,7 +111,6 @@ use sonamu_ui::{
     winit_backend::drm::{REPEAT_DELAY, REPEAT_INTERVAL},
 };
 use std::{collections::HashMap, os::fd::OwnedFd, sync::Arc, time::Duration};
-use wgpu::TextureViewDescriptor;
 
 #[derive(Debug, Default)]
 pub struct ClientState {
@@ -1148,16 +1147,16 @@ impl SmithayState {
             if let Some((_, texture)) = cache.as_ref().filter(|(cached, _)| *cached == key) {
                 return Some(texture.clone());
             }
-            let texture = TextureElement {
-                view: Self::import_buffer(&layer.buffer, src, device, queue)?,
-                opaque: is_xrgb(&layer.buffer),
-            };
+            let texture = TextureElement::with_lazy_mipmaps(
+                Self::import_buffer(&layer.buffer, src, device, queue)?,
+                is_xrgb(&layer.buffer),
+            );
             *cache = Some((key, texture.clone()));
             Some(texture)
         })
     }
 
-    /// Only the `src` part of the buffer is imported (viewporter crop).
+    /// Only the `src` part of the buffer is imported (viewporter crop), with room for mipmaps (made lazily).
     /// `Xrgb8888` is imported like `Argb8888`: drawn `opaque`, its X byte is ignored
     ///
     /// TODO: buffer transforms (eg rotated buffers) aren't handled
@@ -1166,7 +1165,7 @@ impl SmithayState {
         src: Rectangle<f64, BufferCoords>,
         device: &wgpu::Device,
         queue: &wgpu::Queue,
-    ) -> Option<wgpu::TextureView> {
+    ) -> Option<wgpu::Texture> {
         match buffer_type(wl_buffer) {
             Some(BufferType::Shm) => {
                 // NOTE: everything touching the mapped pool has to stay inside this
@@ -1234,9 +1233,7 @@ impl SmithayState {
                             },
                             texture_size,
                         );
-                        mipmaps::generate(device, queue, &texture);
-
-                        Some(texture.create_view(&TextureViewDescriptor::default()))
+                        Some(texture)
                     },
                 )
                 .ok()
@@ -1278,8 +1275,7 @@ impl SmithayState {
                     texture_size,
                 );
                 queue.submit([encoder.finish()]);
-                mipmaps::generate(device, queue, &texture);
-                Some(texture.create_view(&TextureViewDescriptor::default()))
+                Some(texture)
             }
             // not advertised, so clients shouldn't send these; draw nothing instead of panicking
             unsupported => {

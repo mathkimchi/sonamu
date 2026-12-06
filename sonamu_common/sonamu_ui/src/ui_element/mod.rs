@@ -129,12 +129,31 @@ pub struct TextureElement {
     pub view: TextureView,
     /// Its alpha is ignored, drawn as 1 (eg a wl client's `Xrgb8888` buffer, whose X byte may be anything)
     pub opaque: bool,
+    /// Its levels, drawn instead of `view` when drawn small
+    pub mipmaps: Option<Arc<crate::mipmaps::Lazy>>,
+}
+impl TextureElement {
+    /// Drawn from its first level; the others are made once it's drawn small (`mipmaps::Lazy`)
+    #[must_use]
+    pub fn with_lazy_mipmaps(texture: wgpu::Texture, opaque: bool) -> Self {
+        let view = texture.create_view(&wgpu::TextureViewDescriptor {
+            mip_level_count: Some(1),
+            ..Default::default()
+        });
+        Self {
+            view,
+            opaque,
+            mipmaps: (texture.mip_level_count() > 1)
+                .then(|| Arc::new(crate::mipmaps::Lazy::new(texture))),
+        }
+    }
 }
 impl From<TextureView> for TextureElement {
     fn from(view: TextureView) -> Self {
         Self {
             view,
             opaque: false,
+            mipmaps: None,
         }
     }
 }
