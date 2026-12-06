@@ -258,6 +258,15 @@ enum SubRow {
     Project(ProjectId),
 }
 
+/// How many of `count` sub-project rows show in an overview `height` tall: all, up to half of it, while expanded and
+/// not `choosing` a directory or icon (whose options take those rows)
+fn sub_projects_shown(expanded: bool, choosing: bool, count: usize, height: u32) -> usize {
+    if !expanded || choosing {
+        return 0;
+    }
+    count.min(Rows::new(0.0).fitting(height as f32 / 2.0))
+}
+
 /// `project`'s sub-projects, all of its subtree (its children at the top) after the row making one, each with its
 /// icon in its color; those under a `collapsed` one hidden
 fn sub_project_rows(
@@ -504,13 +513,14 @@ impl GroupApplet {
         Some((format!("{toggle} sub-projects  (h)"), hint()))
     }
 
-    /// How many of the sub-project list's rows show: all, up to half the overview
+    /// How many of the sub-project list's rows show
     fn sub_projects_shown(&self) -> usize {
-        if !self.sub_projects.expanded {
-            return 0;
-        }
-        let half = Rows::new(0.0).fitting(self.size.height as f32 / 2.0);
-        self.sub_projects.rows.len().min(half)
+        sub_projects_shown(
+            self.sub_projects.expanded,
+            self.setting_directory.is_some() || self.picking_icon.is_some(),
+            self.sub_projects.rows.len(),
+            self.size.height,
+        )
     }
 
     /// Where the sub-project list is, below its header
