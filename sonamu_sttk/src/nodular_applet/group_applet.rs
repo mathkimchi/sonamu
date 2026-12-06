@@ -1793,7 +1793,7 @@ impl StandardApplet for GroupApplet {
 
 #[cfg(test)]
 mod tests {
-    use super::{SubRow, hue_color, hue_of, sub_project_rows};
+    use super::{SubRow, hue_color, hue_of, sub_project_rows, sub_projects_shown};
     use crate::project_store::{ProjectId, ProjectMeta, ProjectTree};
     use std::collections::{HashMap, HashSet};
 
@@ -1834,6 +1834,15 @@ mod tests {
         let rows = sub_project_rows(&a, &metas, &HashSet::from([id(2)]));
         assert_eq!(rows.len(), 3);
         assert_eq!(rows[1].expander, Some(true));
+    }
+
+    /// Directory or icon options take the list's rows: it doesn't show (nor take clicks there)
+    #[test]
+    fn options_hide_sub_projects() {
+        let height = 1000;
+        assert_eq!(sub_projects_shown(true, false, 3, height), 3);
+        assert_eq!(sub_projects_shown(true, true, 3, height), 0);
+        assert_eq!(sub_projects_shown(false, false, 3, height), 0);
     }
 
     /// The slider's marker sits where it was clicked
