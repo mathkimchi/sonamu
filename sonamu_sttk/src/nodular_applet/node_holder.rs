@@ -182,6 +182,8 @@ impl NodeHolder {
             let directory = self.directory.clone();
             self.tree.wrap(id, |subtree| wrapper(subtree, directory));
         }
+        #[cfg(test)]
+        self.tree.check_invariants();
     }
 
     /// A UI event for the tree; a standard keybind on the selected node is done as if its applet asked,

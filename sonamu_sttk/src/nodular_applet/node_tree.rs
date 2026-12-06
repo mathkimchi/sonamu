@@ -1151,6 +1151,35 @@ impl NodeTree {
         ids
     }
 
+    /// Panics unless the tree is consistent: every node is reachable from the root (which has no parent) exactly
+    /// once and knows its parent, focus points at a child that exists, and the view root and wl surfaces' tiles are
+    /// in the tree
+    #[cfg(test)]
+    pub fn check_invariants(&self) {
+        assert!(
+            self.nodes[self.root].parent.is_none(),
+            "the root has a parent"
+        );
+        let mut seen = std::collections::HashSet::new();
+        let mut stack = vec![self.root];
+        while let Some(id) = stack.pop() {
+            assert!(seen.insert(id), "{id:?} is reachable twice");
+            let node = &self.nodes[id];
+            for &child in &node.children {
+                assert_eq!(self.nodes[child].parent, Some(id), "{child:?}'s parent");
+            }
+            if let FocusIndex::Child(index) = node.focus {
+                assert!(index < node.children.len(), "{id:?} focuses child {index}");
+            }
+            stack.extend(&node.children);
+        }
+        assert_eq!(seen.len(), self.nodes.len(), "nodes outside the tree");
+        assert!(self.nodes.contains_key(self.view_root), "view root gone");
+        for (surface, &id) in &self.wl_surfaces {
+            assert!(self.nodes.contains_key(id), "{surface:?}'s tile gone");
+        }
+    }
+
     /// Stops the node's applet, leaving the node inactive like a restored wl tile, until it is focused:
     /// a wl client is asked to close its toplevel, a native applet stops what it holds (eg its inner tree's wl
     /// clients, `StandardEvent::Deactivate`) and is dropped. Does nothing if it has no saved form, or is still
