@@ -106,7 +106,7 @@ use sonamu_ui::{
     DisplayInfo, ImeEvent, PointerGrab,
     display_units::{DisplayAreaPx, DisplayContainerSize},
     mipmaps,
-    ui_element::{Cursor, Style, TextureElement, UIElement, UITree},
+    ui_element::{Cursor, PendingCopy, Style, TextureElement, UIElement, UITree},
     ui_event::{MouseEvent, MouseEventKind, PinchPhase},
     winit_backend::drm::{REPEAT_DELAY, REPEAT_INTERVAL},
 };
@@ -1147,10 +1147,25 @@ impl SmithayState {
             if let Some((_, texture)) = cache.as_ref().filter(|(cached, _)| *cached == key) {
                 return Some(texture.clone());
             }
-            let texture = TextureElement::with_lazy_mipmaps(
-                Self::import_buffer(&layer.buffer, src, device, queue)?,
-                is_xrgb(&layer.buffer),
-            );
+            let start = sonamu_ui::profile::start();
+            let imported = Self::import_buffer(&layer.buffer, src, device, queue);
+            let kind = match buffer_type(&layer.buffer) {
+                Some(BufferType::Shm) => "import shm",
+                _ => "import dma",
+            };
+            sonamu_ui::profile::add_since(kind, start);
+            sonamu_ui::profile::add("imports", 1.0);
+            let (destination, copy) = imported?;
+            let mut texture =
+                TextureElement::with_lazy_mipmaps(destination.clone(), is_xrgb(&layer.buffer));
+            if let Some((source, regions)) = copy {
+                texture = texture.with_pending(PendingCopy {
+                    source,
+                    destination,
+                    regions,
+                    keep: Box::new(layer.buffer.clone()),
+                });
+            }
             *cache = Some((key, texture.clone()));
             Some(texture)
         })
@@ -1165,7 +1180,7 @@ impl SmithayState {
         src: Rectangle<f64, BufferCoords>,
         device: &wgpu::Device,
         queue: &wgpu::Queue,
-    ) -> Option<wgpu::Texture> {
+    ) -> Option<(wgpu::Texture, Option<DmabufCopy>)> {
         match buffer_type(wl_buffer) {
             Some(BufferType::Shm) => {
                 // NOTE: everything touching the mapped pool has to stay inside this
@@ -1233,7 +1248,7 @@ impl SmithayState {
                             },
                             texture_size,
                         );
-                        Some(texture)
+                        Some((texture, None))
                     },
                 )
                 .ok()
@@ -1245,7 +1260,7 @@ impl SmithayState {
                 let (left, top, texture_size) = crop(src, size.w, size.h)?;
                 let imported = dmabuf::import(device, dmabuf)?;
 
-                // a copy, so the client can reuse the buffer once it's released
+                // a copy (made by the renderer), so the client can reuse the buffer once it's released
                 let texture = device.create_texture(&wgpu::TextureDescriptor {
                     size: texture_size,
                     mip_level_count: mipmaps::level_count(texture_size),
@@ -1258,24 +1273,12 @@ impl SmithayState {
                     label: Some("wayland_dmabuf_texture"),
                     view_formats: &[],
                 });
-                let mut encoder =
-                    device.create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
-                encoder.copy_texture_to_texture(
-                    wgpu::TexelCopyTextureInfo {
-                        texture: &imported,
-                        mip_level: 0,
-                        origin: wgpu::Origin3d {
-                            x: left,
-                            y: top,
-                            z: 0,
-                        },
-                        aspect: wgpu::TextureAspect::All,
-                    },
-                    texture.as_image_copy(),
-                    texture_size,
+                let region = (
+                    [left, top],
+                    [0, 0],
+                    [texture_size.width, texture_size.height],
                 );
-                queue.submit([encoder.finish()]);
-                Some(texture)
+                Some((texture, Some((imported, vec![region]))))
             }
             // not advertised, so clients shouldn't send these; draw nothing instead of panicking
             unsupported => {
@@ -1285,6 +1288,9 @@ impl SmithayState {
         }
     }
 }
+
+/// A dmabuf's texture, to copy from by the renderer (`PendingCopy`), with the regions
+type DmabufCopy = (wgpu::Texture, Vec<([u32; 2], [u32; 2], [u32; 2])>);
 
 /// NOTE: Disclosure: from by GitHub Copilot
 /// Fixes the Alacritty problem.

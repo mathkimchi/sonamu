@@ -21,6 +21,25 @@ pub fn start() -> Option<Instant> {
     enabled().then(Instant::now)
 }
 
+thread_local! {
+    /// This thread's values for its `Profile`'s next `frame_done`, from code without it (`add`)
+    static PENDING: std::cell::RefCell<BTreeMap<&'static str, f64>> = std::cell::RefCell::default();
+}
+
+/// Adds `value` to `key` of the frame this thread's `Profile` is on
+pub fn add(key: &'static str, value: f64) {
+    if enabled() {
+        PENDING.with_borrow_mut(|pending| *pending.entry(key).or_default() += value);
+    }
+}
+
+/// Adds the time since `start` (from `start()`) to `key` of this thread's frame
+pub fn add_since(key: &'static str, start: Option<Instant>) {
+    if let Some(start) = start {
+        add(key, start.elapsed().as_secs_f64() * 1000.0);
+    }
+}
+
 /// Per-frame values, each a sum over its frame (eg every text's prepare time). A value is summarized
 /// over the frames that had it: `n` is how many did. Times are in ms.
 pub struct Profile {
@@ -70,6 +89,11 @@ impl Profile {
             return;
         }
         self.frame_count += 1;
+        PENDING.with_borrow_mut(|pending| {
+            for (key, value) in std::mem::take(pending) {
+                *self.frame.entry(key).or_default() += value;
+            }
+        });
         for (key, value) in std::mem::take(&mut self.frame) {
             self.frames.entry(key).or_default().push(value);
         }

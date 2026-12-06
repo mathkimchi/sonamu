@@ -1756,6 +1756,32 @@ impl FrameCopy {
     }
 }
 
+/// Fills the scene's textures not yet filled (`TextureElement::pending`). Submitted on its own before the frame,
+/// since making mipmaps (while drawing) reads them.
+fn copy_pending(device: &Device, queue: &wgpu::Queue, content: &PrimitiveScene) {
+    let start = profile::start();
+    let copies: Vec<_> = content
+        .elements
+        .iter()
+        .filter_map(|(element, _, _)| match element {
+            UIPrimitiveElement::Texture(texture) => texture.pending.as_ref()?.take(),
+            _ => None,
+        })
+        .collect();
+    if copies.is_empty() {
+        return;
+    }
+    let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
+        label: Some("pending_copies"),
+    });
+    for copy in &copies {
+        copy.encode(&mut encoder);
+    }
+    queue.submit([encoder.finish()]);
+    profile::add("copies", copies.len() as f64);
+    profile::add_since("copy", start);
+}
+
 /// The frame's one pass, cleared to opaque black
 fn begin_pass<'encoder>(
     encoder: &'encoder mut wgpu::CommandEncoder,
@@ -1879,6 +1905,7 @@ impl UIDisplay {
         if let Some(gpu_timer) = gpu_timer.as_mut() {
             gpu_timer.collect(device, profile);
         }
+        copy_pending(device, queue, content);
         instances.prepare(device, content.elements.len());
         text_renderers.start_frame(atlas);
         let view = texture.create_view(&wgpu::TextureViewDescriptor::default());

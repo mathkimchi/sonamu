@@ -131,6 +131,8 @@ pub struct TextureElement {
     pub opaque: bool,
     /// Its levels, drawn instead of `view` when drawn small
     pub mipmaps: Option<Arc<crate::mipmaps::Lazy>>,
+    /// Its content, copied in by the renderer before it's drawn
+    pub pending: Option<Arc<Pending>>,
 }
 impl TextureElement {
     /// Drawn from its first level; the others are made once it's drawn small (`mipmaps::Lazy`)
@@ -145,7 +147,74 @@ impl TextureElement {
             opaque,
             mipmaps: (texture.mip_level_count() > 1)
                 .then(|| Arc::new(crate::mipmaps::Lazy::new(texture))),
+            pending: None,
         }
+    }
+
+    /// Filled by `copy` when first drawn
+    #[must_use]
+    pub fn with_pending(mut self, copy: PendingCopy) -> Self {
+        self.pending = Some(Arc::new(Pending(std::sync::Mutex::new(Some(copy)))));
+        self
+    }
+}
+
+/// A copy into a texture, done by the renderer in its own submission: submitting from another thread
+/// waits for the renderer's (eg while it presents)
+pub struct PendingCopy {
+    pub source: wgpu::Texture,
+    pub destination: wgpu::Texture,
+    /// Each region's origin in `source`, origin in `destination`, and size
+    pub regions: Vec<([u32; 2], [u32; 2], [u32; 2])>,
+    /// Kept until the copy is submitted (eg the client's buffer, released when dropped)
+    pub keep: Box<dyn std::any::Any + Send + Sync>,
+}
+impl PendingCopy {
+    /// Records the copy; `keep` must live until `encoder` is submitted
+    pub fn encode(&self, encoder: &mut wgpu::CommandEncoder) {
+        for &([sx, sy], [dx, dy], [width, height]) in &self.regions {
+            encoder.copy_texture_to_texture(
+                wgpu::TexelCopyTextureInfo {
+                    texture: &self.source,
+                    mip_level: 0,
+                    origin: wgpu::Origin3d { x: sx, y: sy, z: 0 },
+                    aspect: wgpu::TextureAspect::All,
+                },
+                wgpu::TexelCopyTextureInfo {
+                    texture: &self.destination,
+                    mip_level: 0,
+                    origin: wgpu::Origin3d { x: dx, y: dy, z: 0 },
+                    aspect: wgpu::TextureAspect::All,
+                },
+                wgpu::Extent3d {
+                    width,
+                    height,
+                    depth_or_array_layers: 1,
+                },
+            );
+        }
+    }
+}
+
+/// A `PendingCopy`, taken by the first renderer to draw it
+pub struct Pending(std::sync::Mutex<Option<PendingCopy>>);
+impl Pending {
+    pub fn take(&self) -> Option<PendingCopy> {
+        self.0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .take()
+    }
+}
+impl std::fmt::Debug for Pending {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Pending")
+    }
+}
+/// The same copy
+impl PartialEq for Pending {
+    fn eq(&self, other: &Self) -> bool {
+        std::ptr::eq(self, other)
     }
 }
 impl From<TextureView> for TextureElement {
@@ -154,6 +223,7 @@ impl From<TextureView> for TextureElement {
             view,
             opaque: false,
             mipmaps: None,
+            pending: None,
         }
     }
 }
