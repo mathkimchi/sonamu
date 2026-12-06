@@ -52,3 +52,42 @@ pub fn place(spans: &[(String, Color)]) -> impl Iterator<Item = PlacedChar> + '_
             (columns > 0).then_some(placed)
         })
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn columns_by_width() {
+        assert_eq!(columns("abc"), 3);
+        assert_eq!(columns("日本"), 4);
+        // Nerd Font icons
+        assert_eq!(columns("\u{f015}\u{f0001}"), 4);
+        // control and combining chars take none
+        assert_eq!(columns("a\tb\u{0}\n"), 2);
+        assert_eq!(columns("e\u{301}"), 1);
+        assert_eq!(char_columns(' '), 1);
+    }
+
+    #[test]
+    fn places_rows_and_wide_chars() {
+        let spans = [
+            ("a日".to_string(), Color::WHITE),
+            ("b\nc\u{301}\u{f015}d".to_string(), Color::RED),
+        ];
+        let placed: Vec<_> = place(&spans)
+            .map(|p| (p.character, p.row, p.column, p.columns, p.color))
+            .collect();
+        assert_eq!(
+            placed,
+            [
+                ('a', 0, 0, 1, Color::WHITE),
+                ('日', 0, 1, 2, Color::WHITE),
+                ('b', 0, 3, 1, Color::RED),
+                ('c', 1, 0, 1, Color::RED),
+                ('\u{f015}', 1, 1, 2, Color::RED),
+                ('d', 1, 3, 1, Color::RED),
+            ]
+        );
+    }
+}
