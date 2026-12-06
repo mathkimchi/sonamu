@@ -243,7 +243,7 @@ impl StatusBarApplet {
             state: packets::BarState { active_screen, .. },
             ..
         } = self;
-        self.surface.flush(
+        self.surface.flush_changed(
             || {
                 UITree::new_container(
                     screens

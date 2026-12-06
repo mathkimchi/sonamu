@@ -34,6 +34,19 @@ impl<T: Clone> EncapsulatedLock<T> {
     pub fn set(&self, object: T) {
         *self.inner.write().unwrap() = object;
     }
+
+    /// Sets it unless it is equal already; whether it was set
+    pub fn set_if_changed(&self, object: T) -> bool
+    where
+        T: PartialEq,
+    {
+        let mut inner = self.inner.write().unwrap();
+        let changed = *inner != object;
+        if changed {
+            *inner = object;
+        }
+        changed
+    }
 }
 
 /// Like [`EncapsulatedLock`] but tracks whether there has been an update that hasn't been pulled.

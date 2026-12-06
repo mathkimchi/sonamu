@@ -109,8 +109,9 @@ pub struct System {
 }
 
 impl System {
-    /// Starts reading every `INTERVAL`, calling `changed` after each read; sets the power saver profile first
-    /// (the default asked for in #150)
+    /// Starts reading every `INTERVAL`; sets the power saver profile first (the default asked for in #150).
+    /// Readings are drawn with the clock's next second (`StatusBar::tick`), rather than in a frame of their own;
+    /// `changed` is called when the profile is set.
     pub fn start(changed: impl Fn() + Send + Sync + 'static) -> Self {
         let snapshot = Arc::new(Mutex::new(Snapshot::default()));
         let want_processes = Arc::new(AtomicBool::new(false));
@@ -118,7 +119,6 @@ impl System {
         {
             let snapshot = Arc::clone(&snapshot);
             let want_processes = Arc::clone(&want_processes);
-            let changed = Arc::clone(&changed);
             thread::spawn(move || {
                 // not from a test run in a window
                 if sonamu_common::ON_TTY.load(Ordering::Relaxed) {
@@ -131,7 +131,6 @@ impl System {
                 loop {
                     let read = reader.read(want_processes.load(Ordering::Relaxed));
                     *snapshot.lock().unwrap() = read;
-                    changed();
                     thread::sleep(INTERVAL);
                 }
             });

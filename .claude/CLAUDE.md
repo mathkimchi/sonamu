@@ -17,7 +17,7 @@ Rust Wayland compositor: native applets and wl clients in one recursive tree.
 - Runner holds only the root's `ClientHandle`. The tree (`NodeTree`, slotmap, `nodular_applet/node_tree.rs`) lives in the root's thread (`RootNodeApplet`).
 - Each node's main is an applet on its own thread behind a `ClientHandle`. Applets reach their node only via `NodeRequest`s (`AppletContext`), tagged with its `NodeId`; an applet owns its inner tree and changes children only by those requests.
 - wl tiles are `WlSurfaceApplet`s (`NodeTree::wl_surfaces`). Focused tile's keys go runner → client unless `root_node_applet::is_keybind`; other traffic: `WlSurfaceRequest` on `wl_request_queue`, `WlSurfaceEvent` on `wl_event_queue`.
-- Holder-read client state (surface, treeview): `SharedState`/`StatePublisher`, `Damage(kind)` → `DamageAck(kind)`, at most one unread publish.
+- Holder-read client state (surface, treeview): `SharedState`/`StatePublisher`, `Damage(kind)` → `DamageAck(kind)`, at most one unread publish; surfaces equal to the last aren't published (`flush_changed`), so they cost no redraw.
 
 # Docs
 

@@ -66,10 +66,30 @@ impl<T: Clone> StatePublisher<T> {
     ) {
         if self.damaged && !self.awaiting_ack {
             self.state.lock.set(render());
-            // the server may already be gone while shutting down
-            let _ = request_sender.send(StandardRequest::Damage(self.state.kind).into());
+            self.published(request_sender);
+        }
+    }
+
+    fn published<Request: From<StandardRequest>>(&mut self, request_sender: &Sender<Request>) {
+        // the server may already be gone while shutting down
+        let _ = request_sender.send(StandardRequest::Damage(self.state.kind).into());
+        self.damaged = false;
+        self.awaiting_ack = true;
+    }
+}
+impl<T: Clone + PartialEq> StatePublisher<T> {
+    /// Like `flush`, but a value equal to the last one isn't published: the server would redo its work
+    /// (eg a redraw) for nothing (eg the bar's readings unchanged as shown)
+    pub fn flush_changed<Request: From<StandardRequest>>(
+        &mut self,
+        render: impl FnOnce() -> T,
+        request_sender: &Sender<Request>,
+    ) {
+        if self.damaged && !self.awaiting_ack {
             self.damaged = false;
-            self.awaiting_ack = true;
+            if self.state.lock.set_if_changed(render()) {
+                self.published(request_sender);
+            }
         }
     }
 }

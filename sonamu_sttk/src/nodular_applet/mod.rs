@@ -662,7 +662,7 @@ impl RawClientInitializer<NodeRequest> for AppletClient {
         event_loop
             .run(None, &mut state, |state| {
                 state.applet.update();
-                state.surface.flush(
+                state.surface.flush_changed(
                     || state.applet.get_window_standard_applet(state.size),
                     &state.request_sender,
                 );

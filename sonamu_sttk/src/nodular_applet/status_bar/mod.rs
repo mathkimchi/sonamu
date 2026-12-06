@@ -1206,7 +1206,7 @@ impl StatusBar {
     }
 
     /// Whether what changes by itself (the clock's second, which notifications pop up, the OSD going away) changed
-    /// since the last call, for the root's timer
+    /// since the last call, for the root's timer. The system readings are drawn with the clock's seconds.
     pub fn tick(&mut self) -> bool {
         let popups = self
             .notifications

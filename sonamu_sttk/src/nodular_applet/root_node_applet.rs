@@ -346,7 +346,7 @@ impl RootNodeApplet {
             ..
         } = self;
         let active = holder.tree.active_screen();
-        self.surface.flush(
+        self.surface.flush_changed(
             || {
                 let screens = screens.iter_mut().enumerate().map(|(index, screen)| {
                     let [x, y, _, height] = screen.rect;
