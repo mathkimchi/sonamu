@@ -1392,3 +1392,29 @@ fn push_entries(dir: &Path, depth: usize, expanded: &HashSet<PathBuf>, entries: 
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::{Entry, kept_selection};
+    use std::path::{Path, PathBuf};
+
+    fn entry(path: &str) -> Entry {
+        Entry {
+            path: PathBuf::from(path),
+            depth: 0,
+            is_dir: false,
+        }
+    }
+
+    /// A folder collapsed over the selected file: the folder is selected, not the first entry
+    #[test]
+    fn selection_falls_to_its_folder() {
+        let entries = [entry("/r/a"), entry("/r/src"), entry("/r/z")];
+        let kept = |old: &str| kept_selection(Some(Path::new(old)), &entries);
+        assert_eq!(kept("/r/z"), Some(PathBuf::from("/r/z")));
+        assert_eq!(kept("/r/src/inner/c.rs"), Some(PathBuf::from("/r/src")));
+        assert_eq!(kept("/elsewhere"), Some(PathBuf::from("/r/a")));
+        assert_eq!(kept_selection(None, &entries), Some(PathBuf::from("/r/a")));
+        assert_eq!(kept_selection(None, &[]), None);
+    }
+}
