@@ -11,7 +11,7 @@ use crate::{
     session,
 };
 use calloop::{
-    EventLoop, LoopHandle, LoopSignal,
+    EventLoop, LoopHandle, LoopSignal, RegistrationToken,
     timer::{TimeoutAction, Timer},
 };
 use sonamu_common::{
@@ -37,8 +37,8 @@ use sonamu_ui::{
 use std::{
     collections::HashMap,
     sync::{
-        LazyLock, Mutex, PoisonError,
-        atomic::{AtomicU64, Ordering},
+        Arc, LazyLock, Mutex, PoisonError,
+        atomic::{AtomicU64, AtomicUsize, Ordering},
         mpsc,
     },
     thread,
@@ -91,6 +91,8 @@ struct HostHandle {
     to_host: calloop::channel::Sender<ToHost>,
     surface: SharedState<UITree>,
     treeview: SharedState<Treeview>,
+    /// Its links, counted when handed this (under `HOSTS`), so it doesn't unload while one is still attaching
+    links: Arc<AtomicUsize>,
 }
 
 static HOSTS: LazyLock<Mutex<HashMap<ProjectId, HostHandle>>> = LazyLock::new(Default::default);
@@ -103,17 +105,30 @@ fn host(
 ) -> Option<HostHandle> {
     let mut hosts = HOSTS.lock().unwrap_or_else(PoisonError::into_inner);
     if let Some(host) = hosts.get(&id) {
+        host.links.fetch_add(1, Ordering::Relaxed);
         return Some(host.clone());
     }
     let contents = contents()?;
     let (to_host, from_views) = calloop::channel::channel();
     let (shared_tx, shared_rx) = mpsc::channel();
-    thread::spawn(move || run_host(id, contents, applet_spawners, from_views, &shared_tx));
+    let links = Arc::new(AtomicUsize::new(1));
+    let host_links = Arc::clone(&links);
+    thread::spawn(move || {
+        run_host(
+            id,
+            contents,
+            applet_spawners,
+            from_views,
+            &shared_tx,
+            host_links,
+        );
+    });
     let (surface, treeview) = shared_rx.recv().ok()?;
     let host = HostHandle {
         to_host,
         surface,
         treeview,
+        links,
     };
     hosts.insert(id, host.clone());
     project_link::set_loaded(id);
@@ -161,6 +176,10 @@ struct Host {
     sent: Option<(Vec<Option<DisplayContainerSize>>, usize)>,
     /// Damage the project published that no view read yet (surface, treeview)
     unread: [bool; 2],
+    /// `HostHandle::links`
+    links: Arc<AtomicUsize>,
+    /// The pending `unload_later`
+    unload_timer: Option<RegistrationToken>,
     signal: LoopSignal,
     loop_handle: LoopHandle<'static, Host>,
 }
@@ -171,6 +190,7 @@ fn run_host(
     applet_spawners: AppletSpawnerRegistry,
     from_views: calloop::channel::Channel<ToHost>,
     shared: &mpsc::Sender<(SharedState<UITree>, SharedState<Treeview>)>,
+    links: Arc<AtomicUsize>,
 ) {
     let mut event_loop: EventLoop<Host> = EventLoop::try_new().unwrap();
     let client = Box::new(AppletClient {
@@ -205,6 +225,8 @@ fn run_host(
         active: None,
         sent: None,
         unread: [false; 2],
+        links,
+        unload_timer: None,
         signal: event_loop.get_signal(),
         loop_handle: handle,
     };
@@ -257,16 +279,30 @@ impl Host {
                     uid: None,
                     offset: 0,
                 });
+                if let Some(timer) = self.unload_timer.take() {
+                    self.loop_handle.remove(timer);
+                }
+                // what it published while no view could read it
+                for kind in [StateKind::Surface, StateKind::Treeview] {
+                    if self.unread[kind as usize] {
+                        self.views.last().unwrap().send(ToView::Damage(kind));
+                    }
+                }
                 self.active.get_or_insert(view);
                 self.send_views();
             }
             ToHost::Detach(view) => {
+                self.links.fetch_sub(1, Ordering::Relaxed);
                 self.views.retain(|other| other.id != view);
                 if self.active == Some(view) {
                     self.active = self.views.first().map(|view| view.id);
                     self.tell_uid();
                 }
                 if self.views.is_empty() {
+                    // so it publishes its latest, which unloading saves
+                    for kind in [StateKind::Surface, StateKind::Treeview] {
+                        self.handle(ToHost::Read(kind));
+                    }
                     self.unload_later();
                 } else {
                     self.send_views();
@@ -385,19 +421,26 @@ impl Host {
     }
 
     /// Unloads the project unless a view comes back meanwhile
-    fn unload_later(&self) {
-        self.loop_handle
+    fn unload_later(&mut self) {
+        if let Some(timer) = self.unload_timer.take() {
+            self.loop_handle.remove(timer);
+        }
+        let timer = self
+            .loop_handle
             .insert_source(Timer::from_duration(UNLOAD_DELAY), |_, &mut (), host| {
+                host.unload_timer = None;
                 host.unload();
                 TimeoutAction::Drop
             })
             .unwrap();
+        self.unload_timer = Some(timer);
     }
 
     /// Saved and stopped: its wl clients close
     fn unload(&mut self) {
         let mut hosts = HOSTS.lock().unwrap_or_else(PoisonError::into_inner);
-        if !self.views.is_empty() {
+        // a link handed this host may not have attached yet
+        if self.links.load(Ordering::Relaxed) > 0 {
             return;
         }
         if let Some(project) = self.project.take() {
