@@ -93,3 +93,53 @@ impl<T: Clone + PartialEq> StatePublisher<T> {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Whether `flush_changed` published (sent `Damage`)
+    fn flushed(
+        publisher: &mut StatePublisher<u32>,
+        value: u32,
+        requests: &calloop::channel::Channel<StandardRequest>,
+        sender: &Sender<StandardRequest>,
+    ) -> bool {
+        publisher.flush_changed(|| value, sender);
+        matches!(
+            requests.try_recv(),
+            Ok(StandardRequest::Damage(StateKind::Surface))
+        )
+    }
+
+    #[test]
+    fn equal_values_are_not_published() {
+        let state = SharedState::new(StateKind::Surface, 0);
+        let mut publisher = StatePublisher::new(state.clone());
+        let (sender, requests) = calloop::channel::channel();
+        assert!(flushed(&mut publisher, 1, &requests, &sender));
+        assert_eq!(state.get(), 1);
+        publisher.ack();
+
+        publisher.damage();
+        assert!(!flushed(&mut publisher, 1, &requests, &sender));
+        // nothing awaits an ack, and the damage was taken
+        assert!(!flushed(&mut publisher, 2, &requests, &sender));
+        publisher.damage();
+        assert!(flushed(&mut publisher, 2, &requests, &sender));
+        assert_eq!(state.get(), 2);
+    }
+
+    #[test]
+    fn changed_values_wait_for_the_ack() {
+        let state = SharedState::new(StateKind::Surface, 0);
+        let mut publisher = StatePublisher::new(state.clone());
+        let (sender, requests) = calloop::channel::channel();
+        assert!(flushed(&mut publisher, 1, &requests, &sender));
+        publisher.damage();
+        assert!(!flushed(&mut publisher, 2, &requests, &sender));
+        assert_eq!(state.get(), 1);
+        publisher.ack();
+        assert!(flushed(&mut publisher, 2, &requests, &sender));
+    }
+}
