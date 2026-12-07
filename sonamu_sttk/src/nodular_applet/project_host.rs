@@ -5,7 +5,8 @@
 use crate::{
     nodular_applet::{
         Answer, AppletClient, AppletContext, AppletSpawnerRegistry, AppletWaker, NodeRequest,
-        NodularAppletInitializer, StandardApplet, group_applet::GroupApplet, project_link,
+        NodularAppletInitializer, StandardApplet, group_applet::GroupApplet,
+        node_tree::group_color, project_link,
     },
     project_store::ProjectId,
     session,
@@ -646,8 +647,13 @@ impl StandardApplet for LinkView {
         self.published.shown_at_once.clone()
     }
 
+    /// The project's own color too (its work space root's, at the link's row): the link saves no work space
     fn treeview_colors(&self) -> Vec<(WorldTreePath, Color)> {
-        self.published.colors.clone()
+        let own =
+            group_color(self.published.saved.as_ref()).map(|color| (WorldTreePath::root(), color));
+        own.into_iter()
+            .chain(self.published.colors.iter().cloned())
+            .collect()
     }
 
     fn treeview_links(&self) -> Vec<WorldTreePath> {

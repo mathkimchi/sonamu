@@ -35,6 +35,7 @@ use sonamu_common::{
 use sonamu_ui::{
     color::Color,
     display_units::{DisplayContainerSize, ToPx},
+    text::Span,
     ui_element::{Style, UIElement, UITree, font_size},
     ui_event::{KeySymbol, MouseEvent, MouseEventKind, PinchPhase, UIEvent},
 };
@@ -1655,13 +1656,33 @@ impl NodeTree {
             .map_or_else(|| label.clone(), |icon| format!("{icon} {label}"))
     }
 
-    /// Its title's color: a group's own (#76), else the palette's
+    /// Its title's color: a group's own (#76) or a link's project's (`Treeview::colors` at its root), else the
+    /// palette's
     fn title_color(&self, id: NodeId) -> Color {
         self.nodes[id]
             .main
             .as_ref()
-            .and_then(|main| group_color(main.get_treeview().saved.as_ref()))
+            .and_then(|main| {
+                let published = main.get_treeview();
+                group_color(published.saved.as_ref()).or_else(|| {
+                    (published.colors.iter())
+                        .find(|(path, _)| path.0.is_empty())
+                        .map(|&(_, color)| color)
+                })
+            })
             .unwrap_or(settings::get().palette.fg)
+    }
+
+    /// It is a link to a stored project (#112): its zoom-out title is underlined, like its treeview row
+    fn is_link(&self, id: NodeId) -> bool {
+        (self.nodes[id].main.as_ref())
+            .and_then(|main| {
+                main.get_treeview()
+                    .saved
+                    .as_ref()
+                    .and_then(project_link::target)
+            })
+            .is_some()
     }
 
     /// Starts the focused node's wl client if it is hibernating
@@ -3298,7 +3319,15 @@ impl NodeTree {
                 panes.iter().map(|pane| {
                     let [x, y, width, _] = pane.rect.map(|value| value as f32 * scale);
                     UITree::leaf_styled(
-                        ui::text(self.title(pane.node), self.title_color(pane.node)),
+                        {
+                            let title =
+                                Span::new(self.title(pane.node), self.title_color(pane.node));
+                            ui::styled([if self.is_link(pane.node) {
+                                title.underlined()
+                            } else {
+                                title
+                            }])
+                        },
                         Style::absolute(
                             [x + INSET, y - f32::midpoint(ui::row_height(), font_size())],
                             [(width - 2.0 * INSET).max(0.0), font_size()],
@@ -4089,7 +4118,7 @@ const WL_ICONS: [(&[&str], char); 4] = [
 ];
 
 /// A group's color (#76), by how it is saved
-fn group_color(saved: Option<&SavedApplet>) -> Option<Color> {
+pub(crate) fn group_color(saved: Option<&SavedApplet>) -> Option<Color> {
     match saved? {
         SavedApplet::Spawner {
             inner: Some(contents),
