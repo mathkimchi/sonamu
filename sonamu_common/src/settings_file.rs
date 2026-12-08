@@ -5,6 +5,7 @@ use serde_json::{Map, Value};
 use std::{
     fs, io,
     path::{Path, PathBuf},
+    sync::LazyLock,
 };
 
 /// Where the settings come from
@@ -36,10 +37,14 @@ pub fn read(path: &Path) -> Result<Option<Value>, LoadError> {
     }
 }
 
+/// Every setting's default, parsed once
+static DEFAULTS_VALUE: LazyLock<Value> =
+    LazyLock::new(|| serde_json::from_str(DEFAULTS).expect("valid default settings"));
+
 /// Every setting's default
 #[must_use]
 pub fn defaults() -> Value {
-    serde_json::from_str(DEFAULTS).expect("valid default settings")
+    DEFAULTS_VALUE.clone()
 }
 
 /// The setting at `path`: the user's, else the default, else `Null`
@@ -47,13 +52,13 @@ pub fn defaults() -> Value {
 pub fn value_at(user: &Value, path: &[&str]) -> Value {
     find(user, path)
         .cloned()
-        .or_else(|| find(&defaults(), path).cloned())
+        .or_else(|| find(&DEFAULTS_VALUE, path).cloned())
         .unwrap_or(Value::Null)
 }
 
 /// Sets the setting at `path` in `user`: removed (with objects it leaves empty) if it's the default
 pub fn set(user: &mut Value, path: &[&str], value: Value) {
-    if find(&defaults(), path).is_some_and(|default| same(default, &value)) {
+    if find(&DEFAULTS_VALUE, path).is_some_and(|default| same(default, &value)) {
         remove(user, path);
         return;
     }
