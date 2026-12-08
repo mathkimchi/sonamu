@@ -281,6 +281,32 @@ fn cancelled() -> bool {
         })
 }
 
+/// A limited eval's globals: its own, over the (read-only) builtins only. The shared globals (eg functions bindings
+/// call) are out of its reach, also through its metatable, `getfenv`, `setfenv` or `require`'s cached modules, so it
+/// can't change what unlimited code runs.
+fn limited_environment(lua: &Lua) -> mlua::Result<mlua::Table> {
+    // sandbox mode puts the builtins in the shared globals' `__index`
+    let builtins: mlua::Table = lua
+        .globals()
+        .metatable()
+        .ok_or_else(|| mlua::Error::runtime("no builtins"))?
+        .get("__index")?;
+    let environment = lua.create_table()?;
+    for name in ["getfenv", "setfenv", "require"] {
+        let refused = lua.create_function(move |_, ()| -> mlua::Result<()> {
+            Err(mlua::Error::runtime(format!(
+                "`{name}` isn't available in a limited eval"
+            )))
+        })?;
+        environment.set(name, refused)?;
+    }
+    let metatable = lua.create_table()?;
+    metatable.set("__index", builtins)?;
+    metatable.set("__metatable", false)?;
+    environment.set_metatable(Some(metatable))?;
+    Ok(environment)
+}
+
 /// The running eval's limit; bindings, hooks and completion have none
 fn max_effect() -> Effect {
     CURRENT.with_borrow(|current| {
@@ -357,7 +383,7 @@ fn run(jobs: &mpsc::Receiver<Job>) {
         }));
         // a limited one can't change what bindings and hooks (unlimited) see
         let result = if max < Effect::Spawn {
-            require::own_environment(&lua)
+            limited_environment(&lua)
                 .map_err(|err| err.to_string())
                 .and_then(|environment| {
                     run_code(&lua, &code, require::EVAL_CHUNK, Some(&environment))
