@@ -293,3 +293,17 @@ impl CharGrid {
         &self.content
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Sized by chars, CRLF lines included: every char lands in its row
+    #[test]
+    fn text_fits_its_grid() {
+        let grid = CharGrid::from("x\r\ny\r\né日");
+        assert_eq!((grid.width(), grid.height()), (2, 3));
+        assert_eq!(grid.get_char(2, 1).character, u32::from('日'));
+        assert_eq!(grid.get_char(1, 0).character, u32::from('y'));
+    }
+}
