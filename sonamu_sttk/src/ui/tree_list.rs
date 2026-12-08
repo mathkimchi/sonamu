@@ -875,4 +875,172 @@ mod tests {
         );
         assert_eq!(list.selected_index(&rows), Some(1));
     }
+
+    /// xorshift, so a failing seed replays
+    struct Rng(u64);
+    impl Rng {
+        fn below(&mut self, n: usize) -> usize {
+            self.0 ^= self.0 << 13;
+            self.0 ^= self.0 >> 7;
+            self.0 ^= self.0 << 17;
+            (self.0 % n as u64) as usize
+        }
+    }
+
+    /// A random forest in pre-order: each row's depth and parent row
+    fn random_forest(rng: &mut Rng) -> (Vec<usize>, Vec<Option<usize>>) {
+        let (mut depths, mut parents) = (Vec::new(), Vec::<Option<usize>>::new());
+        for row in 0..rng.below(14) {
+            // the previous row, or one of its ancestors, or none
+            let mut parent = row.checked_sub(1);
+            for _ in 0..rng.below(4) {
+                parent = parent.and_then(|parent| parents[parent]);
+            }
+            depths.push(parent.map_or(0, |parent| depths[parent] + 1));
+            parents.push(parent);
+        }
+        (depths, parents)
+    }
+
+    /// `target` agrees with the forest the depths come from
+    #[test]
+    fn target_matches_the_forest() {
+        let mut rng = Rng(0x9E37_79B9_7F4A_7C15);
+        for _ in 0..3000 {
+            let (depths, parents) = random_forest(&mut rng);
+            let count = depths.len();
+            let children = |of: Option<usize>| -> Vec<usize> {
+                (0..count).filter(|&row| parents[row] == of).collect()
+            };
+            for from in (0..count).map(Some).chain([None]) {
+                let mine = children(from);
+                for index in 0..4 {
+                    assert_eq!(
+                        target(&depths, from, Move::Child(index)),
+                        mine.get(index).copied()
+                    );
+                }
+                assert_eq!(target(&depths, from, Move::LastChild), mine.last().copied());
+                let Some(row) = from else { continue };
+                assert_eq!(target(&depths, from, Move::Parent), parents[row]);
+                let siblings = children(parents[row]);
+                let at = siblings.iter().position(|&sibling| sibling == row).unwrap();
+                for shift in [-3_isize, -1, 1, 2] {
+                    // clamped at the ends, unless there is none that way
+                    let expected = if shift > 0 {
+                        (at + 1 < siblings.len())
+                            .then(|| siblings[(at + shift.unsigned_abs()).min(siblings.len() - 1)])
+                    } else {
+                        (at > 0).then(|| siblings[at.saturating_sub(shift.unsigned_abs())])
+                    };
+                    assert_eq!(
+                        target(&depths, from, Move::Sibling(shift)),
+                        expected,
+                        "{depths:?} from {row} by {shift}"
+                    );
+                }
+                assert_eq!(target(&depths, from, Move::Next), Some((row + 1) % count));
+            }
+        }
+    }
+
+    /// Random keys and pointer events while the rows and area change under it: what it returns is about rows
+    /// shown, a selection moved to is scrolled into view, and drawing never fails
+    #[test]
+    fn random_use_stays_consistent() {
+        let keys = [
+            KeySymbol::ArrowKeyDown,
+            KeySymbol::ArrowKeyUp,
+            KeySymbol::ArrowKeyLeft,
+            KeySymbol::ArrowKeyRight,
+            KeySymbol::PageDown,
+            KeySymbol::PageUp,
+            KeySymbol::Enter,
+            KeySymbol::Char('0'),
+            KeySymbol::Char('2'),
+            KeySymbol::Char('9'),
+        ];
+        let mut rng = Rng(0x2545_F491_4F6C_DD1D);
+        for _ in 0..300 {
+            let mut list = TreeList::new(true);
+            if rng.below(2) == 0 {
+                list = list.draggable();
+            }
+            let mut rows = rows(&random_forest(&mut rng).0);
+            let mut area = area(1 + rng.below(6));
+            for _ in 0..200 {
+                let (mut keyed, mut pointed) = (false, false);
+                let action = match rng.below(9) {
+                    0 => {
+                        // a filter or collapse: some rows go, ids kept
+                        if rng.below(2) == 0 {
+                            let mut depths = random_forest(&mut rng).0;
+                            depths.truncate(rows.len() + 3);
+                            let mut fresh = self::rows(&depths);
+                            for row in &mut fresh {
+                                row.expander = [None, Some(true), Some(false)][rng.below(3)];
+                            }
+                            rows = fresh;
+                        } else {
+                            area.top = rng.below(3) as f32 * 7.0;
+                            area.height = (rng.below(8) as f32) * row_height() / 1.5;
+                        }
+                        continue;
+                    }
+                    1..=3 => {
+                        keyed = true;
+                        list.handle_key(&rows, keys[rng.below(keys.len())], &area)
+                    }
+                    _ => {
+                        let position = [
+                            rng.below(500) as f64 - 50.0,
+                            rng.below(12) as f64 * f64::from(row_height()) / 2.0 - 10.0,
+                        ];
+                        let kind = match rng.below(4) {
+                            0 => MouseEventKind::Motion,
+                            1 => MouseEventKind::Scroll {
+                                delta: [0.0, 0.0],
+                                v120: Some([0, [-240, -120, 60, 120, 360][rng.below(5)]]),
+                                stop: [false; 2],
+                                ctrl: false,
+                                logo: false,
+                            },
+                            _ => MouseEventKind::Button {
+                                button: BTN_LEFT,
+                                pressed: rng.below(2) == 0,
+                            },
+                        };
+                        pointed = !matches!(kind, MouseEventKind::Button { .. });
+                        let event = MouseEvent {
+                            position,
+                            kind,
+                            time_msec: None,
+                        };
+                        list.handle_mouse(&rows, &event, &area)
+                    }
+                };
+                let shown_id = |id: &usize| rows.iter().any(|row| row.id == *id);
+                match &action {
+                    TreeAction::Open(id) | TreeAction::Toggle(id) => assert!(shown_id(id)),
+                    TreeAction::Drop { dragged, onto, .. } => {
+                        assert!(dragged != onto && shown_id(onto))
+                    }
+                    TreeAction::Moved if keyed => {
+                        let index = list.selected_index(&rows).unwrap();
+                        let scroll = list.scroll(rows.len(), &area);
+                        assert!(
+                            (scroll..scroll + shown(&area)).contains(&index),
+                            "row {index} not in view from {scroll}"
+                        );
+                    }
+                    _ => {}
+                }
+                // only these find the row under the pointer again
+                if pointed {
+                    assert!(list.hovered().is_none_or(|row| row < rows.len()));
+                }
+                list.draw(&rows, &area, true);
+            }
+        }
+    }
 }
