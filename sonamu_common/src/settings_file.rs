@@ -340,4 +340,109 @@ mod tests {
         fs::set_permissions(&program, fs::Permissions::from_mode(0o755)).unwrap();
         assert!(matches!(source(&dir), Source::Program(_)));
     }
+
+    /// xorshift, so a failing case replays
+    struct Rng(u64);
+    impl Rng {
+        fn below(&mut self, n: u64) -> u64 {
+            self.0 ^= self.0 << 13;
+            self.0 ^= self.0 >> 7;
+            self.0 ^= self.0 << 17;
+            self.0 % n
+        }
+
+        fn text(&mut self) -> String {
+            const CHARS: [char; 10] = [
+                'a', '"', '\\', '\n', '\u{1}', '\u{7f}', 'é', '한', '\u{2028}', '😀',
+            ];
+            (0..self.below(4))
+                .map(|_| CHARS[self.below(CHARS.len() as u64) as usize])
+                .collect()
+        }
+
+        fn value(&mut self, depth: u32) -> Value {
+            let kinds = if depth == 0 { 5 } else { 7 };
+            match self.below(kinds) {
+                0 => Value::Null,
+                1 => Value::Bool(self.below(2) == 0),
+                2 => match self.below(3) {
+                    0 => json!(-1),
+                    1 => json!(i64::MIN),
+                    _ => json!(u64::MAX),
+                },
+                3 => json!([0.5, -1e300, 4.0, 1e-7, f64::MAX][self.below(5) as usize]),
+                4 => Value::String(self.text()),
+                5 => Value::Array((0..self.below(4)).map(|_| self.value(depth - 1)).collect()),
+                _ => {
+                    // sometimes a key `format` treats apart (`keybinds`, its groups)
+                    let keys = ["keybinds", "gap", "Keybinds"];
+                    Value::Object(
+                        (0..self.below(4))
+                            .map(|_| {
+                                let key = match self.below(3) {
+                                    0 => keys[self.below(3) as usize].to_owned(),
+                                    _ => self.text(),
+                                };
+                                (key, self.value(depth - 1))
+                            })
+                            .collect(),
+                    )
+                }
+            }
+        }
+    }
+
+    /// Any JSON the user's file holds reads back the same after `format`
+    #[test]
+    fn format_reads_back() {
+        let mut rng = Rng(0x9E37_79B9_7F4A_7C15);
+        for _ in 0..20_000 {
+            let value = rng.value(4);
+            let text = format(&value);
+            let back: Value =
+                serde_json::from_str(&text).unwrap_or_else(|err| panic!("{err}: {text}"));
+            assert_eq!(back, value, "{text}");
+        }
+    }
+
+    /// `set` then `value_at` gives what was set, other settings stay, and setting the defaults back leaves nothing
+    #[test]
+    fn random_sets_read_back() {
+        let mut rng = Rng(0x2545_F491_4F6C_DD1D);
+        let paths: [&[&str]; 6] = [
+            &["gap"],
+            &["palette", "fg"],
+            &["palette", "bg"],
+            &["treeview", "side"],
+            &["new", "deep", "key"],
+            &["new"],
+        ];
+        let defaults = defaults();
+        for _ in 0..2000 {
+            let mut user = json!({});
+            for _ in 0..8 {
+                let path = paths[rng.below(paths.len() as u64) as usize];
+                let value = match rng.below(3) {
+                    0 => find(&defaults, path).cloned().unwrap_or(Value::Null),
+                    _ => rng.value(2),
+                };
+                let others: Vec<_> = paths
+                    .iter()
+                    .filter(|other| !other.starts_with(path) && !path.starts_with(other))
+                    .map(|other| (other, value_at(&user, other)))
+                    .collect();
+                set(&mut user, path, value.clone());
+                assert!(same(&value_at(&user, path), &value), "{path:?} in {user}");
+                for (other, was) in others {
+                    assert_eq!(&value_at(&user, other), &was, "{other:?} after {path:?}");
+                }
+            }
+            // what has no default stays (`null` isn't "left out" for every setting)
+            for path in paths.iter().filter(|path| path[0] != "new") {
+                set(&mut user, path, value_at(&defaults, path));
+            }
+            user.as_object_mut().unwrap().shift_remove("new");
+            assert_eq!(user, json!({}));
+        }
+    }
 }
