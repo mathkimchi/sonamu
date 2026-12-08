@@ -132,11 +132,12 @@ impl AppletRunner {
         level
     }
 
-    /// Sets it (0 to 1, not capped above black), telling the root and the bar
+    /// Sets it (0 to 1; software not below `MIN_SOFTWARE`), telling the root and the bar
     fn set_brightness(&mut self, monitor: &MonitorInfo, level: f32, osd: bool) {
-        let level = level.clamp(0.0, 1.0);
+        let method = method(monitor);
+        let level = method.clamp(level);
         self.brightness.levels.insert(monitor.name.clone(), level);
-        match method(monitor) {
+        match method {
             Method::Backlight => {
                 let percent = format!("{:.0}%", level * 100.0);
                 thread::spawn(move || run("brightnessctl", &["--quiet", "set", &percent]));
@@ -183,6 +184,22 @@ impl Brightness {
                 }
             });
         }
+    }
+}
+
+/// The lowest software brightness: all black looks like a dead monitor and hides the pointer, and the level
+/// is restored at every start
+const MIN_SOFTWARE: f32 = 0.1;
+
+impl Method {
+    /// `level` within what it can set
+    fn clamp(self, level: f32) -> f32 {
+        let min = if self == Self::Software {
+            MIN_SOFTWARE
+        } else {
+            0.0
+        };
+        level.clamp(min, 1.0)
     }
 }
 
