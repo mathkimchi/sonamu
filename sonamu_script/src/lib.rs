@@ -1812,6 +1812,36 @@ mod tests {
         let _ = std::fs::remove_dir_all(dir);
     }
 
+    /// A limited eval can't change what unlimited code runs, nor break later evals
+    #[test]
+    fn limited_evals_cant_reach_shared_globals() {
+        let defined = eval_all(
+            "shared_helper = function() return 'safe' end; shared_table = {f = shared_helper}",
+        );
+        assert!(defined.1.is_ok());
+        for code in [
+            "getmetatable(getfenv()).__index.shared_helper = nil",
+            "getmetatable(_G).__index.shared_helper = nil",
+            "getfenv(0).shared_helper = nil",
+            "rawset(getfenv(0), 'shared_helper', nil)",
+            "_G.shared_helper = nil",
+            "shared_table.f = nil",
+            "require('./x').f = nil",
+            "setfenv(0, {})",
+            "string.upper = nil",
+        ] {
+            let (_handle, outputs) = eval_limited(code.to_string(), Effect::Read, || {});
+            for _ in outputs {}
+            assert_eq!(
+                eval_all("return shared_helper(), shared_table.f(), string.upper('a')").1,
+                Ok(["safe", "safe", "A"]
+                    .map(|text| Value::String(text.into()))
+                    .into()),
+                "{code}"
+            );
+        }
+    }
+
     #[test]
     fn limited_evals() {
         let (_handle, outputs) =
