@@ -803,6 +803,7 @@ pub(super) struct Skipped;
 /// A drawn frame being copied into a buffer
 struct FrameCopy {
     buffer: wgpu::Buffer,
+    origin: [u32; 2],
     width: u32,
     height: u32,
     /// Rows are padded to `wgpu::COPY_BYTES_PER_ROW_ALIGNMENT`
@@ -811,11 +812,12 @@ struct FrameCopy {
     swap_red_blue: bool,
 }
 impl FrameCopy {
-    /// Copies `texture` once `encoder` is submitted; `None` if it can't be copied
+    /// Copies `texture` (drawn from `origin`) once `encoder` is submitted; `None` if it can't be copied
     fn start(
         device: &Device,
         encoder: &mut wgpu::CommandEncoder,
         texture: &wgpu::Texture,
+        origin: [u32; 2],
     ) -> Option<Self> {
         if !texture.usage().contains(wgpu::TextureUsages::COPY_SRC) {
             return None;
@@ -847,6 +849,7 @@ impl FrameCopy {
         );
         Some(Self {
             buffer,
+            origin,
             width,
             height,
             padded_row,
@@ -876,6 +879,7 @@ impl FrameCopy {
             }
         }
         Some(CapturedFrame {
+            origin: self.origin,
             width: self.width,
             height: self.height,
             bgra,
@@ -1028,6 +1032,7 @@ impl UIDisplay {
         do_pending(device, queue, content);
         instances.prepare(device, content.elements.len());
         let size = [texture.width(), texture.height()];
+        let origin_px = origin;
         let origin = origin.map(|coord| coord as f32);
         text_renderer.prepare(device, queue, content, origin, size);
         let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
@@ -1069,7 +1074,7 @@ impl UIDisplay {
         instances.upload(queue);
 
         let copy = capture
-            .then(|| FrameCopy::start(device, &mut encoder, texture))
+            .then(|| FrameCopy::start(device, &mut encoder, texture, origin_px))
             .flatten();
         queue.submit(iter::once(encoder.finish()));
         if let Some(gpu_timer) = gpu_timer {

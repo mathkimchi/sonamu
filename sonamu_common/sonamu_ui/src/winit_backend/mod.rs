@@ -247,8 +247,9 @@ pub enum DisplayRequest {
     SetPointerGrab(PointerGrab),
     /// Moves the pointer to a position in the window (physical px)
     WarpPointer([f64; 2]),
-    /// Draws (even if the content is unchanged) and sends the frame back as `DisplayNotification::Captured`
-    Capture,
+    /// Draws (even if the content is unchanged) and sends back the frames showing these screens
+    /// (`[x, y, width, height]`, window px) as `DisplayNotification::Captured`
+    Capture(Vec<[u32; 4]>),
 }
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum PointerGrab {
@@ -273,8 +274,8 @@ pub enum DisplayNotification {
     /// Raw mouse movement, which still arrives while the pointer is locked.
     /// Only wl clients use it so far.
     RelativeMotion([f64; 2]),
-    /// For a `DisplayRequest::Capture`; `None` if the frame couldn't be copied
-    Captured(Option<CapturedFrame>),
+    /// For a `DisplayRequest::Capture`: the frames drawn on its screens, less those that couldn't be copied
+    Captured(Vec<CapturedFrame>),
     /// The monitors' areas in the window, the main one first.
     /// Not sent when the window is one screen (eg in a window).
     Screens(Vec<ScreenArea>),
@@ -292,6 +293,8 @@ pub struct ScreenArea {
 /// A drawn frame, copied out of the display
 #[derive(Debug, Clone)]
 pub struct CapturedFrame {
+    /// Its top left in the window, px
+    pub origin: [u32; 2],
     pub width: u32,
     pub height: u32,
     /// Rows of B,G,R,A bytes with no padding (ie little-endian `wl_shm` Argb8888)

@@ -166,6 +166,15 @@ struct DrmOutput {
     pending: bool,
 }
 impl DrmOutput {
+    /// It shows part of one of `screens` (`[x, y, width, height]`, scene px)
+    fn shows_any(&self, screens: &[[u32; 4]]) -> bool {
+        let [left, top] = self.origin;
+        let [width, height] = self.monitor.size;
+        screens.iter().any(|&[x, y, w, h]| {
+            x < left + width && left < x + w && y < top + height && top < y + h
+        })
+    }
+
     /// Draws the scene into its next buffer and queues it to be shown
     fn draw(
         &mut self,
@@ -228,8 +237,10 @@ struct DrmDisplay {
     needs_draw: bool,
     /// New content not drawn yet: clients are told it was presented once it is, so they draw at the monitors' rate
     unpresented: bool,
-    /// The next draw is sent back (`DisplayRequest::Capture`)
-    capture: bool,
+    /// Screens to capture (`DisplayRequest::Capture`), until every monitor showing one drew once
+    capture: Vec<[u32; 4]>,
+    /// The monitors drawn for `capture`, with their frames (`None`: couldn't be copied)
+    captured: Vec<(crtc::Handle, Option<CapturedFrame>)>,
     /// Every output's area
     size: DisplayContainerSize,
 
@@ -398,7 +409,8 @@ impl DrmDisplay {
             scene: PrimitiveScene::new_empty(),
             needs_draw: true,
             unpresented: false,
-            capture: false,
+            capture: Vec::new(),
+            captured: Vec::new(),
             size: DisplayContainerSize::new(0, 0),
             pointer: [0.0, 0.0],
             pointer_grab: PointerGrab::None,
@@ -654,8 +666,12 @@ impl DrmDisplay {
                 self.needs_draw = true;
             }
             DisplayRequest::Redraw => self.needs_draw = true,
-            DisplayRequest::Capture => {
-                self.capture = true;
+            DisplayRequest::Capture(screens) => {
+                for screen in screens {
+                    if !self.capture.contains(&screen) {
+                        self.capture.push(screen);
+                    }
+                }
                 self.needs_draw = true;
             }
             // the pointer never leaves the monitor anyway; a lock just stops moving it
@@ -723,30 +739,44 @@ impl DrmDisplay {
                 ));
             }
         }
-        for (index, output) in self.outputs.iter_mut().enumerate() {
+        for output in &mut self.outputs {
             if !output.dirty || output.pending {
                 continue;
             }
-            // a capture is of the wl output, ie the main (first) monitor
-            let capture = self.capture && index == 0;
+            let capture = output.shows_any(&self.capture)
+                && !self.captured.iter().any(|(crtc, _)| *crtc == output.crtc);
             match output.draw(&mut self.renderer, &self.scene, capture) {
-                Ok(captured) => {
-                    if capture {
-                        self.capture = false;
-                        let _ = self
-                            .display_notification_queue
-                            .send(DisplayNotification::Captured(captured));
-                    }
-                }
+                Ok(frame) if capture => self.captured.push((output.crtc, frame)),
+                Ok(_) => {}
                 Err(err) => log::warn!("Couldn't draw on {:?}: {err}", output.connector),
             }
         }
         self.scene.elements.truncate(scene_len);
+        self.send_captured();
         if std::mem::take(&mut self.unpresented) {
             let _ = self
                 .display_notification_queue
                 .send(DisplayNotification::Presented);
         }
+    }
+
+    /// Sends the capture once every monitor showing its screens drew for it
+    fn send_captured(&mut self) {
+        let done = self.outputs.iter().all(|output| {
+            !output.shows_any(&self.capture)
+                || self.captured.iter().any(|(crtc, _)| *crtc == output.crtc)
+        });
+        if self.capture.is_empty() || !done {
+            return;
+        }
+        self.capture.clear();
+        let frames = std::mem::take(&mut self.captured)
+            .into_iter()
+            .filter_map(|(_, frame)| frame)
+            .collect();
+        let _ = self
+            .display_notification_queue
+            .send(DisplayNotification::Captured(frames));
     }
 
     /// The monitor showed its queued frame, so it can draw again

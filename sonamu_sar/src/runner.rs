@@ -820,8 +820,9 @@ impl AppletRunner {
         self.ui_handle.set_ui_content(scene);
         self.profile.add_since("redraw", start);
         self.profile.frame_done();
-        if self.smithay_state.wants_capture() {
-            self.ui_handle.capture();
+        let screens = self.smithay_state.capture_screens();
+        if !screens.is_empty() {
+            self.ui_handle.capture(screens);
         }
     }
 

@@ -105,7 +105,7 @@ impl UIHandle {
                         runner.relative_pointer_motion(delta);
                     }
                     DisplayNotification::Captured(captured) => {
-                        runner.smithay_state.frames_captured(captured.as_ref());
+                        runner.smithay_state.frames_captured(&captured);
                     }
                     DisplayNotification::Monitors(monitors) => {
                         runner.smithay_state.set_monitors(monitors);
@@ -203,9 +203,9 @@ impl UIHandle {
         (self.display_proxy)(DisplayRequest::WarpPointer(position));
     }
 
-    /// The display sends back its next drawn frame (`DisplayNotification::Captured`)
-    pub fn capture(&self) {
-        (self.display_proxy)(DisplayRequest::Capture);
+    /// The display sends back its next frames showing these screens (`DisplayNotification::Captured`)
+    pub fn capture(&self, screens: Vec<[u32; 4]>) {
+        (self.display_proxy)(DisplayRequest::Capture(screens));
     }
 
     pub fn set_display_layout(&self, layout: Vec<(String, Placement)>) {

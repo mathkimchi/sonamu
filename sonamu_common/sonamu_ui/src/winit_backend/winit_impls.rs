@@ -72,7 +72,8 @@ impl winit::application::ApplicationHandler for UIDisplay {
                 DisplayRequest::Redraw => window.request_redraw(),
                 // a window's screens are split by the runner
                 DisplayRequest::SetLayout(_) | DisplayRequest::SoftwareBrightness { .. } => {}
-                DisplayRequest::Capture => {
+                // the window is every screen
+                DisplayRequest::Capture(_) => {
                     self.capture = true;
                     window.request_redraw();
                 }
@@ -236,7 +237,9 @@ impl UIDisplay {
                 && std::mem::take(&mut self.capture)
             {
                 self.display_notification_queue
-                    .send(DisplayNotification::Captured(captured))
+                    .send(DisplayNotification::Captured(
+                        captured.into_iter().collect(),
+                    ))
                     .unwrap();
             }
             self.display_notification_queue

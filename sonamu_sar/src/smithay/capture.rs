@@ -77,20 +77,30 @@ impl SmithayState {
         }
     }
 
-    /// A frame is waiting for the next draw
-    pub fn wants_capture(&self) -> bool {
-        !self.capture.frames.is_empty()
+    /// The screens of the frames waiting for the next draw
+    pub fn capture_screens(&self) -> Vec<[u32; 4]> {
+        self.capture
+            .frames
+            .iter()
+            .filter_map(|(_, output)| self.output_screen(output))
+            .collect()
     }
 
-    /// Fills every waiting frame with the drawn frame (`None`: it couldn't be copied)
-    pub fn frames_captured(&mut self, captured: Option<&CapturedFrame>) {
+    /// Fills every waiting frame from the drawn frame showing its screen
+    pub fn frames_captured(&mut self, captured: &[CapturedFrame]) {
         let presented = self.clock.now();
         for (frame, output) in std::mem::take(&mut self.capture.frames) {
             let Some(screen) = self.output_screen(&output) else {
                 frame.fail(CaptureFailureReason::Stopped);
                 continue;
             };
-            match captured.map(|captured| copy_into(&frame, captured, screen)) {
+            let [x, y, ..] = screen;
+            let shown = captured.iter().find(|captured| {
+                let [left, top] = captured.origin;
+                (left..left + captured.width).contains(&x)
+                    && (top..top + captured.height).contains(&y)
+            });
+            match shown.map(|captured| copy_into(&frame, captured, screen)) {
                 Some(Ok(())) => frame.success(Transform::Normal, None, presented),
                 Some(Err(reason)) => frame.fail(reason),
                 None => frame.fail(CaptureFailureReason::Unknown),
@@ -99,12 +109,13 @@ impl SmithayState {
     }
 }
 
-/// The screen's part of the window into the frame's shm buffer, at its top-left (cropped to it)
+/// The screen's part of the captured frame into the frame's shm buffer, at its top-left (cropped to it)
 fn copy_into(
     frame: &Frame,
     captured: &CapturedFrame,
     [x, y, width, height]: [u32; 4],
 ) -> Result<(), CaptureFailureReason> {
+    let [x, y] = [x - captured.origin[0], y - captured.origin[1]];
     with_buffer_contents_mut(&frame.buffer(), |content_ptr, length, metadata| {
         // SAFETY: same as in `SmithayState::import_buffer`
         let pool = unsafe { std::slice::from_raw_parts_mut(content_ptr, length) };
