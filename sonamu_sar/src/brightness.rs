@@ -132,12 +132,11 @@ impl AppletRunner {
         level
     }
 
-    /// Sets it (0 to 1; software not below `MIN_SOFTWARE`), telling the root and the bar
+    /// Sets it (0 to 1, not capped above black), telling the root and the bar
     fn set_brightness(&mut self, monitor: &MonitorInfo, level: f32, osd: bool) {
-        let method = method(monitor);
-        let level = method.clamp(level);
+        let level = level.clamp(0.0, 1.0);
         self.brightness.levels.insert(monitor.name.clone(), level);
-        match method {
+        match method(monitor) {
             Method::Backlight => {
                 let percent = format!("{:.0}%", level * 100.0);
                 thread::spawn(move || run("brightnessctl", &["--quiet", "set", &percent]));
@@ -184,22 +183,6 @@ impl Brightness {
                 }
             });
         }
-    }
-}
-
-/// The lowest software brightness: all black looks like a dead monitor and hides the pointer, and the level
-/// is restored at every start
-const MIN_SOFTWARE: f32 = 0.1;
-
-impl Method {
-    /// `level` within what it can set
-    fn clamp(self, level: f32) -> f32 {
-        let min = if self == Self::Software {
-            MIN_SOFTWARE
-        } else {
-            0.0
-        };
-        level.clamp(min, 1.0)
     }
 }
 
@@ -301,17 +284,6 @@ fn parse_vcp(out: &str) -> Option<f32> {
 
 #[cfg(test)]
 mod tests {
-    use super::{MIN_SOFTWARE, Method};
-
-    #[test]
-    fn software_brightness_never_black() {
-        assert_eq!(Method::Software.clamp(0.0), MIN_SOFTWARE);
-        assert_eq!(Method::Software.clamp(0.5), 0.5);
-        assert_eq!(Method::Software.clamp(2.0), 1.0);
-        assert_eq!(Method::Ddc(1).clamp(0.0), 0.0);
-        assert_eq!(Method::Backlight.clamp(-1.0), 0.0);
-    }
-
     #[test]
     fn parses_ddcutil_brief() {
         assert_eq!(super::parse_vcp("VCP 10 C 30 100\n"), Some(0.3));
