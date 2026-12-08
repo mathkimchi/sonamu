@@ -4665,4 +4665,199 @@ mod tests {
         tree.update_layout();
         assert!(tree.zoom_anim.is_none());
     }
+
+    /// xorshift, so a failing seed replays
+    struct Rng(u64);
+    impl Rng {
+        fn below(&mut self, n: usize) -> usize {
+            self.0 ^= self.0 << 13;
+            self.0 ^= self.0 >> 7;
+            self.0 ^= self.0 << 17;
+            (self.0 % n as u64) as usize
+        }
+
+        fn pick<T: Copy>(&mut self, items: &[T]) -> T {
+            items[self.below(items.len())]
+        }
+    }
+
+    fn random_tabs(rng: &mut Rng, depth: usize) -> Vec<SavedTree> {
+        (0..rng.below(4))
+            .map(|_| {
+                let children = if depth == 0 {
+                    Vec::new()
+                } else {
+                    random_tabs(rng, depth - 1)
+                };
+                SavedTree {
+                    half: rng.below(4) == 0,
+                    ..tab_uid(NodeUid::new(), children)
+                }
+            })
+            .collect()
+    }
+
+    fn uids(tree: &NodeTree) -> std::collections::BTreeSet<NodeUid> {
+        tree.nodes.values().map(|node| node.uid).collect()
+    }
+
+    /// Waits until every woken main published what it saves (a woken node is left out of `save` until then)
+    fn settle(tree: &NodeTree) {
+        for _ in 0..200 {
+            let published = tree.nodes.values().all(|node| {
+                node.hibernated.is_some()
+                    || node
+                        .main
+                        .as_ref()
+                        .is_none_or(|main| main.get_treeview().saved.is_some())
+            });
+            if published {
+                return;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        panic!("a main never published");
+    }
+
+    /// One step of `random_edits_keep_the_tree`: edit `op` at `id`, checked where it promises something
+    fn random_edit(
+        tree: &mut NodeTree,
+        rng: &mut Rng,
+        op: usize,
+        id: NodeId,
+        context: &dyn Fn() -> String,
+    ) {
+        let ids: Vec<NodeId> = tree.nodes.keys().collect();
+        let root = tree.root();
+        let before = uids(tree);
+        match op {
+            0 => {
+                let Some(plucked) = tree.pluck(id) else {
+                    assert_eq!(id, root, "{}", context());
+                    return;
+                };
+                let ids: Vec<NodeId> = tree.nodes.keys().collect();
+                let parent = rng.pick(&ids);
+                let position = match rng.below(3) {
+                    0 => SpawnPosition::AppendChild,
+                    _ => SpawnPosition::InsertChild {
+                        child_index: rng.below(5),
+                    },
+                };
+                let placed = tree.place(parent, position, plucked);
+                assert_eq!(tree.focused_node(), placed, "{}", context());
+                assert_eq!(uids(tree), before, "{}", context());
+            }
+            1 => {
+                let target = rng.pick(&ids);
+                let side = rng.pick(&[ZoomSide::Before, ZoomSide::After, ZoomSide::Below]);
+                if id == root
+                    || tree.contains(id, target)
+                    || (target == root && side != ZoomSide::Below)
+                {
+                    return;
+                }
+                let focused = tree.focused_node();
+                tree.move_node(id, target, side);
+                assert_eq!(uids(tree), before, "{}", context());
+                if !tree.contains(id, focused) {
+                    assert_eq!(tree.focused_node(), focused, "focus moved: {}", context());
+                }
+            }
+            2 => {
+                let focused = tree.focused_node();
+                tree.swap_sibling(id, rng.pick(&[-2, -1, 1, 3]));
+                assert_eq!(tree.focused_node(), focused, "{}", context());
+            }
+            3 => {
+                settle(tree);
+                let saved = tree.save();
+                let uid = tree.nodes[id].uid;
+                if !tree.close(id) {
+                    return;
+                }
+                let entry = history::entries()
+                    .into_iter()
+                    .find(|entry| entry.tree.id == Some(uid));
+                let Some(entry) = entry else { return };
+                history::take(entry.id);
+                let parent = node_with_uid(tree, entry.ancestors[0]);
+                tree.restore_closed(parent, entry);
+                tree.check_invariants();
+                assert_eq!(tree.save(), saved, "{}", context());
+            }
+            4 => {
+                let path = tree.path_of(rng.pick(&ids)).unwrap();
+                tree.focus_path(&WorldTreePath::from_tree_path(&path));
+                assert_eq!(tree.node_at(&path), Some(tree.focused_node()));
+            }
+            // paths from a stale treeview
+            5 => {
+                let steps = (0..rng.below(4))
+                    .map(|_| Step::Child(rng.below(4)))
+                    .collect();
+                tree.focus_path(&WorldTreePath(steps));
+            }
+            6 => {
+                let path = TreeNodePath((0..rng.below(4)).map(|_| rng.below(4)).collect());
+                tree.set_view_root(&path);
+            }
+            7 => tree.toggle_view_root(),
+            8 => tree.toggle_collapsed(id),
+            9 => tree.set_screen_count(1 + rng.below(3)),
+            10 => tree.activate_screen(rng.below(3)),
+            11 => tree.move_zoom(rng.pick(&[
+                Traversal::Sibling(-1),
+                Traversal::Sibling(1),
+                Traversal::Parent,
+                Traversal::Child(0),
+            ])),
+            _ => tree.toggle_half(id),
+        }
+    }
+
+    /// Random edits, as the treeview, keys, zoom-out drags, screens and history make them: the tree stays
+    /// consistent, moves keep every node, a close undone right away gives the same tree back, and a saved tree
+    /// restores to itself
+    #[test]
+    fn random_edits_keep_the_tree() {
+        let size = DisplayContainerSize::new(1600, 1000);
+        for seed in 1..=40_u64 {
+            let mut rng = Rng(seed.wrapping_mul(0x9E37_79B9_7F4A_7C15));
+            let saved = SavedTree {
+                children: random_tabs(&mut rng, 3),
+                ..SavedTree::default()
+            };
+            let mut tree = new_tree(saved);
+            tree.latest_size = Some(size);
+            let mut log = Vec::new();
+            for _ in 0..150 {
+                let ids: Vec<NodeId> = tree.nodes.keys().collect();
+                let id = rng.pick(&ids);
+                let op = rng.below(13);
+                log.push(format!("{op} on {:?}", tree.path_of(id).unwrap().0));
+                let context = || format!("seed {seed}: {log:#?}");
+                random_edit(&mut tree, &mut rng, op, id, &context);
+                tree.check_invariants();
+                tree.update_view_root();
+                assert!(
+                    tree.contains(tree.view_root, tree.focused_node()),
+                    "focus outside the view root: {}",
+                    context()
+                );
+                tree.update_layout();
+                tree.get_window();
+                let _ = tree.zoom_window(size);
+                for screen in 0..tree.screen_count() {
+                    tree.view_root_path(screen);
+                    tree.view_parent(screen);
+                    tree.screen_focus_path(screen);
+                    tree.screen_focus_uids(screen);
+                }
+            }
+            settle(&tree);
+            let saved = tree.save();
+            assert_eq!(new_tree(saved.clone()).save(), saved, "seed {seed}");
+        }
+    }
 }
