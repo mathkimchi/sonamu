@@ -326,4 +326,67 @@ mod tests {
         ];
         assert_eq!(names(&monitors), ["DP-1", "DP-2", "BOE X Unknown"]);
     }
+
+    /// Random monitors and layouts (from the setting, or any output-management client, so any `i32`): each shown
+    /// monitor once, none overlapping, the top left at `[0, 0]`
+    #[test]
+    fn random_layouts_never_overlap() {
+        let state = std::cell::Cell::new(0x9E37_79B9_7F4A_7C15_u64);
+        let below = |n: u64| {
+            let mut x = state.get();
+            x ^= x << 13;
+            x ^= x >> 7;
+            x ^= x << 17;
+            state.set(x);
+            x % n
+        };
+        for _ in 0..5000 {
+            let count = 1 + below(4) as usize;
+            let monitors: Vec<Monitor> = (0..count)
+                .map(|index| {
+                    let size = [1 + below(4000) as u32, 1 + below(3000) as u32];
+                    // some share a description, so are named by connector
+                    monitor(&format!("DP-{index}"), &format!("A B {}", below(2)), size)
+                })
+                .collect();
+            let coordinate = || match below(8) {
+                0 => [i32::MIN, i32::MAX][below(2) as usize],
+                _ => below(10_000) as i32 - 5000,
+            };
+            let layout: Vec<(String, Placement)> = (0..below(5))
+                .map(|_| {
+                    let name = format!("dp-{}", below(5));
+                    let placement = Placement {
+                        position: (below(4) != 0).then(|| [coordinate(), coordinate()]),
+                        primary: below(3) == 0,
+                        off: below(5) == 0,
+                    };
+                    (name, placement)
+                })
+                .collect();
+            let arranged = arrange(&monitors, &layout);
+            let context = format!("{monitors:?} {layout:?} -> {arranged:?}");
+            let mut shown: Vec<usize> = arranged.iter().map(|&(index, _)| index).collect();
+            shown.sort_unstable();
+            shown.dedup();
+            assert_eq!(shown.len(), arranged.len(), "{context}");
+            assert!(!arranged.is_empty(), "{context}");
+            let rects: Vec<[u64; 4]> = arranged
+                .iter()
+                .map(|&(index, [x, y])| {
+                    let [width, height] = monitors[index].size.map(u64::from);
+                    let [x, y] = [x, y].map(u64::from);
+                    [x, y, x + width, y + height]
+                })
+                .collect();
+            assert_eq!(rects.iter().map(|r| r[0]).min(), Some(0), "{context}");
+            assert_eq!(rects.iter().map(|r| r[1]).min(), Some(0), "{context}");
+            for (i, a) in rects.iter().enumerate() {
+                for b in &rects[i + 1..] {
+                    let overlap = a[0] < b[2] && b[0] < a[2] && a[1] < b[3] && b[1] < a[3];
+                    assert!(!overlap, "{context}");
+                }
+            }
+        }
+    }
 }
