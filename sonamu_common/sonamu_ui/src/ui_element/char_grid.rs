@@ -169,7 +169,7 @@ impl CharGrid {
     /// Makes width and height the smallest necessary to fit everything.
     #[must_use]
     pub fn new_monostyled(raw_content: &str, fg: Color, bg: Color, style: CharCellStyle) -> Self {
-        let Some(width) = raw_content.lines().map(str::len).max() else {
+        let Some(width) = raw_content.lines().map(|line| line.chars().count()).max() else {
             return Self {
                 width: 0,
                 height: 0,
@@ -191,7 +191,7 @@ impl CharGrid {
                 width * height
             ],
         };
-        for (row, line_str) in raw_content.split('\n').enumerate() {
+        for (row, line_str) in raw_content.lines().enumerate() {
             for (col, c) in line_str.chars().enumerate() {
                 s.set_char(c, row, col);
             }
