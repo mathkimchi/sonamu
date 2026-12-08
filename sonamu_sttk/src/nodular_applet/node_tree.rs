@@ -609,7 +609,12 @@ impl NodeTree {
             .flat_map(|&child| self.save_subtree(child))
             .collect();
         let main = match &node.main {
-            Some(main) => match main.get_treeview().saved {
+            // a stand-in may not have published what it saves yet
+            Some(main) => match node
+                .hibernated
+                .clone()
+                .or_else(|| main.get_treeview().saved)
+            {
                 Some(saved) => Some(saved),
                 None => return children,
             },
@@ -1776,11 +1781,12 @@ impl NodeTree {
     /// Remembers the node, if its main saves, to restore it (`restore_closed`).
     /// Its ancestors end at this tree's root (the root completes them, `history::complete_ancestors`).
     fn record_closed(&self, id: NodeId) {
-        let Some(mut saved) = self.nodes[id]
-            .main
-            .as_ref()
-            .and_then(|main| main.get_treeview().saved)
-        else {
+        let node = &self.nodes[id];
+        let Some(mut saved) = node.main.as_ref().and_then(|main| {
+            node.hibernated
+                .clone()
+                .or_else(|| main.get_treeview().saved)
+        }) else {
             return;
         };
         // a closed link's project is saved to the store (and restored from there)
