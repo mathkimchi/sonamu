@@ -45,6 +45,9 @@ pub struct MonitorInfo {
     pub primary: bool,
 }
 
+/// How far from `[0, 0]` a monitor can be placed, px
+const MAX_POSITION: i32 = 1 << 20;
+
 /// Monitor vendors by PNP id (hwdata's `pnp.ids`: `DEL\tDell Inc.` lines, sorted)
 const PNP_IDS: &str = include_str!("../../../../assets/pnp.ids");
 
@@ -171,6 +174,8 @@ pub fn arrange(monitors: &[Monitor], layout: &[(String, Placement)]) -> Vec<(usi
     let mut placed: Vec<(usize, [i32; 4])> = Vec::new();
     for &index in &order {
         if let Some(position) = placement(index).position {
+            // a client may ask for any position; this keeps rects in `i32` and f32-exact
+            let position = position.map(|c| c.clamp(-MAX_POSITION, MAX_POSITION));
             let [left, top, right, bottom] = rect(index, position);
             let overlaps = placed
                 .iter()
