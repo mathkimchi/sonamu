@@ -259,4 +259,63 @@ mod tests {
         assert_eq!(filter.moved(Tap::None, 1200), None);
         assert!(!filter.pass(Tap::None, WINDOW, false, LEFT, false, 2000));
     }
+
+    /// Random taps, button presses and motions (times wrapping around), in every mode: what the client sees of
+    /// each button stays paired (no second press, no release of a button it doesn't hold) and nothing stays held
+    #[test]
+    fn random_input_keeps_buttons_paired() {
+        let mut state = 0x9E37_79B9_7F4A_7C15_u64;
+        let mut below = |n: u64| {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            state % n
+        };
+        for case in 0..3000 {
+            let mode = [Tap::None, Tap::Single, Tap::Smart][case % 3];
+            let mut filter = TapFilter::default();
+            let mut time = (u32::MAX - 3000).wrapping_add(below(6000) as u32);
+            // libinput's view (held, and whether by a tap) and the client's
+            let mut down: Vec<(u32, bool)> = Vec::new();
+            let mut client: Vec<u32> = Vec::new();
+            let mut log = Vec::new();
+            let press = |client: &mut Vec<u32>, button, log: &Vec<String>| {
+                assert!(!client.contains(&button), "pressed twice: {log:?}");
+                client.push(button);
+            };
+            for step in 0..60 {
+                time = time.wrapping_add(below(500) as u32);
+                let button = [LEFT, LEFT + 1, LEFT + 2][below(3) as usize];
+                // at the end, everything is let go
+                let release_all = step >= 50;
+                if !release_all && below(3) == 0 {
+                    log.push(format!("move {time}"));
+                    if let Some(button) = filter.moved(mode, time) {
+                        press(&mut client, button, &log);
+                    }
+                } else if let Some(i) = down.iter().position(|&(held, _)| held == button) {
+                    log.push(format!("release {button} {time}"));
+                    let (_, tap) = down.remove(i);
+                    if filter.pass(mode, WINDOW, tap, button, false, time) {
+                        let at = client.iter().position(|&held| held == button);
+                        assert!(at.is_some(), "released unpressed: {log:?}");
+                        client.remove(at.unwrap());
+                    }
+                } else if !release_all {
+                    let tap = below(2) == 0;
+                    log.push(format!("press {button} tap {tap} {time}"));
+                    down.push((button, tap));
+                    if filter.pass(mode, WINDOW, tap, button, true, time) {
+                        press(&mut client, button, &log);
+                    }
+                }
+            }
+            for (button, tap) in down {
+                if filter.pass(mode, WINDOW, tap, button, false, time) {
+                    client.retain(|&held| held != button);
+                }
+            }
+            assert!(client.is_empty(), "{mode:?} left {client:?} held: {log:?}");
+        }
+    }
 }
