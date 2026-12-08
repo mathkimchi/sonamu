@@ -301,6 +301,17 @@ fn parse_vcp(out: &str) -> Option<f32> {
 
 #[cfg(test)]
 mod tests {
+    use super::{MIN_SOFTWARE, Method};
+
+    #[test]
+    fn software_brightness_never_black() {
+        assert_eq!(Method::Software.clamp(0.0), MIN_SOFTWARE);
+        assert_eq!(Method::Software.clamp(0.5), 0.5);
+        assert_eq!(Method::Software.clamp(2.0), 1.0);
+        assert_eq!(Method::Ddc(1).clamp(0.0), 0.0);
+        assert_eq!(Method::Backlight.clamp(-1.0), 0.0);
+    }
+
     #[test]
     fn parses_ddcutil_brief() {
         assert_eq!(super::parse_vcp("VCP 10 C 30 100\n"), Some(0.3));
