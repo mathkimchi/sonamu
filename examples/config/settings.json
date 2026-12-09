@@ -37,6 +37,7 @@
       {"mods": ["logo"], "key": "w", "command": "close"},
       {"mods": ["logo"], "key": "g", "command": "wrap_group"},
       {"mods": ["logo"], "key": "p", "command": "projects"},
+      {"mods": ["logo", "shift"], "key": "p", "command": "projects_top"},
       {"mods": ["logo"], "key": "f", "command": "toggle_half"},
       {"mods": ["logo"], "key": "r", "command": "restore_closed"}
     ],

@@ -133,6 +133,7 @@ fn describe(action: &Action) -> String {
         ("wrap_group", _) => "wrap current tab in a group".to_owned(),
         ("projects", _) => "open the project manager".to_owned(),
         ("projects_sibling", _) => "open the project manager as sibling".to_owned(),
+        ("projects_top", _) => "open the project manager at the top level".to_owned(),
         ("toggle_half", _) => "toggle half-view".to_owned(),
         ("spawn", Some(program)) => format!("spawn {program}"),
         ("spawn_sibling", Some(program)) => format!("spawn {program} as sibling"),

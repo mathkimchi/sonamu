@@ -193,6 +193,10 @@ pub const KEYBIND_COMMANDS: &[CommandSpec] = &[
         args: ArgKind::None,
     },
     CommandSpec {
+        name: "projects_top",
+        args: ArgKind::None,
+    },
+    CommandSpec {
         name: "toggle_half",
         args: ArgKind::None,
     },

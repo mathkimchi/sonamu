@@ -32,8 +32,8 @@ use sonamu_common::{
     command::{self, NodeCall, NodeUid, Value, World},
     sap::{
         packets::{
-            BarState, OpenApplet, SpawnPosition, StandardEvent, StandardRequest, StateKind,
-            Treeview,
+            BarState, NewApplet, NodeAction, OpenApplet, SpawnPosition, StandardEvent,
+            StandardRequest, StateKind, Treeview,
         },
         raw_client_initializer::RawClientInitializer,
         session::{SavedTree, Session, SideView},
@@ -897,6 +897,15 @@ impl RootNodeApplet {
             }
             RootKeybind::Swipe { vertical, forward } => self.swipe_key(vertical, forward),
             RootKeybind::RestoreClosed => self.restore(history::pop_newest()),
+            RootKeybind::ProjectsTop => {
+                let screen = self.holder.tree.active_screen();
+                let top = view_top(&self.holder.tree, self.view_path.as_ref(), screen);
+                let spawn = NodeAction::Spawn {
+                    applet: NewApplet::Projects,
+                    sibling: false,
+                };
+                self.holder.node_action(&top, spawn);
+            }
             // pins it with the keys, then gives them, then unpins
             RootKeybind::History => {
                 let unpin = self.pinned == Some(SideView::History) && self.history_pointer.keys;
@@ -2032,6 +2041,13 @@ fn treeview_mouse(
     )
 }
 
+/// The treeview's view root: where its top level is added to
+fn view_top(tree: &NodeTree, view_path: Option<&WorldTreePath>, screen: usize) -> WorldTreePath {
+    view_path
+        .cloned()
+        .unwrap_or_else(|| WorldTreePath::from_tree_path(&tree.view_root_path(screen)))
+}
+
 /// The treeview's rows (without the whole world's root), and where its menu adds things when opened on no row (the
 /// view root)
 fn view_rows(
@@ -2039,9 +2055,7 @@ fn view_rows(
     view_path: Option<&WorldTreePath>,
     screen: usize,
 ) -> (Vec<TreeviewRow>, WorldTreePath) {
-    let general = view_path
-        .cloned()
-        .unwrap_or_else(|| WorldTreePath::from_tree_path(&tree.view_root_path(screen)));
+    let general = view_top(tree, view_path, screen);
     let mut rows = view_tree_rows(tree, view_path, screen, true);
     // the whole world's root is implied: its children are the top level (traversal still reaches it)
     if view_path.is_none() && general.0.is_empty() && !rows.is_empty() {
@@ -2087,6 +2101,8 @@ enum RootKeybind {
     RestoreClosed,
     /// Toggles the history as the pinned side view (#162)
     History,
+    /// The project manager at the top level, like the treeview's `+`
+    ProjectsTop,
     /// Like a 3 finger swipe, by one row
     Swipe {
         vertical: bool,
@@ -2094,7 +2110,8 @@ enum RootKeybind {
     },
 }
 impl RootKeybind {
-    /// From the keybinds (setting `keybinds`): `help`, `view_root`, `view_parent`, `restore_closed`, `history`, `swipe` and a direction
+    /// From the keybinds (setting `keybinds`): `help`, `view_root`, `view_parent`, `restore_closed`, `history`, `projects_top`, `swipe` and a
+    /// direction
     fn of(ui_event: &UIEvent) -> Option<Self> {
         let &UIEvent::Key { modifiers, .. } = ui_event else {
             return None;
@@ -2106,6 +2123,7 @@ impl RootKeybind {
             "view_parent" => Self::ViewParent,
             "restore_closed" => Self::RestoreClosed,
             "history" => Self::History,
+            "projects_top" => Self::ProjectsTop,
             "swipe" => {
                 let (vertical, forward) = match args.first()?.as_str()? {
                     "left" => (false, false),
