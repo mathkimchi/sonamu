@@ -2371,6 +2371,26 @@ mod tests {
     use sonamu_common::sap::{packets::NodeAction, session::SavedApplet};
     use sonamu_ui::ui_element::PrimitiveScene;
 
+    /// Super+Shift+P (by default) is the root's: the project manager at the top level, not as a sibling
+    #[test]
+    fn projects_top_is_the_roots() {
+        let key = UIEvent::Key {
+            symbol: Some(KeySymbol::Char('p')),
+            modifiers: KeyModifiers {
+                logo: true,
+                shift: true,
+                ..KeyModifiers::NONE
+            },
+            raw_keycode: 25,
+            pressed: true,
+        };
+        assert!(matches!(
+            RootKeybind::of(&key),
+            Some(RootKeybind::ProjectsTop)
+        ));
+        assert!(standard_keybind_request(&key).is_none());
+    }
+
     #[test]
     fn capture_takes_every_key() {
         let key = UIEvent::Key {
