@@ -8,6 +8,7 @@ use crate::{
         group_applet::GroupApplet,
         history,
         node_tree::{AttachClient, NodeId, NodeTree, SpawnClient},
+        project_manager,
     },
     standard_keybinds::{browser, terminal},
 };
@@ -292,6 +293,12 @@ impl NodeHolder {
                 return;
             }
             NewApplet::Group => GroupApplet::empty(self.directory.clone()),
+            NewApplet::Projects => {
+                let Some(initializer) = self.initializer(project_manager::SPAWNER, &[]) else {
+                    return;
+                };
+                initializer
+            }
             NewApplet::FileManager => {
                 let directory = self
                     .directory

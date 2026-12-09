@@ -35,7 +35,8 @@ pub fn close_width() -> f32 {
     row_height()
 }
 /// What the menu's `New` items list, and their labels
-const NEW_APPLETS: [(NewApplet, &str); 4] = [
+const NEW_APPLETS: [(NewApplet, &str); 5] = [
+    (NewApplet::Projects, "Project selector"),
     (NewApplet::Terminal, "Terminal"),
     (NewApplet::Browser, "Browser"),
     (NewApplet::FileManager, "File manager"),
@@ -140,8 +141,8 @@ pub struct TreeviewPointer {
     /// Where in the hovered row the pointer is
     zone: DropZone,
     press: Option<Press>,
-    /// Draws the rows, scrolls them, and selects the focused one (its keys are traversal's)
-    list: TreeList<WorldTreePath>,
+    /// Draws the rows (and the `+` row, `None`), scrolls them, and selects the focused one (its keys are traversal's)
+    list: TreeList<Option<WorldTreePath>>,
     /// The focused row last scrolled to, so it is scrolled to again only when focus moves
     followed: Option<WorldTreePath>,
     /// Opened by a right click
@@ -444,8 +445,35 @@ impl TreeviewPointer {
         })
     }
 
+    /// The list's hover and scrolling; no hover while dragging: the drop marker shows where
+    fn list_hover(
+        &mut self,
+        event: &MouseEvent,
+        in_treeview: bool,
+        rows: &[TreeviewRow],
+        area: &TreeArea,
+    ) {
+        if matches!(event.kind, MouseEventKind::Button { .. }) {
+            return;
+        }
+        let dragging = self.press.as_ref().is_some_and(|press| press.dragging);
+        let list_rows = list_rows(rows, None, None);
+        let away = MouseEvent {
+            kind: MouseEventKind::Motion,
+            position: [-1.0; 2],
+            ..*event
+        };
+        let scroll = matches!(event.kind, MouseEventKind::Scroll { .. });
+        if in_treeview && (scroll || !dragging) {
+            self.list.handle_mouse(&list_rows, event, area);
+        }
+        if !in_treeview || dragging {
+            self.list.handle_mouse(&list_rows, &away, area);
+        }
+    }
+
     /// `position` is relative to the treeview's top-left; `in_treeview` is whether it's over the treeview.
-    /// `general` is where the menu of the empty space (or a `‹` row) adds things.
+    /// `general` is where the menu of the empty space (or a `‹` or `+` row) and the `+` row add things.
     pub fn handle_mouse(
         &mut self,
         event: &MouseEvent,
@@ -456,29 +484,12 @@ impl TreeviewPointer {
     ) -> TreeviewResponse {
         let [x, y] = event.position;
         let area = list_area([width, height]);
-        // the list's hover and scrolling, before the rows are hit (a scroll moves them); no hover while dragging:
-        // the drop marker shows where
-        if !matches!(event.kind, MouseEventKind::Button { .. }) {
-            let dragging = self.press.as_ref().is_some_and(|press| press.dragging);
-            let list_rows = list_rows(rows, None, None);
-            let away = MouseEvent {
-                kind: MouseEventKind::Motion,
-                position: [-1.0; 2],
-                ..*event
-            };
-            let scroll = matches!(event.kind, MouseEventKind::Scroll { .. });
-            if in_treeview && (scroll || !dragging) {
-                self.list.handle_mouse(&list_rows, event, &area);
-            }
-            if !in_treeview || dragging {
-                self.list.handle_mouse(&list_rows, &away, &area);
-            }
-        }
-        let layout = self.list.layout(rows.len(), &area);
-        let row = in_treeview
-            .then(|| layout.row_at(y))
-            .flatten()
-            .filter(|&index| index < rows.len());
+        // before the rows are hit: a scroll moves them
+        self.list_hover(event, in_treeview, rows, &area);
+        let layout = self.list.layout(rows.len() + 1, &area);
+        let index = in_treeview.then(|| layout.row_at(y)).flatten();
+        let row = index.filter(|&index| index < rows.len());
+        let on_add = index == Some(rows.len());
 
         let within = layout.within(y);
         let zone = row.map_or(DropZone::Middle, |_| DropZone::at(within));
@@ -513,6 +524,18 @@ impl TreeviewPointer {
             MouseEventKind::Button {
                 button: BTN_LEFT,
                 pressed: true,
+            } if on_add && self.press.is_none() => {
+                action = Some(TreeviewAction::Node(
+                    general.clone(),
+                    NodeAction::Spawn {
+                        applet: NewApplet::Projects,
+                        sibling: false,
+                    },
+                ));
+            }
+            MouseEventKind::Button {
+                button: BTN_LEFT,
+                pressed: true,
             } => {
                 if let Some(index) = row {
                     let row = &rows[index];
@@ -535,7 +558,10 @@ impl TreeviewPointer {
                 if let Some(press) = self.press.take() {
                     action = if press.dragging {
                         Some(TreeviewAction::Drop(
-                            row.map(|index| drop_target(&rows[index], zone)),
+                            row.map(|index| drop_target(&rows[index], zone))
+                                .or_else(|| {
+                                    on_add.then(|| (general.clone(), SpawnPosition::AppendChild))
+                                }),
                         ))
                     } else {
                         self.click_action(&press, row.map(|index| &rows[index]))
@@ -651,10 +677,10 @@ impl TreeviewPointer {
         let area = list_area([width, height]);
         if self.followed.as_ref() != Some(&focused_row) {
             self.list
-                .set_selected(Some(focused_row.clone()), &list_rows, &area);
+                .set_selected(Some(Some(focused_row.clone())), &list_rows, &area);
             self.followed = Some(focused_row.clone());
         }
-        let layout = self.list.layout(rows.len(), &area);
+        let layout = self.list.layout(list_rows.len(), &area);
         let mut children = self.list.draw(&list_rows, &area, true);
         let shown = layout.scroll..rows.len().min(layout.scroll + layout.fitting(height));
         children.extend(shown.filter_map(|index| {
@@ -689,13 +715,15 @@ fn list_area([width, height]: [f32; 2]) -> TreeArea {
 }
 
 /// The rows as the list draws them: `▾`/`▸` as expanders, inactive (and `dragged`) ones dim with their mark not
-/// underlined, links underlined; the one showing its close button (`closing`) keeps room for it
+/// underlined, links underlined; the one showing its close button (`closing`) keeps room for it. Then the `+` row:
+/// a click adds a project selector, a right click lists what else can be added.
 fn list_rows(
     rows: &[TreeviewRow],
     dragged: Option<&WorldTreePath>,
     closing: Option<usize>,
-) -> Vec<TreeRow<WorldTreePath>> {
-    rows.iter()
+) -> Vec<TreeRow<Option<WorldTreePath>>> {
+    let mut list_rows: Vec<_> = rows
+        .iter()
         .enumerate()
         .map(|(index, row)| {
             let (expander, label) = match row.label.strip_prefix('▾') {
@@ -722,13 +750,18 @@ fn list_rows(
                     0.0
                 },
                 ..TreeRow::new(
-                    row.path.clone(),
+                    Some(row.path.clone()),
                     row.depth,
                     if label.is_empty() { "…" } else { label },
                 )
             }
         })
-        .collect()
+        .collect();
+    list_rows.push(TreeRow {
+        dim: true,
+        ..TreeRow::new(None, 0, "+")
+    });
+    list_rows
 }
 
 /// Its node is inactive (see `INACTIVE_MARK`)
@@ -794,6 +827,6 @@ mod tests {
         };
         send(&mut pointer, mouse(on_row, wheel));
         let area = list_area(size);
-        assert_eq!(pointer.list.layout(rows.len(), &area).scroll, 1);
+        assert_eq!(pointer.list.layout(rows.len() + 1, &area).scroll, 1);
     }
 }

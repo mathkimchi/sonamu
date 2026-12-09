@@ -54,6 +54,8 @@ pub enum NodeAction {
 /// What `NodeAction::Spawn` can add
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum NewApplet {
+    /// The project manager
+    Projects,
     FileManager,
     /// An empty one
     Group,
