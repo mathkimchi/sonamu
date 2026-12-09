@@ -47,6 +47,8 @@ pub struct TreeRow<Id> {
     pub mark: Option<(String, Color)>,
     /// Kept free at its right end (eg for a close button over it)
     pub cut: f32,
+    /// Its own background in place of the hover's (eg a button's, which shows hover itself); the selection's wins
+    pub background: Option<Color>,
 }
 
 impl<Id> TreeRow<Id> {
@@ -63,6 +65,7 @@ impl<Id> TreeRow<Id> {
             underline: false,
             mark: None,
             cut: 0.0,
+            background: None,
         }
     }
 
@@ -500,7 +503,8 @@ impl<Id: Clone + PartialEq> TreeList<Id> {
                         super::raised_bg(palette)
                     })
                 } else {
-                    (hovered == Some(index)).then(|| super::raised_bg(palette))
+                    row.background
+                        .or_else(|| (hovered == Some(index)).then(|| super::raised_bg(palette)))
                 };
                 let dim = row.dim || is_dragged;
                 let mut parts: Vec<UITree> = (0..row.depth)
