@@ -829,4 +829,47 @@ mod tests {
         let area = list_area(size);
         assert_eq!(pointer.list.layout(rows.len() + 1, &area).scroll, 1);
     }
+
+    /// The `+` row after the last one: a click adds a project selector at `general`, a right click lists the rest
+    #[test]
+    fn plus_row_adds() {
+        let rows = vec![TreeviewRow {
+            path: WorldTreePath(vec![Step::Child(0)]),
+            depth: 0,
+            label: "row".to_string(),
+            color: None,
+            link: false,
+            closable: true,
+        }];
+        let size = [200.0, TOP_PAD + 5.0 * row_height()];
+        let general = WorldTreePath(vec![Step::Child(3)]);
+        let on_plus = [20.0, f64::from(TOP_PAD + 1.5 * row_height())];
+        let mut pointer = TreeviewPointer::default();
+        let press = |button| MouseEventKind::Button {
+            button,
+            pressed: true,
+        };
+        let response = pointer.handle_mouse(
+            &mouse(on_plus, press(BTN_LEFT)),
+            true,
+            &rows,
+            &general,
+            size,
+        );
+        assert!(matches!(
+            response.action,
+            Some(TreeviewAction::Node(path, NodeAction::Spawn { applet: NewApplet::Projects, sibling: false }))
+                if path == general
+        ));
+        pointer.handle_mouse(
+            &mouse(on_plus, press(BTN_RIGHT)),
+            true,
+            &rows,
+            &general,
+            size,
+        );
+        let menu = pointer.menu.as_ref().expect("a menu");
+        assert_eq!(menu.target, general);
+        assert_eq!(menu.items.len(), NEW_APPLETS.len());
+    }
 }
