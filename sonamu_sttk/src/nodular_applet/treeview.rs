@@ -894,4 +894,32 @@ mod tests {
         assert_eq!(menu.target, general);
         assert_eq!(menu.items.len(), NEW_APPLETS.len());
     }
+
+    /// Hovering the `+` row, and leaving it for the empty space below or outside the treeview, redraws
+    #[test]
+    fn plus_row_hover_redraws() {
+        let rows = vec![TreeviewRow {
+            path: WorldTreePath(vec![Step::Child(0)]),
+            depth: 0,
+            label: "row".to_string(),
+            color: None,
+            link: false,
+            closable: true,
+        }];
+        let size = [200.0, TOP_PAD + 5.0 * row_height()];
+        let general = WorldTreePath::root();
+        let mut pointer = TreeviewPointer::default();
+        let mut move_to = |row: f32, inside: bool| {
+            let at = [20.0, f64::from(TOP_PAD + (row + 0.5) * row_height())];
+            let event = mouse(at, MouseEventKind::Motion);
+            pointer
+                .handle_mouse(&event, inside, &rows, &general, size)
+                .damaged
+        };
+        assert!(move_to(1.0, true), "onto +");
+        assert!(!move_to(1.0, true), "still on +");
+        assert!(move_to(3.0, true), "below +");
+        assert!(move_to(1.0, true), "back onto +");
+        assert!(move_to(1.0, false), "out of the treeview");
+    }
 }
