@@ -374,8 +374,15 @@ impl AppletRunner {
         self.send_screens();
     }
 
-    /// The monitors, else the window split into `SONAMU_SCREENS` side by side (to try several in a window)
+    /// The monitors, else the window split into `SONAMU_SCREENS` side by side (to try several in a window).
+    /// On a tty, none until the monitors' first `Screens`: a stand-in output replaced at once would close its
+    /// layer surfaces, and confuse clients bound to it (eg xwayland-satellite, started first)
     pub(crate) fn update_screens(&mut self) {
+        if self.display_screens.is_none()
+            && sonamu_common::ON_TTY.load(std::sync::atomic::Ordering::Relaxed)
+        {
+            return;
+        }
         let screens = self.display_screens.clone().unwrap_or_else(|| {
             let count = std::env::var("SONAMU_SCREENS")
                 .ok()
