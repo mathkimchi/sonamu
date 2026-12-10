@@ -172,7 +172,7 @@ pub struct SmithayState {
     /// wlr-output-management (#158)
     pub(crate) output_management: output_management::OutputManagementState,
     dmabuf: dmabuf::DmabufImport,
-    /// For waiting on clients' GPU work before applying their commits
+    /// For waiting on clients' GPU work before applying their commits, and timers
     event_handle: LoopHandle<'static, AppletRunner>,
     /// The last surface the pointer was sent to and its origin, for relative motion
     pointer_focus: Option<(WlSurface, Point<f64, Logical>)>,

@@ -4,6 +4,7 @@
 
 use super::SmithayState;
 use crate::runner::AppletRunner;
+use calloop::timer::{TimeoutAction, Timer};
 use smithay::{
     output::{Mode, Output, PhysicalProperties, Scale, Subpixel},
     reexports::wayland_server::{backend::GlobalId, protocol::wl_surface::WlSurface},
@@ -11,6 +12,7 @@ use smithay::{
     wayland::compositor::with_states,
 };
 use sonamu_ui::{display_units::DisplayContainerSize, winit_backend::layout::MonitorInfo};
+use std::time::Duration;
 
 /// A layer surface's output's name: the one it asked for, else the screen under the pointer.
 /// Without it (made before there were outputs), the main one.
@@ -89,9 +91,25 @@ impl SmithayState {
         self.layer_surfaces
             .retain(|layer_surface| !on_it(layer_surface.wl_surface()));
         output.leave_all();
-        if let Some(global) = output.user_data().get::<GlobalId>() {
+        if let Some(global) = output.user_data().get::<GlobalId>().cloned() {
+            // Destroyed later, as libwayland advises: destroying frees its name for the next global, and a client
+            // getting that name's removal and addition at once may drop the new output (xwayland-satellite 0.8:
+            // X's screen keeps the gone output's size, so X11 apps get the pointer at the wrong place)
             self.display_handle
-                .remove_global::<AppletRunner>(global.clone());
+                .disable_global::<AppletRunner>(global.clone());
+            let destroy = Timer::from_duration(Duration::from_secs(10));
+            let inserted = self
+                .event_handle
+                .insert_source(destroy, move |_, (), runner| {
+                    runner
+                        .smithay_state
+                        .display_handle
+                        .remove_global::<AppletRunner>(global.clone());
+                    TimeoutAction::Drop
+                });
+            if let Err(err) = inserted {
+                eprintln!("Can't destroy an output's global: {err}");
+            }
         }
     }
 
