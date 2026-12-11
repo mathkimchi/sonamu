@@ -77,7 +77,7 @@ Children side by side, full or half width (`Super+F`, `ToggleHalf`, saved `Saved
 - The whole world's root has no row (`view_rows`): its children are the top level; traversal (own rows) still reaches it.
 - View root (any row): `NodeTree` view root for root-tree nodes, else `RootNodeApplet::view_path`. Double click / menu / Super+V / Alt+R; `‹ parent` row widens it.
 - Menu (#103, `treeview::Menu`): New child/sibling ›, Make group, Set as view root, Deactivate, Close, Close with children; actions are `NodeAction`s routed to the owning holder. New program windows land via `wl_target`.
-- Last row `+` (list id `None`, not in `TreeviewRow`s; centered over its own `TreeRow::background`, lit while hovered): a click adds a project selector (`NewApplet::Projects`) as the view root's last child, a right click is the empty space's menu (New ›), a drop appends there.
+- Last row `+` (list id `None`, not in `TreeviewRow`s; centered over its own `TreeRow::background`, lit while hovered; pinned at the bottom, out of the list, when the rows don't all fit with it (`list_area`)): a click adds a project selector (`NewApplet::Projects`) as the view root's last child, a right click is the empty space's menu (New ›), a drop appends there.
 - Deactivate (`NodeTree::deactivate`): stand-in `hibernated` main, woken on focus; wl tiles close their toplevel; native get `StandardEvent::Deactivate`; groups deactivate all inside.
 - Drop on a row's top/bottom edge inserts a sibling (`drop_target`); `InsertInner` → `InsertChild` only by the holder owning the path's last node.
 

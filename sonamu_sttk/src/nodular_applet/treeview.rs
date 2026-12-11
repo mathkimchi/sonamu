@@ -452,12 +452,16 @@ impl TreeviewPointer {
         in_treeview: bool,
         rows: &[TreeviewRow],
         area: &TreeArea,
+        plus_listed: bool,
     ) {
         if matches!(event.kind, MouseEventKind::Button { .. }) {
             return;
         }
         let dragging = self.press.as_ref().is_some_and(|press| press.dragging);
-        let list_rows = list_rows(rows, None, None, false);
+        let mut list_rows = list_rows(rows, None, None);
+        if plus_listed {
+            list_rows.push(plus_row(false));
+        }
         let away = MouseEvent {
             kind: MouseEventKind::Motion,
             position: [-1.0; 2],
@@ -483,11 +487,15 @@ impl TreeviewPointer {
         [width, height]: [f32; 2],
     ) -> TreeviewResponse {
         let [x, y] = event.position;
-        let area = list_area([width, height]);
+        let (area, pinned) = list_area(rows.len(), [width, height]);
         // before the rows are hit: a scroll moves them
-        self.list_hover(event, in_treeview, rows, &area);
-        let layout = self.list.layout(rows.len() + 1, &area);
-        let index = in_treeview.then(|| layout.row_at(y)).flatten();
+        self.list_hover(event, in_treeview, rows, &area, pinned.is_none());
+        let layout = self
+            .list
+            .layout(rows.len() + usize::from(pinned.is_none()), &area);
+        let index = in_treeview
+            .then(|| row_at(&layout, pinned, rows.len(), y))
+            .flatten();
         let row = index.filter(|&index| index < rows.len());
         let on_add = index == Some(rows.len());
 
@@ -676,8 +684,11 @@ impl TreeviewPointer {
             .hovered
             .filter(|&index| dragged.is_none() && rows.get(index).is_some_and(|row| row.closable));
         let plus_hovered = dragged.is_none() && self.hovered == Some(rows.len());
-        let list_rows = list_rows(rows, dragged.as_ref(), closing, plus_hovered);
-        let area = list_area([width, height]);
+        let mut list_rows = list_rows(rows, dragged.as_ref(), closing);
+        let (area, pinned) = list_area(rows.len(), [width, height]);
+        if pinned.is_none() {
+            list_rows.push(plus_row(plus_hovered));
+        }
         if self.followed.as_ref() != Some(&focused_row) {
             self.list
                 .set_selected(Some(Some(focused_row.clone())), &list_rows, &area);
@@ -685,15 +696,29 @@ impl TreeviewPointer {
         }
         let layout = self.list.layout(list_rows.len(), &area);
         let mut children = self.list.draw(&list_rows, &area, true);
-        let shown = layout.scroll..list_rows.len().min(layout.scroll + layout.fitting(height));
-        if shown.contains(&rows.len()) {
-            let left = (width - ui::text_width("+")) / 2.0;
-            let plus = ui::text("+", with_opacity(settings::get().palette.fg));
-            children.push(UITree::new_styled(
+        let shown = layout.scroll
+            ..list_rows
+                .len()
+                .min(layout.scroll + layout.fitting(area.top + area.height));
+        let left = (width - ui::text_width("+")) / 2.0;
+        let plus = ui::text("+", with_opacity(settings::get().palette.fg));
+        match pinned {
+            Some(pinned) => children.push(
+                pinned
+                    .row(
+                        0,
+                        width,
+                        Some(plus_bg(plus_hovered)),
+                        vec![pinned.text(plus, left, width)],
+                    )
+                    .with_pointer(),
+            ),
+            None if shown.contains(&rows.len()) => children.push(UITree::new_styled(
                 UIElement::Nothing,
                 layout.style(rows.len(), 0.0, width),
                 vec![Rows::new(0.0).text(plus, left, width)],
-            ));
+            )),
+            None => {}
         }
         children.extend(
             shown
@@ -720,27 +745,43 @@ impl TreeviewPointer {
     }
 }
 
-/// Where the rows are in a treeview `[width, height]`
-fn list_area([width, height]: [f32; 2]) -> TreeArea {
-    TreeArea {
+/// Where `count` rows are in a treeview `[width, height]`. The `+` row is the list's last, unless they don't all fit
+/// with it: then it is pinned at the bottom, out of the list (`Some`, its place as row 0).
+fn list_area(count: usize, [width, height]: [f32; 2]) -> (TreeArea, Option<Rows>) {
+    let full = TreeArea {
         left: 0.0,
         top: TOP_PAD,
         width,
         height: height - TOP_PAD,
+    };
+    if count < Rows::new(TOP_PAD).fitting(height) {
+        return (full, None);
+    }
+    let plus_top = height - row_height();
+    let area = TreeArea {
+        height: plus_top - TOP_PAD,
+        ..full
+    };
+    (area, Some(Rows::new(plus_top)))
+}
+
+/// The index of the row (`count`: the `+` row's, `pinned` or not) at `y`, from the list's `layout`
+fn row_at(layout: &Rows, pinned: Option<Rows>, count: usize, y: f64) -> Option<usize> {
+    match pinned {
+        Some(plus) if y >= f64::from(plus.top) => Some(count),
+        Some(_) => layout.row_at(y).filter(|&index| index < count),
+        None => layout.row_at(y),
     }
 }
 
 /// The rows as the list draws them: `▾`/`▸` as expanders, inactive (and `dragged`) ones dim with their mark not
-/// underlined, links underlined; the one showing its close button (`closing`) keeps room for it. Then the `+` row
-/// (its `+` drawn centered over it): a click adds a project selector, a right click lists what else can be added.
+/// underlined, links underlined; the one showing its close button (`closing`) keeps room for it
 fn list_rows(
     rows: &[TreeviewRow],
     dragged: Option<&WorldTreePath>,
     closing: Option<usize>,
-    plus_hovered: bool,
 ) -> Vec<TreeRow<Option<WorldTreePath>>> {
-    let mut list_rows: Vec<_> = rows
-        .iter()
+    rows.iter()
         .enumerate()
         .map(|(index, row)| {
             let (expander, label) = match row.label.strip_prefix('▾') {
@@ -773,17 +814,25 @@ fn list_rows(
                 )
             }
         })
-        .collect();
-    let palette = &settings::get().palette;
-    list_rows.push(TreeRow {
-        background: Some(if plus_hovered {
-            ui::guide(palette)
-        } else {
-            ui::raised_bg(palette)
-        }),
+        .collect()
+}
+
+/// The `+` row as the list's last (its `+` drawn centered over it): a click adds a project selector, a right click
+/// lists what else can be added
+fn plus_row(hovered: bool) -> TreeRow<Option<WorldTreePath>> {
+    TreeRow {
+        background: Some(plus_bg(hovered)),
         ..TreeRow::new(None, 0, "")
-    });
-    list_rows
+    }
+}
+
+fn plus_bg(hovered: bool) -> Color {
+    let palette = &settings::get().palette;
+    if hovered {
+        ui::guide(palette)
+    } else {
+        ui::raised_bg(palette)
+    }
 }
 
 /// Its node is inactive (see `INACTIVE_MARK`)
@@ -848,8 +897,8 @@ mod tests {
             logo: false,
         };
         send(&mut pointer, mouse(on_row, wheel));
-        let area = list_area(size);
-        assert_eq!(pointer.list.layout(rows.len() + 1, &area).scroll, 1);
+        let (area, _) = list_area(rows.len(), size);
+        assert_eq!(pointer.list.layout(rows.len(), &area).scroll, 1);
     }
 
     /// The `+` row after the last one: a click adds a project selector at `general`, a right click lists the rest
