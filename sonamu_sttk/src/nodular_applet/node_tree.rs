@@ -1468,6 +1468,16 @@ impl NodeTree {
         self.damaged = true;
     }
 
+    /// Mirrors its holder's screens (`StandardEvent::ScreenViews`): their count, the active one and each size.
+    /// The active one too: activating a screen just added leaves it unsized.
+    pub fn set_screen_views(&mut self, sizes: Vec<Option<DisplayContainerSize>>, active: usize) {
+        self.set_screen_count(sizes.len());
+        self.activate_screen(active);
+        for (index, size) in sizes.into_iter().enumerate() {
+            self.resize_screen(index, size);
+        }
+    }
+
     /// The screen's size (`None`: not shown), `WindowResized` for the active one
     pub fn resize_screen(&mut self, screen: usize, size: Option<DisplayContainerSize>) {
         if screen == self.active_screen {

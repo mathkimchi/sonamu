@@ -1479,14 +1479,7 @@ impl StandardApplet for GroupApplet {
             StandardEvent::Directory(_) => {}
             // its tree shows each screen its own focus, like the root's
             StandardEvent::ScreenViews { sizes, active } => {
-                let tree = &mut self.holder.tree;
-                tree.set_screen_count(sizes.len());
-                tree.activate_screen(active);
-                for (index, size) in sizes.into_iter().enumerate() {
-                    if index != active {
-                        tree.resize_screen(index, size);
-                    }
-                }
+                self.holder.tree.set_screen_views(sizes, active);
             }
             // handled by the applet's client
             StandardEvent::CloseRequest { .. }
