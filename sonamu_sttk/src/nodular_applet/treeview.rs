@@ -944,6 +944,40 @@ mod tests {
         assert_eq!(menu.items.len(), NEW_APPLETS.len());
     }
 
+    /// More rows than fit: the `+` row is pinned at the bottom, still adding, however far the rows are scrolled
+    #[test]
+    fn plus_row_pinned() {
+        let rows: Vec<_> = (0..30)
+            .map(|index| TreeviewRow {
+                path: WorldTreePath(vec![Step::Child(index)]),
+                depth: 0,
+                label: format!("row {index}"),
+                color: None,
+                link: false,
+                closable: true,
+            })
+            .collect();
+        let size = [200.0, TOP_PAD + 5.0 * row_height()];
+        let general = WorldTreePath::root();
+        let on_plus = [20.0, f64::from(size[1] - row_height() / 2.0)];
+        let mut pointer = TreeviewPointer::default();
+        let press = MouseEventKind::Button {
+            button: BTN_LEFT,
+            pressed: true,
+        };
+        let response = pointer.handle_mouse(&mouse(on_plus, press), true, &rows, &general, size);
+        assert!(matches!(
+            response.action,
+            Some(TreeviewAction::Node(_, NodeAction::Spawn { .. }))
+        ));
+        let above = [20.0, on_plus[1] - f64::from(row_height())];
+        pointer.handle_mouse(&mouse(above, press), true, &rows, &general, size);
+        assert_eq!(
+            pointer.press.as_ref().map(|press| &press.path),
+            Some(&rows[3].path)
+        );
+    }
+
     /// Hovering the `+` row, and leaving it for the empty space below or outside the treeview, redraws
     #[test]
     fn plus_row_hover_redraws() {
