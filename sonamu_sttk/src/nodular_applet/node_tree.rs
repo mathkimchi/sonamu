@@ -4676,6 +4676,20 @@ mod tests {
         assert!(tree.zoom_anim.is_none());
     }
 
+    /// A group made on the second screen keeps its size there when it learns of the screens
+    #[test]
+    fn first_screen_views_size_the_active_screen() {
+        let mut tree = new_tree(SavedTree {
+            children: vec![tab(Vec::new())],
+            ..SavedTree::default()
+        });
+        let size = DisplayContainerSize::new(1600, 1000);
+        tree.handle_event(StandardEvent::UIEvent(UIEvent::WindowResized(size)));
+        tree.set_screen_views(vec![None, Some(size)], 1);
+        assert_eq!(tree.screen_size(1), Some(size));
+        assert_eq!(tree.screen_size(0), None);
+    }
+
     /// xorshift, so a failing seed replays
     struct Rng(u64);
     impl Rng {
