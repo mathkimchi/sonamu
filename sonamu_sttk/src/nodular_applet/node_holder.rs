@@ -371,6 +371,11 @@ impl NodeHolder {
         let path = path.cloned().unwrap_or_else(|| self.tree.get_focus_path());
         let (node_path, mut inner) = path.split_world();
         let (id, exact) = self.tree.closest_node_at(&node_path);
+        // the path's node is gone (the treeview the drop was aimed in is older): the position was among its
+        // children, so where it lands instead it is the last
+        if !exact {
+            position = SpawnPosition::AppendChild;
+        }
         // into the inner tree of the path's last node; if that's deeper, its holder converts it
         if let SpawnPosition::InsertInner { child_index } = position
             && inner.is_none()
@@ -392,8 +397,12 @@ impl NodeHolder {
                     self.pending = Some(Pending::Place(id));
                     return;
                 }
-                // no running applet (eg a container), so the node takes it
-                Err(StandardEvent::Place(_, _, given_back)) => tree = *given_back,
+                // no running applet (eg a container, as the treeview the drop was aimed in is older), so the
+                // node takes it, as its last child like one an applet gives back: the position was in the applet
+                Err(StandardEvent::Place(_, _, given_back)) => {
+                    tree = *given_back;
+                    position = SpawnPosition::AppendChild;
+                }
                 Err(_) => unreachable!("the event is given back as is"),
             }
         }
