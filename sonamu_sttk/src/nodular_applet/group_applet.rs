@@ -1469,6 +1469,11 @@ impl StandardApplet for GroupApplet {
             // its tree shows each screen its own focus, like the root's
             StandardEvent::ScreenViews { sizes, active } => {
                 self.holder.tree.set_screen_views(sizes, active);
+                // a project's node is the link used last (`project_host`), which changes with the active screen:
+                // that link's node wasn't told the wl surface focused here if it is the same as on the other's
+                if self.project.is_some() {
+                    self.holder.retell_wl_focus();
+                }
             }
             // handled by the applet's client
             StandardEvent::CloseRequest { .. }

@@ -92,6 +92,8 @@ pub struct NodeHolder {
     /// Last sent with `StandardRequest::WlKeyboardFocus`. Only changes are sent, so the holder's node keeps the
     /// last one: the runner (`wl_target`), or a node (`inner_wl_focus`, which moves with it when plucked)
     focused_wl_surface: Option<WlSurfaceId>,
+    /// Its node may not have the last one sent (`retell_wl_focus`), so the next is sent whatever it is
+    wl_focus_untold: bool,
     /// A group's root was closed, so the group should give its contents back
     pub dissolve: bool,
     /// An applet asked to quit everything; the holder passes it on after the batch
@@ -115,6 +117,7 @@ impl NodeHolder {
             to_pluck: None,
             to_wrap: None,
             focused_wl_surface: None,
+            wl_focus_untold: false,
             dissolve: false,
             quit: false,
         }
@@ -440,10 +443,17 @@ impl NodeHolder {
             self.tree.wake_focused();
         }
         let focused_wl_surface = self.tree.focused_wl_surface();
-        if focused_wl_surface != self.focused_wl_surface {
+        let untold = std::mem::take(&mut self.wl_focus_untold);
+        if untold || focused_wl_surface != self.focused_wl_surface {
             self.focused_wl_surface = focused_wl_surface;
             self.send(StandardRequest::WlKeyboardFocus(focused_wl_surface));
         }
+    }
+
+    /// The holder's node is another than the one told the focused wl surface (eg a project's other link, when it
+    /// is the one used): the next `update_wl_focus` tells it, changed or not
+    pub const fn retell_wl_focus(&mut self) {
+        self.wl_focus_untold = true;
     }
 
     /// A command for the tree (`uid: None`) or one of its nodes; one that isn't a node command goes on to the
