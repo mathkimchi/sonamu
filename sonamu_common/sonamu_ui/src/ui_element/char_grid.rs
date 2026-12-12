@@ -32,7 +32,6 @@ impl CharCellStyle {
         self.0 & other.0 == other.0
     }
 }
-/// For me, add makes more sense than bitwise OR
 impl std::ops::BitOr for CharCellStyle {
     type Output = Self;
 
@@ -61,8 +60,6 @@ pub struct InternalCharCell {
     pub style: CharCellStyle,
 }
 impl InternalCharCell {
-    pub const BYTES: usize = 16;
-
     pub const fn set_char(&mut self, c: char) -> &mut Self {
         self.character = c as u32;
         self
@@ -78,10 +75,6 @@ impl InternalCharCell {
 
     pub fn combine_style(&mut self, new_style: CharCellStyle) -> &mut Self {
         self.style |= new_style;
-        self
-    }
-    pub const fn set_style(&mut self, new_style: CharCellStyle) -> &mut Self {
-        self.style = new_style;
         self
     }
 }
@@ -104,29 +97,24 @@ pub fn font_size() -> f32 {
     f32::from_bits(FONT_SIZE.load(Ordering::Relaxed))
 }
 
-/// Font height in px. Applets read it when they draw, so they should redraw after.
+/// Font height in px, at least 1 (so a cell is never 0 px: grids divide by it).
+/// Applets read it when they draw, so they should redraw after.
 pub fn set_font_size(px: f32) {
     FONT_SIZE.store(px.max(1.0).to_bits(), Ordering::Relaxed);
 }
 
-/// Char grid cell height in px
-/// A cell's height (px)
+/// Char grid cell height in px, at least 1
 pub fn cell_height() -> u32 {
     font_size().round().to_px()
 }
 
-/// Char grid cell width in px. The actual aspect ratio of DejaVu Mono is 1:1.933
-/// A cell's width (px)
+/// Char grid cell width in px, at least 1. The actual aspect ratio of DejaVu Mono is 1:1.933
 pub fn cell_width() -> u32 {
     (font_size() / 1.933).ceil().to_px()
 }
 
-/// #[deprecated]
-/// Idk why I deprecated this. If anything, CharGrid should be better than Glyphon Richtext
-/// bc Glyphon doesn't support background colors.
-/// Assumed invariant: `len(content)==width*height`
-///
-/// Immutable
+/// Cells in rows, each a char with its colors and style; drawn like a terminal.
+/// `content.len() == width * height`: only made here, at that size.
 #[derive(Debug, Clone, Hash, PartialEq, Eq, PartialOrd, Ord)]
 pub struct CharGrid {
     width: usize,
@@ -145,37 +133,24 @@ impl From<&str> for CharGrid {
     }
 }
 impl CharGrid {
-    #[must_use]
-    pub fn new(width: usize, height: usize, content: Vec<InternalCharCell>) -> Self {
-        debug_assert_eq!(width * height, content.len());
-
-        Self {
-            width,
-            height,
-            content,
-        }
-    }
-
     /// TODO: make a CharGridSize struct?
     #[must_use]
     pub fn new_empty(width: usize, height: usize) -> Self {
-        Self::new(
+        Self {
             width,
             height,
-            vec![InternalCharCell::default(); width * height],
-        )
+            content: vec![InternalCharCell::default(); width * height],
+        }
     }
 
     /// Makes width and height the smallest necessary to fit everything.
     #[must_use]
     pub fn new_monostyled(raw_content: &str, fg: Color, bg: Color, style: CharCellStyle) -> Self {
-        let Some(width) = raw_content.lines().map(|line| line.chars().count()).max() else {
-            return Self {
-                width: 0,
-                height: 0,
-                content: Vec::new(),
-            };
-        };
+        let width = raw_content
+            .lines()
+            .map(|line| line.chars().count())
+            .max()
+            .unwrap_or(0);
         let height = raw_content.lines().count();
 
         let mut s = Self {
@@ -193,7 +168,7 @@ impl CharGrid {
         };
         for (row, line_str) in raw_content.lines().enumerate() {
             for (col, c) in line_str.chars().enumerate() {
-                s.set_char(c, row, col);
+                s.get_char_mut(row, col).set_char(c);
             }
         }
 
@@ -203,10 +178,7 @@ impl CharGrid {
     /// Returns (width, height)
     #[must_use]
     pub fn largest_fittable_size(container_size: DisplayContainerSize) -> (usize, usize) {
-        // log::debug!("Largest fittable size called, container size: {container_size:?}");
         (
-            // Font size is height, width is twice the height
-            // I was gonna do size.width / (fontsize / 2) bc it is what is happening logically, but this is actually safer
             (container_size.width / cell_width()) as usize,
             (container_size.height / cell_height()) as usize,
         )
@@ -214,24 +186,14 @@ impl CharGrid {
 
     #[must_use]
     pub fn display_size(&self) -> DisplayContainerSize {
+        let px = |cells: usize, cell: u32| {
+            u32::try_from(cells).map_or(u32::MAX, |n| n.saturating_mul(cell))
+        };
         DisplayContainerSize {
-            width: (self.width as u32) * cell_width(),
-            height: (self.height as u32) * cell_height(),
+            width: px(self.width, cell_width()),
+            height: px(self.height, cell_height()),
         }
     }
-
-    // pub fn get_text_as_string(&self) -> String {
-    //     self.content
-    //         .iter()
-    //         .map(|line| {
-    //             line.iter()
-    //                 .map(|c| c.character.to_string())
-    //                 .collect::<Vec<_>>()
-    //                 .join("")
-    //         })
-    //         .collect::<Vec<_>>()
-    //         .join("\n")
-    // }
 
     #[must_use]
     pub const fn element(self) -> UIElement {
@@ -263,29 +225,25 @@ impl CharGrid {
         self.height
     }
 
-    /// Returns char cell at index `row * self.width + col`
+    /// `content`'s index of the cell at `row`, `col`, which must be in the grid
+    fn index(&self, row: usize, col: usize) -> usize {
+        debug_assert!(
+            row < self.height && col < self.width,
+            "cell ({row}, {col}) outside a {} x {} grid",
+            self.height,
+            self.width
+        );
+        row * self.width + col
+    }
+
     #[must_use]
     pub fn get_char(&self, row: usize, col: usize) -> InternalCharCell {
-        self.content[row * self.width + col]
+        self.content[self.index(row, col)]
     }
 
-    /// Returns char cell at index `row * self.width + col`
     pub fn get_char_mut(&mut self, row: usize, col: usize) -> &mut InternalCharCell {
-        &mut self.content[row * self.width + col]
-    }
-
-    /// TODO: move these into InternalCharCell
-    /// at index `row * self.width + col`
-    pub fn set_char(&mut self, c: char, row: usize, col: usize) {
-        self.content[row * self.width + col].character = c as u32;
-    }
-    /// at index `row * self.width + col`
-    pub fn set_fg(&mut self, fg: Color, row: usize, col: usize) {
-        self.content[row * self.width + col].fg = fg;
-    }
-    /// at index `row * self.width + col`
-    pub fn set_bg(&mut self, bg: Color, row: usize, col: usize) {
-        self.content[row * self.width + col].bg = bg;
+        let index = self.index(row, col);
+        &mut self.content[index]
     }
 
     #[must_use]

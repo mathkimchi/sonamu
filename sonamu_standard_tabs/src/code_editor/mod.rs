@@ -412,8 +412,10 @@ impl StandardApplet for CodeEditorApplet {
                     c = ' ';
                 }
 
-                content.set_char(c, row, col);
-                content.set_fg(self.palette.fg, row, col);
+                content
+                    .get_char_mut(row, col)
+                    .set_char(c)
+                    .set_fg(self.palette.fg);
 
                 // // currently scroll is only horizontal
                 // // ^- Erhm actchually, currently, scroll DNE. But the architecture for it only supports horizontal
