@@ -241,7 +241,10 @@ impl FileChooser {
                         .text(text(UP, palette.accent), POPUP_PAD, up_right())
                         .with_pointer(),
                     header.text(
-                        text(format!("{}▏", self.input.path), palette.fg),
+                        text(
+                            format!("{}▏", super::one_line(&self.input.path)),
+                            palette.fg,
+                        ),
                         up_right() + POPUP_PAD,
                         width - POPUP_PAD,
                     ),
@@ -306,11 +309,7 @@ impl FileChooser {
         } else {
             None
         };
-        let name = if option.dir {
-            format!("{}/", option.name())
-        } else {
-            option.name().to_owned()
-        };
+        let name = super::one_line(option.name()) + if option.dir { "/" } else { "" };
         let picture = (!option.dir)
             .then(|| self.thumbnail(&option.path))
             .flatten()
@@ -418,7 +417,7 @@ fn grid_top() -> f32 {
 }
 
 fn up_right() -> f32 {
-    POPUP_PAD + UP.chars().count() as f32 * 0.6 * font_size() + POPUP_PAD
+    POPUP_PAD + super::text_width(UP) + POPUP_PAD
 }
 
 #[cfg(test)]

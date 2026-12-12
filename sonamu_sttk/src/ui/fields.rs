@@ -71,15 +71,16 @@ impl TextInput {
         Edit::Ignored
     }
 
-    /// Its text, with a cursor when `focused` (place with `Rows::text`)
+    /// Its text on one line (it may start with a line break, eg a name from outside), with a cursor when `focused`
+    /// (place with `Rows::text`)
     #[must_use]
     pub fn element(&self, focused: bool, palette: &Palette) -> UIElement {
         let (before, after) = self.text.split_at(self.cursor());
         let cursor = if focused { "│" } else { "" };
         super::spans([
-            (before.to_owned(), palette.fg),
+            (super::one_line(before), palette.fg),
             (cursor.to_owned(), palette.accent),
-            (after.to_owned(), palette.fg),
+            (super::one_line(after), palette.fg),
         ])
     }
 }

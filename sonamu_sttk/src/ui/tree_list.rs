@@ -521,9 +521,14 @@ impl<Id: Clone + PartialEq> TreeList<Id> {
                     None => with_opacity(palette.fg),
                 };
                 let left = text_left(row.depth);
-                let text_end = left + super::text_width(&row.head()) + super::text_width(&row.text);
+                let spans = row_spans(row, color);
+                let text_end = left
+                    + spans
+                        .iter()
+                        .map(|span| super::text_width(&span.text))
+                        .sum::<f32>();
                 let right = area.width - row.cut;
-                parts.push(layout.text(super::styled(row_spans(row, color)), left, right));
+                parts.push(layout.text(super::styled(spans), left, right));
                 if let Some((mark, mark_color)) = &row.mark {
                     let mark_left = text_end + super::char_width();
                     parts.push(layout.text(
