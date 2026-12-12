@@ -474,9 +474,7 @@ impl GroupApplet {
         }
     }
 
-    /// Where the overview's zoom-out view of its tree starts (#145), below the rows.
-    /// None while setting the directory or icon, whose options take those rows.
-    /// Of the zoom-out view below `zoom_top`
+    /// Of the zoom-out view below `top` (`zoom_top`)
     fn zoom_size(&self, top: f32) -> DisplayContainerSize {
         DisplayContainerSize::new(
             self.size.width,
@@ -484,6 +482,8 @@ impl GroupApplet {
         )
     }
 
+    /// Where the overview's zoom-out view of its tree starts (#145), below the rows.
+    /// None while setting the directory or icon, whose options take those rows.
     fn zoom_top(&self) -> Option<f32> {
         if self.setting_directory.is_some() || self.picking_icon.is_some() {
             return None;
@@ -861,12 +861,12 @@ impl GroupApplet {
         self.icon.clone().unwrap_or_else(|| GROUP_ICON.to_string())
     }
 
-    /// Focus is on its inner root (the group itself), so it shows the overview
     /// Whether it is the whole world's root (the root's group), which never closes
     fn is_world_root(&self) -> bool {
         self.hook.uid().is_some_and(project_link::is_world_root)
     }
 
+    /// Focus is on its inner root (the group itself), so it shows the overview
     fn at_root(&self) -> bool {
         !self.dissolved && self.holder.tree.focused_node() == self.holder.tree.root()
     }
@@ -1036,8 +1036,8 @@ impl GroupApplet {
         None
     }
 
+    /// A left press or release; releases are only the zoom-out view's (eg the end of a drag there).
     /// Damages what it changed
-    /// A left press or release; releases are only the zoom-out view's (eg the end of a drag there)
     fn handle_overview_button(&mut self, [x, y]: [f64; 2], pressed: bool) {
         if !pressed && self.dragging_hue {
             self.dragging_hue = false;
@@ -1464,8 +1464,6 @@ impl StandardApplet for GroupApplet {
                     self.hook.request(request);
                 }
             }
-            // it has its own directory
-            StandardEvent::Directory(_) => {}
             // its tree shows each screen its own focus, like the root's
             StandardEvent::ScreenViews { sizes, active } => {
                 self.holder.tree.set_screen_views(sizes, active);
@@ -1475,28 +1473,6 @@ impl StandardApplet for GroupApplet {
                     self.holder.retell_wl_focus();
                 }
             }
-            // handled by the applet's client
-            StandardEvent::CloseRequest { .. }
-            // only the root and the status bar get these
-            | StandardEvent::PinSideView(_)
-            | StandardEvent::ActivateScreen(_)
-            | StandardEvent::BarState(_)
-            | StandardEvent::Deactivate
-            | StandardEvent::SettingsChanged(_)
-            | StandardEvent::DamageAck(_)
-            | StandardEvent::WlSurfaceRegistered(_)
-            | StandardEvent::Open(_)
-            | StandardEvent::Pluck(_)
-            | StandardEvent::Place(..)
-            | StandardEvent::Focus(_)
-            | StandardEvent::ToggleCollapsed(_)
-            | StandardEvent::NodeAction(..)
-            | StandardEvent::Command { .. }
-            | StandardEvent::NodeUid(_) => {}
-            // only the root gets these
-            StandardEvent::Capturing(_)
-            | StandardEvent::Screens(_)
-            | StandardEvent::Brightness { .. } => {}
             StandardEvent::Swipe(view) => self.holder.tree.set_swipe(view),
             StandardEvent::ScreenMouse(screen, event) => {
                 self.holder.tree.screen_mouse(screen, event);
@@ -1504,6 +1480,9 @@ impl StandardApplet for GroupApplet {
             StandardEvent::FocusChain { screen, chain } => {
                 self.holder.tree.focus_chain(screen, &chain);
             }
+            // it has its own directory; the others never get here (its client takes them,
+            // `AppletState::handle_event`) or are only the root's and the status bar's
+            _ => {}
         }
     }
 
@@ -1777,6 +1756,10 @@ impl StandardApplet for GroupApplet {
     }
 
     fn handle_embedded_request(&mut self, id: EmbeddedId, request: NodeRequest) {
+        // one sent before its applet ended, by a node closed before the group dissolved
+        if self.dissolved {
+            return;
+        }
         let Some(&id) = self.nodes.borrow().get(&id) else {
             return;
         };
