@@ -241,6 +241,27 @@ mod tests {
     use super::*;
 
     #[test]
+    fn call_pieces_add_up_in_order() {
+        let mut calls = Vec::new();
+        let pieces = [
+            json!({"index": 0, "id": "a", "function": {"name": "fo"}}),
+            json!({"index": 0, "function": {"name": "cus", "arguments": "{\"x\""}}),
+            json!({"index": 1, "id": "b", "function": {"name": "title"}}),
+            json!({"index": 0, "function": {"arguments": ": 1}"}}),
+        ];
+        for piece in &pieces {
+            add_call_piece(&mut calls, piece).unwrap();
+        }
+        assert_eq!(calls[0]["function"]["name"], "focus");
+        assert_eq!(calls[0]["function"]["arguments"], "{\"x\": 1}");
+        assert_eq!(calls[1]["id"], "b");
+        // a server's index far ahead allocates nothing
+        assert!(add_call_piece(&mut calls, &json!({"index": u64::MAX})).is_err());
+        assert!(add_call_piece(&mut calls, &json!({"index": 3})).is_err());
+        assert_eq!(calls.len(), 2);
+    }
+
+    #[test]
     #[ignore = "needs llama.cpp's `llama-server` at 127.0.0.1:11434"]
     fn agent_replies() {
         let chat = [json!({"role": "user", "content": "Reply with just the word: pong"})];

@@ -763,6 +763,43 @@ mod tests {
     }
 
     #[test]
+    fn endless_prints_are_cut() {
+        let mut printed = String::new();
+        for _ in 0..MAX_OUTPUT_LINES * 2 {
+            print(&mut printed, "y\n");
+        }
+        assert_eq!(printed.lines().count(), MAX_OUTPUT_LINES + 1);
+        assert!(printed.ends_with(PRINTS_CUT));
+        let mut printed = String::new();
+        for _ in 0..MAX_PRINTED_BYTES {
+            print(&mut printed, "éé");
+        }
+        assert!(printed.len() <= MAX_PRINTED_BYTES + 1 + PRINTS_CUT.len());
+        assert!(printed.ends_with(PRINTS_CUT));
+    }
+
+    /// What runs stops with its hub, or once its entry is cleared
+    #[test]
+    fn closing_or_clearing_stops_a_shell() {
+        let dir = std::env::temp_dir().join(format!("sonamu-repl-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let typed = |file: &str| format!("$sleep 0.5; touch {}", dir.join(file).display());
+        let mut closed = Repl::new(Kind::Luau, Arc::new(|| {}));
+        closed.insert(&typed("closed"));
+        closed.handle_key(KeySymbol::Enter, KeyModifiers::NONE);
+        drop(closed);
+        let mut cleared = Repl::new(Kind::Luau, Arc::new(|| {}));
+        cleared.insert(&typed("cleared"));
+        cleared.handle_key(KeySymbol::Enter, KeyModifiers::NONE);
+        cleared.history.clear();
+        cleared.wake();
+        assert!(!cleared.running());
+        std::thread::sleep(std::time::Duration::from_secs(1));
+        assert!(!dir.join("closed").exists() && !dir.join("cleared").exists());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
     fn y_or_n_answers_the_agent() {
         let mut repl = Repl::new(Kind::Agent, Arc::new(|| {}));
         for (key, allowed) in [(KeySymbol::Char('y'), true), (KeySymbol::Escape, false)] {
