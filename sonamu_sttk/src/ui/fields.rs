@@ -235,6 +235,21 @@ mod tests {
         assert_eq!(input.text, "");
     }
 
+    /// `text` is public: the cursor follows whatever is put there
+    #[test]
+    fn replaced_text_keeps_the_cursor_inside() {
+        let mut input = TextInput::new("abcdef".to_owned());
+        input.text = "é".to_owned();
+        let _ = input.element(true, &Palette::default());
+        assert_eq!(key(&mut input, KeySymbol::Char('x')), Edit::Changed);
+        assert_eq!(input.text, "éx");
+        // was after the `x`: now inside the `é`
+        input.text = "aé".to_owned();
+        input.cursor = 2;
+        assert_eq!(key(&mut input, KeySymbol::Backspace), Edit::Changed);
+        assert_eq!(input.text, "é");
+    }
+
     #[test]
     fn enter_commits_escape_cancels() {
         let mut input = TextInput::new(String::new());
@@ -259,6 +274,8 @@ mod tests {
         assert_eq!(stepped(0.98, 0.05, true, range), 1.0);
         assert_eq!(stepped(0.02, 0.05, false, range), 0.0);
         assert_eq!(stepped(2.3, 1.0, true, (None, None)), 3.0);
+        // not a range
+        assert_eq!(stepped(0.5, 0.05, true, (Some(1.0), Some(0.0))), 1.0);
     }
 
     #[test]
@@ -267,6 +284,9 @@ mod tests {
         assert_eq!(slider_value(0.5, 8.0, 64.0, 1.0), 36.0);
         assert_eq!(slider_value(-1.0, 8.0, 64.0, 1.0), 8.0);
         assert_eq!(slider_value(0.333, 0.0, 1.0, 0.05), 0.35);
+        assert_eq!(slider_fraction(3.0, 5.0, 5.0), 0.0);
+        assert_eq!(slider_value(0.5, 5.0, 5.0, 1.0), 5.0);
+        assert_eq!(slider_value(0.5, 5.0, 4.0, 1.0), 5.0);
     }
 
     #[test]

@@ -377,6 +377,35 @@ mod tests {
     }
 
     #[test]
+    fn row_at_far_away() {
+        let rows = Rows::with_height(8.0, 20.0).scrolled(3);
+        assert_eq!(rows.row_at(f64::NAN), None);
+        assert_eq!(rows.row_at(f64::INFINITY), Some(usize::MAX));
+        assert_eq!(rows.row_at(1e300), Some(usize::MAX));
+    }
+
+    /// Parts of a step add up; a scroll that isn't a number, or is huge, leaves the next ones as they were
+    #[test]
+    fn scroll_steps() {
+        let mut steps = ScrollSteps::default();
+        assert_eq!(steps.add([0.0, 0.0], Some([0, 60])), 0);
+        assert_eq!(steps.add([0.0, 0.0], Some([0, 60])), 1);
+        assert_eq!(steps.add([0.0, -SCROLL_STEP_PX * 2.5], None), -2);
+        assert_eq!(steps.add([0.0, -SCROLL_STEP_PX * 0.5], None), -1);
+        for odd in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+            assert_eq!(steps.add([0.0, odd], None), 0);
+        }
+        assert_eq!(steps.add([0.0, 1e300], None), i32::MAX);
+        assert_eq!(steps.add([0.0, SCROLL_STEP_PX], None), 1);
+    }
+
+    #[test]
+    fn one_line_has_no_breaks() {
+        assert_eq!(one_line("a\nb\tc\u{1b}"), "a b c ");
+        assert_eq!(one_line("plain é"), "plain é");
+    }
+
+    #[test]
     fn fitting_rows() {
         let rows = Rows::with_height(20.0, 20.0);
         assert_eq!(rows.fitting(100.0), 4);

@@ -627,6 +627,16 @@ mod tests {
     }
 
     #[test]
+    fn a_row_is_one_line() {
+        let row = TreeRow {
+            lead: "a\n".to_string(),
+            ..TreeRow::new(0, 0, "b\nc")
+        };
+        let [head, text] = row_spans(&row, Color::WHITE);
+        assert_eq!((head.text.as_str(), text.text.as_str()), ("a ", "b c"));
+    }
+
+    #[test]
     fn target_moves() {
         let depths = [0, 1, 1, 2, 0];
         assert_eq!(target(&depths, Some(0), Move::Child(1)), Some(2));
