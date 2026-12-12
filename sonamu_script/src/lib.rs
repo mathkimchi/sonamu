@@ -1732,6 +1732,33 @@ mod tests {
             Ok(vec![Value::Bool(true)])
         );
         assert_eq!(binding(Some('q'), 0, logo), None);
+        // an unknown modifier would be left out, binding the bare key
+        let unknown = eval_all("keymap.set({'super'}, 'q', function() end)").1;
+        assert!(unknown.unwrap_err().contains("unknown modifier `super`"));
+        assert_eq!(binding(Some('q'), 0, [false; 4]), None);
+        for key in ["1.5", "-1", "0/0", "2^40", "'ab'", "''", "{}"] {
+            let result = eval_all(&format!("keymap.set({{}}, {key}, function() end)")).1;
+            assert!(result.is_err(), "{key}");
+        }
+        // the same key however it's written: the last one bound, alone
+        let both = [true, false, true, false];
+        let set = |mods: &str, key: &str, value: u8| {
+            let code = format!("keymap.set({mods}, {key}, function() rebound = {value} end)");
+            assert!(eval_all(&code).1.is_ok());
+        };
+        set("{'ctrl', 'shift'}", "'k'", 1);
+        set("{'Shift', 'ctrl', 'ctrl'}", "'K'", 2);
+        run_binding(binding(Some('k'), 0, both).unwrap());
+        assert_eq!(eval_all("rebound").1, Ok(vec![Value::Number(2.0)]));
+        assert_eq!(
+            eval_all("keymap.unset({'shift', 'ctrl'}, 'k')").1,
+            Ok(vec![Value::Bool(true)])
+        );
+        assert_eq!(binding(Some('k'), 0, both), None);
+        set("{}", "115", 3);
+        assert!(binding(None, 115, [false; 4]).is_some());
+        assert!(eval_all("keymap.unset({}, 115)").1.is_ok());
+
         assert!(
             eval_all("events.on('focus', function(x) got = x end)")
                 .1
