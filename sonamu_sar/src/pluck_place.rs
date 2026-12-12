@@ -77,12 +77,19 @@ impl AppletRunner {
     }
 
     pub(crate) fn plucked(&mut self, plucked: Option<DetachedTree>) {
-        let PluckPlace::Plucking { queued_place } = std::mem::take(&mut self.pluck_place) else {
-            eprintln!("Unexpected `Plucked`");
-            self.plucked = plucked;
-            return;
+        let queued_place = match std::mem::take(&mut self.pluck_place) {
+            PluckPlace::Plucking { queued_place } => queued_place,
+            // kept all the same, and a place in flight still is
+            other => {
+                eprintln!("Unexpected `Plucked`");
+                self.pluck_place = other;
+                None
+            }
         };
-        self.plucked = plucked;
+        // nothing is held while plucking (`pluck`)
+        if plucked.is_some() {
+            self.plucked = plucked;
+        }
         if let Some((path, position)) = queued_place
             && let Some(plucked) = self.plucked.take()
         {
@@ -108,7 +115,7 @@ impl AppletRunner {
         let plucked = self.plucked.as_ref()?;
         let treeview = plucked.peek_treeview();
         let mut label = treeview.get_root_value().clone();
-        let descendants = count_nodes(&treeview) - 1;
+        let descendants = count_descendants(&treeview);
         if descendants > 0 {
             let _ = write!(label, " +{descendants}");
         }
@@ -141,10 +148,11 @@ impl AppletRunner {
     }
 }
 
-fn count_nodes(treeview: &WorldTree<String>) -> usize {
+fn count_descendants(treeview: &WorldTree<String>) -> usize {
     use sonamu_common::utils::tree::tree_node_path::TraversableTree;
     match treeview {
-        WorldTree::Base(_) => 1,
-        WorldTree::World(root) => root.iter_paths_dfs().count(),
+        WorldTree::Base(_) => 0,
+        // the first is the root
+        WorldTree::World(root) => root.iter_paths_dfs().skip(1).count(),
     }
 }
