@@ -471,7 +471,7 @@ pub(super) struct DrawingSharedData<'a> {
     origin: [f32; 2],
     /// The image pipeline is bound in `render_pass`
     image_bound: bool,
-    /// Only this is drawn (scene px; a partial redraw), the rest of the surface kept
+    /// Only this is drawn (scene px; one area of a partial redraw), the rest of the surface kept
     limit: Option<DisplayAreaPx>,
 }
 
@@ -850,32 +850,87 @@ pub(super) fn shown_elements(scene: &PrimitiveScene, shown: DisplayAreaPx) -> Ve
         .collect()
 }
 
-/// Where on `shown` drawing `new` over `old` (each `shown_elements`) changes pixels, as one area (empty: nowhere).
-/// A pixel changes only if an element covering it differs: as many elements, those differing at the same index;
-/// else those between the common start and end (eg one added).
-pub(super) fn damage(
-    old: &[SceneElement],
-    new: &[SceneElement],
-    shown: DisplayAreaPx,
-) -> DisplayAreaPx {
-    let area = |(_, area, clip): &SceneElement| {
-        visible_area(*area, *clip, shown).unwrap_or(DisplayAreaPx::new(0, 0, 0, 0))
-    };
-    let union = |elements: &[SceneElement]| {
-        elements
-            .iter()
-            .map(area)
-            .fold(DisplayAreaPx::new(0, 0, 0, 0), DisplayAreaPx::union)
-    };
-    if old.len() == new.len() {
-        return old
-            .iter()
-            .zip(new)
-            .filter(|(old, new)| old != new)
-            .fold(DisplayAreaPx::new(0, 0, 0, 0), |damage, (old, new)| {
-                damage.union(area(old)).union(area(new))
-            });
+/// Where a frame changes (scene px): at most `Region::MAX` areas (past it, the two whose union grows least merge)
+#[derive(Clone, Debug, Default)]
+pub(super) struct Region(Vec<DisplayAreaPx>);
+/// The same areas, in any order
+impl PartialEq for Region {
+    fn eq(&self, other: &Self) -> bool {
+        self.0.len() == other.0.len() && self.0.iter().all(|area| other.0.contains(area))
     }
+}
+impl Region {
+    const MAX: usize = 4;
+
+    pub(super) fn areas(&self) -> &[DisplayAreaPx] {
+        &self.0
+    }
+
+    pub(super) fn add(&mut self, area: DisplayAreaPx) {
+        if pixels(area) == 0 || self.0.iter().any(|kept| contains(*kept, area)) {
+            return;
+        }
+        self.0.retain(|kept| !contains(area, *kept));
+        self.0.push(area);
+        while self.0.len() > Self::MAX {
+            let mut cheapest = (0, 1, i64::MAX);
+            for (i, a) in self.0.iter().enumerate() {
+                for (j, b) in self.0.iter().enumerate().skip(i + 1) {
+                    let growth = pixels(a.union(*b)) - pixels(*a) - pixels(*b);
+                    if growth < cheapest.2 {
+                        cheapest = (i, j, growth);
+                    }
+                }
+            }
+            let (i, j, _) = cheapest;
+            let merged = self.0.swap_remove(j).union(self.0[i]);
+            self.0.retain(|kept| !contains(merged, *kept));
+            self.0.push(merged);
+        }
+    }
+
+    #[must_use]
+    pub(super) fn union(mut self, other: &Self) -> Self {
+        for area in &other.0 {
+            self.add(*area);
+        }
+        self
+    }
+
+    /// It covers all of `area`
+    pub(super) fn covers(&self, area: DisplayAreaPx) -> bool {
+        self.0.iter().any(|kept| contains(*kept, area))
+    }
+}
+impl From<DisplayAreaPx> for Region {
+    fn from(area: DisplayAreaPx) -> Self {
+        let mut region = Self::default();
+        region.add(area);
+        region
+    }
+}
+
+fn pixels(area: DisplayAreaPx) -> i64 {
+    let size = area.size();
+    i64::from(size.width) * i64::from(size.height)
+}
+
+fn contains(outer: DisplayAreaPx, inner: DisplayAreaPx) -> bool {
+    let ([[l1, t1], [r1, b1]], [[l2, t2], [r2, b2]]) = (outer.0, inner.0);
+    l1 <= l2 && t1 <= t2 && r2 <= r1 && b2 <= b1
+}
+
+/// Where on `shown` drawing `new` over `old` (each `shown_elements`) changes pixels. A pixel changes only if
+/// the elements covering it change: the same ones in the same order draw it the same. So elements are matched
+/// in order (as many: by index; else each new one to the next equal old one); unmatched ones are damage, and
+/// matched ones only where they differ (a texture updated in place: its updates' regions, eg a client's damage).
+pub(super) fn damage(old: &[SceneElement], new: &[SceneElement], shown: DisplayAreaPx) -> Region {
+    let mut region = Region::default();
+    let add = |region: &mut Region, (_, area, clip): &SceneElement| {
+        if let Some(visible) = visible_area(*area, *clip, shown) {
+            region.add(visible);
+        }
+    };
     let start = old
         .iter()
         .zip(new)
@@ -887,7 +942,90 @@ pub(super) fn damage(
         .zip(new[start..].iter().rev())
         .take_while(|(old, new)| old == new)
         .count();
-    union(&old[start..old.len() - end]).union(union(&new[start..new.len() - end]))
+    let (old, new) = (&old[start..old.len() - end], &new[start..new.len() - end]);
+    if old.len() == new.len() {
+        for (old, new) in old.iter().zip(new) {
+            changed(&mut region, old, new, shown);
+        }
+        return region;
+    }
+    let mut from = 0;
+    for element in new {
+        let matched = old[from..]
+            .iter()
+            .position(|old| old == element || updated(old, element).is_some());
+        if let Some(skipped) = matched {
+            for gone in &old[from..from + skipped] {
+                add(&mut region, gone);
+            }
+            changed(&mut region, &old[from + skipped], element, shown);
+            from += skipped + 1;
+        } else {
+            add(&mut region, element);
+        }
+    }
+    for gone in &old[from..] {
+        add(&mut region, gone);
+    }
+    region
+}
+
+/// `new` is `old`'s texture, in the same place, updated in place since: where (texture px)
+fn updated(old: &SceneElement, new: &SceneElement) -> Option<Vec<[u32; 4]>> {
+    match (old, new) {
+        (
+            (UIPrimitiveElement::Texture(old), old_area, old_clip),
+            (UIPrimitiveElement::Texture(new), area, clip),
+        ) if old_area == area && old_clip == clip => new.updated_since(old),
+        _ => None,
+    }
+}
+
+/// Adds where drawing `new` instead of `old` (at the same place in the order) changes pixels
+fn changed(region: &mut Region, old: &SceneElement, new: &SceneElement, shown: DisplayAreaPx) {
+    if old == new {
+        return;
+    }
+    if let Some(updates) = updated(old, new) {
+        let (UIPrimitiveElement::Texture(texture), area, clip) = new else {
+            unreachable!("updated only matches textures")
+        };
+        if let Some(visible) = visible_area(*area, *clip, shown) {
+            let size = texture.view.texture().size();
+            for update in updates {
+                region.add(
+                    scene_area(update, [size.width, size.height], *area).intersection(visible),
+                );
+            }
+        }
+        return;
+    }
+    for (_, area, clip) in [old, new] {
+        if let Some(visible) = visible_area(*area, *clip, shown) {
+            region.add(visible);
+        }
+    }
+}
+
+/// Where the `[x, y, width, height]` texels of a `texture` size texture drawn over `area` show, with what
+/// filtering reaches from them (a texel drawn large, a mip level's blocks drawn small)
+fn scene_area(
+    [x, y, width, height]: [u32; 4],
+    texture: [u32; 2],
+    area: DisplayAreaPx,
+) -> DisplayAreaPx {
+    let [[left, top], [right, bottom]] = area.0;
+    let [scale_x, scale_y] = [
+        (right - left) as f32 / texture[0].max(1) as f32,
+        (bottom - top) as f32 / texture[1].max(1) as f32,
+    ];
+    let margin = scale_x.max(scale_y).ceil() as i32 + 3;
+    DisplayAreaPx::new(
+        left + (x as f32 * scale_x).floor() as i32 - margin,
+        top + (y as f32 * scale_y).floor() as i32 - margin,
+        left + ((x + width) as f32 * scale_x).ceil() as i32 + margin,
+        top + ((y + height) as f32 * scale_y).ceil() as i32 + margin,
+    )
 }
 
 /// `UIDisplay::draw` didn't draw this time
@@ -1100,20 +1238,21 @@ impl UIDisplay {
         content: &PrimitiveScene,
         capture: bool,
         origin: [u32; 2],
-        limit: Option<DisplayAreaPx>,
+        limit: Option<&Region>,
     ) -> Option<CapturedFrame> {
         let copy = Self::render(wgpu_data, texture, content, capture, origin, limit);
         copy.and_then(|copy| copy.finish(&wgpu_data.device))
     }
 
-    /// Draws into `texture` (only `limit` if given) and submits it, copying it out if `capture`
+    /// Draws into `texture` (only `limit` if given: the scene once per area) and submits it, copying it out if
+    /// `capture`
     fn render(
         wgpu_data: &mut WgpuData,
         texture: &wgpu::Texture,
         content: &PrimitiveScene,
         capture: bool,
         origin: [u32; 2],
-        limit: Option<DisplayAreaPx>,
+        limit: Option<&Region>,
     ) -> Option<FrameCopy> {
         let WgpuData {
             device,
@@ -1133,8 +1272,9 @@ impl UIDisplay {
             gpu_timer.collect(device, profile);
         }
         do_pending(device, queue, content);
-        // and the black rect clearing a partial redraw
-        instances.prepare(device, content.elements.len() + 1);
+        // and the black rect clearing each area of a partial redraw
+        let draws = limit.map_or(1, |region| region.areas().len());
+        instances.prepare(device, (content.elements.len() + 1) * draws);
         let size = [texture.width(), texture.height()];
         let origin_px = origin;
         let origin = origin.map(|coord| coord as f32);
@@ -1167,11 +1307,18 @@ impl UIDisplay {
                 queue,
                 origin,
                 image_bound: false,
-                limit,
+                limit: None,
             };
 
             let encode = profile::start();
-            drawing_shared_data.draw_primitive_scene(content, size);
+            if let Some(region) = limit {
+                for area in region.areas() {
+                    drawing_shared_data.limit = Some(*area);
+                    drawing_shared_data.draw_primitive_scene(content, size);
+                }
+            } else {
+                drawing_shared_data.draw_primitive_scene(content, size);
+            }
             drawing_shared_data.profile.add_since("encode", encode);
         }
         if let Some(gpu_timer) = gpu_timer {
@@ -1362,12 +1509,12 @@ mod tests {
                 &shown_elements(&new, shown),
                 shown,
             );
-            assert!(damage.size().width < size[0] || damage.size().height < size[1]);
+            assert!(!damage.covers(shown));
 
             let partial = target(&renderer, size);
             UIDisplay::draw_to(&mut renderer, &partial, &old, false, origin, None);
             let partial =
-                UIDisplay::draw_to(&mut renderer, &partial, &new, true, origin, Some(damage));
+                UIDisplay::draw_to(&mut renderer, &partial, &new, true, origin, Some(&damage));
             let whole = target(&renderer, size);
             let whole = UIDisplay::draw_to(&mut renderer, &whole, &new, true, origin, None);
             assert!(
@@ -1377,35 +1524,37 @@ mod tests {
         }
     }
 
+    fn region(areas: &[[i32; 4]]) -> Region {
+        let mut region = Region::default();
+        for &[left, top, right, bottom] in areas {
+            region.add(DisplayAreaPx::new(left, top, right, bottom));
+        }
+        region
+    }
+
     #[test]
     fn damage_covers_changes() {
         let shown = shown_area([0.0, 0.0], [100, 100]);
         let old = vec![rect(0.0, [0, 0, 100, 100]), rect(0.5, [10, 10, 20, 20])];
         // nothing
-        assert_eq!(damage(&old, &old, shown).size().width, 0);
+        assert_eq!(damage(&old, &old, shown), Region::default());
         // recolored: just it
         let mut recolored = old.clone();
         recolored[1] = rect(1.0, [10, 10, 20, 20]);
-        assert_eq!(
-            damage(&old, &recolored, shown),
-            DisplayAreaPx::new(10, 10, 20, 20)
-        );
+        assert_eq!(damage(&old, &recolored, shown), region(&[[10, 10, 20, 20]]));
         // moved: where it was and is
         let mut moved = old.clone();
         moved[1] = rect(0.5, [30, 30, 40, 40]);
         assert_eq!(
             damage(&old, &moved, shown),
-            DisplayAreaPx::new(10, 10, 40, 40)
+            region(&[[10, 10, 20, 20], [30, 30, 40, 40]])
         );
         // added on top, cut to the surface
         let mut added = old.clone();
         added.push(rect(1.0, [90, 90, 120, 120]));
-        assert_eq!(
-            damage(&old, &added, shown),
-            DisplayAreaPx::new(90, 90, 100, 100)
-        );
+        assert_eq!(damage(&old, &added, shown), region(&[[90, 90, 100, 100]]));
         // removed from under the top one
         let removed = vec![old[1].clone()];
-        assert_eq!(damage(&old, &removed, shown), shown);
+        assert!(damage(&old, &removed, shown).covers(shown));
     }
 }

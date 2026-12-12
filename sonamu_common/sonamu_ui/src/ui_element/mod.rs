@@ -135,6 +135,8 @@ pub struct TextureElement {
     pub mipmaps: Option<Arc<crate::mipmaps::Lazy>>,
     /// Fills it, done by the renderer before it's drawn
     pub pending: Option<Arc<Pending>>,
+    /// Filled again in place (`view` kept): where, and which update this is (eg a wl surface's commits)
+    pub updates: Option<(Arc<Updates>, u64)>,
 }
 impl TextureElement {
     /// Drawn from its first level; the others are made once it's drawn small (`mipmaps::Lazy`)
@@ -150,7 +152,40 @@ impl TextureElement {
             mipmaps: (texture.mip_level_count() > 1)
                 .then(|| Arc::new(crate::mipmaps::Lazy::new(texture))),
             pending: None,
+            updates: None,
         }
+    }
+
+    /// The same texture, filled again in `regions` (texture px `[x, y, width, height]`): keeps its view, so only
+    /// those regions are redrawn (partial redraws). `mipmaps` are new, as its levels change.
+    #[must_use]
+    pub fn updated(&self, regions: Vec<[u32; 4]>) -> Self {
+        let updates = self
+            .updates
+            .as_ref()
+            .map_or_else(Arc::default, |(updates, _)| updates.clone());
+        let serial = updates.push(regions);
+        Self {
+            view: self.view.clone(),
+            opaque: self.opaque,
+            mipmaps: self
+                .mipmaps
+                .as_ref()
+                .map(|_| Arc::new(crate::mipmaps::Lazy::new(self.view.texture().clone()))),
+            pending: None,
+            updates: Some((updates, serial)),
+        }
+    }
+
+    /// Where `self` differs from `old`, the same texture updated since (texture px `[x, y, width, height]`);
+    /// `None` if not that or no longer known
+    #[must_use]
+    pub fn updated_since(&self, old: &Self) -> Option<Vec<[u32; 4]>> {
+        let ((updates, serial), (old_updates, old_serial)) =
+            (self.updates.as_ref()?, old.updates.as_ref()?);
+        (self.view == old.view && self.opaque == old.opaque && Arc::ptr_eq(updates, old_updates))
+            .then(|| updates.between(*old_serial, *serial))
+            .flatten()
     }
 
     /// Filled by `work` when first drawn
@@ -204,6 +239,49 @@ impl GpuWork for PendingCopy {
     }
 }
 
+/// A texture's last updates' regions (texture px `[x, y, width, height]`), by serial (from 1)
+#[derive(Debug, Default)]
+pub struct Updates(std::sync::Mutex<std::collections::VecDeque<(u64, Vec<[u32; 4]>)>>);
+impl Updates {
+    /// Updates kept: older ones redraw the whole texture
+    const KEPT: usize = 16;
+
+    fn lock(&self) -> std::sync::MutexGuard<'_, std::collections::VecDeque<(u64, Vec<[u32; 4]>)>> {
+        self.0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    /// Records an update, returning its serial
+    fn push(&self, regions: Vec<[u32; 4]>) -> u64 {
+        let mut log = self.lock();
+        let serial = log.back().map_or(1, |(serial, _)| serial + 1);
+        log.push_back((serial, regions));
+        if log.len() > Self::KEPT {
+            log.pop_front();
+        }
+        serial
+    }
+
+    /// The regions of updates after `from` up to `to`; `None` if some are no longer kept
+    fn between(&self, from: u64, to: u64) -> Option<Vec<[u32; 4]>> {
+        let log = self.lock();
+        let first = log.front().map_or(to + 1, |(serial, _)| *serial);
+        (from >= to || first <= from + 1).then(|| {
+            log.iter()
+                .filter(|(serial, _)| (from + 1..=to).contains(serial))
+                .flat_map(|(_, regions)| regions.iter().copied())
+                .collect()
+        })
+    }
+}
+/// The same log
+impl PartialEq for Updates {
+    fn eq(&self, other: &Self) -> bool {
+        std::ptr::eq(self, other)
+    }
+}
+
 /// `GpuWork`, taken by the first renderer to draw it
 pub struct Pending(std::sync::Mutex<Option<Box<dyn GpuWork>>>);
 impl Pending {
@@ -240,12 +318,13 @@ impl From<TextureView> for TextureElement {
             opaque: false,
             mipmaps: None,
             pending: None,
+            updates: None,
         }
     }
 }
 
 /// On their own, a UI Primitive fills up the whole space.
-/// Equal ones draw the same pixels (textures and images by identity: a new commit is a new view).
+/// Equal ones draw the same pixels (textures and images by identity: a new commit is a new view, or an update).
 #[derive(Debug, Clone, PartialEq)]
 pub enum UIPrimitiveElement {
     RoundRect(RoundRect),

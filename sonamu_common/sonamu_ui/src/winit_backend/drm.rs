@@ -15,7 +15,7 @@ use crate::{
         CapturedFrame, DisplayInfo, DisplayNotification, DisplayProxy, DisplayRequest, Gpu,
         PointerGrab, ScreenArea, UIDisplay, WgpuData,
         layout::{self, Monitor, MonitorInfo, Placement},
-        rendering,
+        rendering::{self, Region},
     },
 };
 use calloop::{
@@ -175,7 +175,7 @@ struct DrmOutput {
 #[derive(Default)]
 struct History {
     drawn: Option<Vec<SceneElement>>,
-    damages: VecDeque<DisplayAreaPx>,
+    damages: VecDeque<Region>,
 }
 impl History {
     /// What to draw into a buffer `age` frames old (0: unknown) to show `elements` (`rendering::shown_elements`
@@ -185,11 +185,11 @@ impl History {
         elements: Vec<SceneElement>,
         shown: DisplayAreaPx,
         age: u8,
-    ) -> Option<DisplayAreaPx> {
-        let frame = self
-            .drawn
-            .as_ref()
-            .map_or(shown, |drawn| rendering::damage(drawn, &elements, shown));
+    ) -> Option<Region> {
+        let frame = self.drawn.as_ref().map_or_else(
+            || Region::from(shown),
+            |drawn| rendering::damage(drawn, &elements, shown),
+        );
         self.drawn = Some(elements);
         self.damages.push_front(frame);
         self.damages.truncate(MAX_AGE);
@@ -199,11 +199,10 @@ impl History {
                 self.damages
                     .iter()
                     .take(age)
-                    .copied()
-                    .fold(DisplayAreaPx::new(0, 0, 0, 0), DisplayAreaPx::union)
+                    .fold(Region::default(), Region::union)
             })
             // all of it: drawn whole (cleared by the pass)
-            .filter(|damage| *damage != shown)
+            .filter(|damage| !damage.covers(shown))
     }
 
     /// Forgets what was shown, so the next frame is drawn whole
@@ -243,7 +242,11 @@ impl DrmOutput {
             })
             .flatten();
         let scene_len = scene.elements.len();
-        if let Some(limit) = limit.filter(|_| debug_damage()) {
+        for area in limit
+            .iter()
+            .flat_map(Region::areas)
+            .filter(|_| debug_damage())
+        {
             let outline = (
                 UIPrimitiveElement::RoundRect(RoundRect {
                     corner_radius: 0.0,
@@ -251,7 +254,7 @@ impl DrmOutput {
                     main_color: [0.0; 4],
                     border_color: [1.0, 0.0, 0.0, 1.0],
                 }),
-                limit.intersection(shown),
+                area.intersection(shown),
                 None,
             );
             // drawn, so where it was is redrawn once it's gone
@@ -269,7 +272,14 @@ impl DrmOutput {
                 self.textures.push((buffer, texture.clone()));
                 texture
             };
-        let captured = UIDisplay::draw_to(renderer, &texture, scene, capture, self.origin, limit);
+        let captured = UIDisplay::draw_to(
+            renderer,
+            &texture,
+            scene,
+            capture,
+            self.origin,
+            limit.as_ref(),
+        );
         scene.elements.truncate(scene_len);
         if limit.is_some() {
             // its images outside the damage still show
@@ -288,13 +298,19 @@ impl DrmOutput {
             .front()
             .filter(|_| partial())
             .map(|damage| {
-                let [[left, top], _] = damage.0;
-                let size = damage.size();
                 let [x, y] = self.origin.map(u32::cast_signed);
-                vec![Rectangle::new(
-                    (left - x, top - y).into(),
-                    (size.width.cast_signed(), size.height.cast_signed()).into(),
-                )]
+                damage
+                    .areas()
+                    .iter()
+                    .map(|area| {
+                        let [[left, top], _] = area.0;
+                        let size = area.size();
+                        Rectangle::new(
+                            (left - x, top - y).into(),
+                            (size.width.cast_signed(), size.height.cast_signed()).into(),
+                        )
+                    })
+                    .collect()
             });
         self.surface
             .queue_buffer(None, damage, ())
@@ -1560,24 +1576,22 @@ mod tests {
         let mut history = History::default();
         // nothing known: all
         assert_eq!(history.next(frame(0), shown, 1), None);
+        let areas = |lefts: &[i32]| {
+            let mut region = Region::default();
+            for &left in lefts {
+                region.add(DisplayAreaPx::new(left, 0, left + 10, 10));
+            }
+            Some(region)
+        };
         // a buffer one frame old: this change
-        assert_eq!(
-            history.next(frame(20), shown, 1),
-            Some(DisplayAreaPx::new(0, 0, 30, 10))
-        );
+        assert_eq!(history.next(frame(20), shown, 1), areas(&[0, 20]));
         // two frames old: both changes
-        assert_eq!(
-            history.next(frame(40), shown, 2),
-            Some(DisplayAreaPx::new(0, 0, 50, 10))
-        );
+        assert_eq!(history.next(frame(40), shown, 2), areas(&[0, 20, 40]));
         // unknown age, or older than kept: all
         assert_eq!(history.next(frame(40), shown, 0), None);
         assert_eq!(history.next(frame(40), shown, MAX_AGE as u8 + 1), None);
         // unchanged: nothing
-        assert_eq!(
-            history.next(frame(40), shown, 1).map(|d| d.size().width),
-            Some(0)
-        );
+        assert_eq!(history.next(frame(40), shown, 1), areas(&[]));
         history.forget();
         assert_eq!(history.next(frame(40), shown, 1), None);
     }

@@ -1170,10 +1170,23 @@ impl SmithayState {
             };
             sonamu_ui::profile::add_since(kind, start);
             sonamu_ui::profile::add("imports", 1.0);
-            let (destination, copy) = imported?;
-            let mut texture =
-                TextureElement::with_lazy_mipmaps(destination.clone(), is_xrgb(&layer.buffer));
-            if let Some((source, regions)) = copy.filter(|(_, regions)| !regions.is_empty()) {
+            let (destination, regions, source) = imported?;
+            let reused = cache
+                .as_ref()
+                .map(|(_, texture)| texture)
+                .filter(|texture| *texture.view.texture() == destination);
+            let mut texture = if let Some(reused) = reused {
+                // only the damage is drawn again (partial redraws)
+                reused.updated(
+                    regions
+                        .iter()
+                        .map(|(_, [x, y], [width, height])| [*x, *y, *width, *height])
+                        .collect(),
+                )
+            } else {
+                TextureElement::with_lazy_mipmaps(destination.clone(), is_xrgb(&layer.buffer))
+            };
+            if let Some(source) = source.filter(|_| !regions.is_empty()) {
                 texture = texture.with_pending(PendingCopy {
                     source,
                     destination,
@@ -1187,7 +1200,8 @@ impl SmithayState {
     }
 
     /// Only the `src` part of the buffer is imported (viewporter crop), with room for mipmaps (made lazily),
-    /// into `reuse`'s texture where damaged if it fits.
+    /// into `reuse`'s texture where damaged if it fits. Returns the texture, the regions filled, and for a dmabuf
+    /// its own texture to copy them from (by the renderer: `PendingCopy`).
     /// `Xrgb8888` is imported like `Argb8888`: drawn `opaque`, its X byte is ignored
     ///
     /// TODO: buffer transforms (eg rotated buffers) aren't handled
@@ -1197,7 +1211,7 @@ impl SmithayState {
         reuse: Option<Reuse>,
         device: &wgpu::Device,
         queue: &wgpu::Queue,
-    ) -> Option<(wgpu::Texture, Option<DmabufCopy>)> {
+    ) -> Option<(wgpu::Texture, Vec<Region>, Option<wgpu::Texture>)> {
         match buffer_type(wl_buffer) {
             Some(BufferType::Shm) => {
                 // NOTE: everything touching the mapped pool has to stay inside this
@@ -1228,7 +1242,7 @@ impl SmithayState {
                         // smithay checked the buffer when it was made: `width * 4 <= stride`, and
                         // `offset + stride * height` is in the pool (so fits an `i32`), which bounds the sums below
                         let stride = metadata.stride.cast_unsigned();
-                        for ([x, y], origin, [width, height]) in regions {
+                        for &([x, y], origin, [width, height]) in &regions {
                             queue.write_texture(
                                 wgpu::TexelCopyTextureInfo {
                                     texture: &texture,
@@ -1257,7 +1271,7 @@ impl SmithayState {
                                 },
                             );
                         }
-                        Some((texture, None))
+                        Some((texture, regions, None))
                     },
                 )
                 .ok()
@@ -1276,7 +1290,7 @@ impl SmithayState {
                     texture_size,
                     reuse,
                 )?;
-                Some((texture, Some((imported, regions))))
+                Some((texture, regions, Some(imported)))
             }
             // not advertised, so clients shouldn't send these; draw nothing instead of panicking
             _ => None,
@@ -1343,9 +1357,6 @@ fn destination(
     });
     Some((texture, vec![(crop, [0, 0], [size.width, size.height])]))
 }
-
-/// A dmabuf's texture, to copy from by the renderer (`PendingCopy`), with the regions
-type DmabufCopy = (wgpu::Texture, Vec<Region>);
 
 /// NOTE: Disclosure: from by GitHub Copilot
 /// Fixes the Alacritty problem.
