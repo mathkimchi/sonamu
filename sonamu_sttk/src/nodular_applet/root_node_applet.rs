@@ -29,7 +29,7 @@ use calloop::{
     timer::{TimeoutAction, Timer},
 };
 use sonamu_common::{
-    command::{self, NodeCall, NodeUid, Value, World},
+    command::{self, CommandResult, NodeCall, NodeUid, Value, World},
     sap::{
         packets::{
             BarState, NewApplet, NodeAction, OpenApplet, SpawnPosition, StandardEvent,
@@ -121,7 +121,8 @@ pub struct RootNodeApplet {
     lent_from: Option<usize>,
     /// Each monitor's focus (`NodeTree::screen_focus_uids`) as last saved, kept for monitors that went away (#158)
     monitor_focus: BTreeMap<String, Vec<NodeUid>>,
-    /// Every screen (#60), each with its own focus (see `NodeTree::activate_screen`).
+    /// Every screen (#60), each with its own focus (see `NodeTree::activate_screen`): never empty, and as many
+    /// as the tree's, whose active one is one of them (`set_screens` sets both).
     /// The active one's view is the fields above (`latest_size`, `view_path`, `treeview_pointer`).
     screens: Vec<Screen>,
 
@@ -311,10 +312,10 @@ impl RootNodeApplet {
             .map_or(self.latest_size, |screen| {
                 content_size(&settings, screen.rect)
             });
+        let resized = size != self.latest_size;
+        self.latest_size = size;
         let applet_area = self.applet_area(&settings);
-        if applet_area != self.applet_area || size != self.latest_size {
-            self.latest_size = size;
-            let applet_area = self.applet_area(&settings);
+        if resized || applet_area != self.applet_area {
             self.applet_area = applet_area;
             self.surface.damage();
             self.holder
@@ -509,16 +510,17 @@ impl RootNodeApplet {
     }
 
     fn send_request(&self, request: StandardRequest) {
-        self.request_sender.send(request).unwrap();
+        // the runner may already be gone while shutting down
+        let _ = self.request_sender.send(request);
     }
 
     /// Writes the session if it changed since the last write
     fn save_session(&mut self) {
         self.complete_history();
         history::save();
-        if self.saving.session.is_none() {
+        let Some(path) = self.saving.session.clone() else {
             return;
-        }
+        };
         self.remember_screen_focus();
         project_host::save_all();
         let mut tree = self.holder.tree.save();
@@ -538,10 +540,7 @@ impl RootNodeApplet {
         if self.saved_session.as_ref() == Some(&session) {
             return;
         }
-        let Some(path) = &self.saving.session else {
-            return;
-        };
-        match session::write(path, &session) {
+        match session::write(&path, &session) {
             Ok(()) => self.saved_session = Some(session),
             Err(err) => log::warn!("Couldn't save the session to {}: {err}", path.display()),
         }
@@ -917,50 +916,13 @@ impl RootNodeApplet {
 
     fn handle_event(&mut self, event: StandardEvent) {
         self.check_capture();
-        // an applet recording a keybind gets the key, whatever it is
-        let capturing = sonamu_common::capturing()
-            && matches!(event, StandardEvent::UIEvent(UIEvent::Key { .. }));
-        if let StandardEvent::UIEvent(ui_event) = &event
-            && !capturing
-            && self.handle_grabbed_key(ui_event)
+        if let StandardEvent::UIEvent(key @ UIEvent::Key { .. }) = &event
+            && self.take_key(key)
         {
             return;
         }
         if let StandardEvent::UIEvent(UIEvent::Swipe { fingers, phase }) = event {
             self.handle_fingers(fingers, phase);
-            return;
-        }
-        // a key's modifiers are from before it, so an Alt release still has Alt
-        if let StandardEvent::UIEvent(UIEvent::Key {
-            modifiers,
-            raw_keycode,
-            pressed,
-            ..
-        }) = event
-            && (!modifiers.alt || (!pressed && matches!(raw_keycode, KEY_LEFTALT | KEY_RIGHTALT)))
-        {
-            self.alt_traversal = false;
-        }
-        if let StandardEvent::UIEvent(ui_event) = &event
-            && !capturing
-            && let Some(keybind) = RootKeybind::of(ui_event)
-        {
-            self.run_keybind(keybind);
-            self.damage_if_tree_changed();
-            return;
-        }
-        if let StandardEvent::UIEvent(ui_event) = &event
-            && !capturing
-            && let Some(traversal) = Traversal::of(ui_event, self.holder.tree.is_traversing())
-        {
-            if let UIEvent::Key { modifiers, .. } = ui_event {
-                self.alt_traversal = modifiers.alt;
-            }
-            self.traverse(traversal);
-            self.damage_if_tree_changed();
-            return;
-        }
-        if !capturing && self.take_history_key(&event) {
             return;
         }
         match event {
@@ -1029,6 +991,41 @@ impl RootNodeApplet {
         self.damage_if_tree_changed();
     }
 
+    /// A key the root acts on itself (the buffer line's, its keybinds, traversal, the history view's): whether it
+    /// took it. An applet recording a keybind (`Capture`) gets the key instead, whatever it is.
+    fn take_key(&mut self, key: &UIEvent) -> bool {
+        let &UIEvent::Key {
+            modifiers,
+            raw_keycode,
+            pressed,
+            ..
+        } = key
+        else {
+            return false;
+        };
+        let capturing = sonamu_common::capturing();
+        if !capturing && self.handle_grabbed_key(key) {
+            return true;
+        }
+        // a key's modifiers are from before it, so an Alt release still has Alt
+        if !modifiers.alt || (!pressed && matches!(raw_keycode, KEY_LEFTALT | KEY_RIGHTALT)) {
+            self.alt_traversal = false;
+        }
+        if capturing {
+            return false;
+        }
+        if let Some(keybind) = RootKeybind::of(key) {
+            self.run_keybind(keybind);
+        } else if let Some(traversal) = Traversal::of(key, self.holder.tree.is_traversing()) {
+            self.alt_traversal = modifiers.alt;
+            self.traverse(traversal);
+        } else {
+            return self.take_history_key(key);
+        }
+        self.damage_if_tree_changed();
+        true
+    }
+
     /// Ends a key capture once focus leaves where it was when it started (eg a click on another tile), so keys
     /// reach the new focus
     fn check_capture(&mut self) {
@@ -1065,7 +1062,7 @@ impl RootNodeApplet {
         if let Some(left) = self.pointer_screen
             && Some(left) != under
         {
-            self.treeview_mouse(left, &mouse_event);
+            self.pointer_left(left, &mouse_event);
         }
         self.pointer_screen = under;
         // another screen becomes active when clicked (not during a drag); until then the pointer acts there
@@ -1224,8 +1221,8 @@ impl RootNodeApplet {
         }
     }
 
-    /// The pointer left the screen: its treeview clears its hover
-    fn treeview_mouse(&mut self, index: usize, mouse_event: &MouseEvent) {
+    /// The pointer left the screen: its treeview and the history view clear their hover
+    fn pointer_left(&mut self, index: usize, mouse_event: &MouseEvent) {
         let settings = settings::get();
         let outside = MouseEvent {
             kind: MouseEventKind::Motion,
@@ -1274,15 +1271,15 @@ impl RootNodeApplet {
         }
     }
 
-    /// Whether the history view took the event: every press while it has the keyboard, and the release of each
+    /// Whether the history view took the key: every press while it has the keyboard, and the release of each
     /// press it took, so nothing else sees half a key (other releases go on as usual)
-    fn take_history_key(&mut self, event: &StandardEvent) -> bool {
-        let &StandardEvent::UIEvent(UIEvent::Key {
+    fn take_history_key(&mut self, key: &UIEvent) -> bool {
+        let &UIEvent::Key {
             symbol,
             modifiers,
             raw_keycode,
             pressed,
-        }) = event
+        } = key
         else {
             return false;
         };
@@ -1383,15 +1380,16 @@ impl RootNodeApplet {
 
     /// A command for the root's tree or a node in it
     fn handle_node_call(&mut self, call: NodeCall) {
-        // the status bar's (`sonamu.bar_layout`), so its effect limit is checked here, as the holder does for others;
-        // the bar answers
-        if call.uid.is_none() && call.name == "bar_layout" {
-            if command::tree_effect(&call.name) > call.max {
-                let _ = call.reply.send(Err(format!(
-                    "bar_layout is above this eval's limit ({:?})",
-                    call.max
-                )));
+        // the root's own (the status bar's `sonamu.bar_layout`, `sonamu.traverse`): their effect limit is checked
+        // here, as the holder does for others
+        if call.uid.is_none() && matches!(call.name.as_str(), "bar_layout" | "traverse") {
+            let effect = command::tree_effect(&call.name);
+            if effect > call.max {
+                let _ = call.reply.send(Err(effect.above(&call.name, call.max)));
+            } else if call.name == "traverse" {
+                let _ = call.reply.send(self.traverse_command(&call.args));
             } else {
+                // the bar answers
                 self.send_request(StandardRequest::BarCommand {
                     name: call.name,
                     args: call.args,
@@ -1400,40 +1398,32 @@ impl RootNodeApplet {
             }
             return;
         }
-        // like a `traverse` keybind (`sonamu.traverse`)
-        if call.uid.is_none() && call.name == "traverse" {
-            // Luau's numbers are floats; `from_args` wants integers
-            let args: Vec<serde_json::Value> = call
-                .args
-                .iter()
-                .map(|arg| match arg {
-                    &Value::Number(number) if number.fract() == 0.0 => (number as i64).into(),
-                    arg => serde_json::to_value(arg).unwrap_or_default(),
-                })
-                .collect();
-            let result = if command::tree_effect(&call.name) > call.max {
-                Err(format!(
-                    "traverse is above this eval's limit ({:?})",
-                    call.max
-                ))
-            } else if let Some(traversal) = Traversal::from_args(&args) {
-                self.traverse(traversal);
-                Ok(Value::Nil)
-            } else {
-                Err(format!(
-                    "no traversal {}: next, prev, parent, child n, recent_child, last_child, \
-                     sibling offset, select, enter",
-                    serde_json::Value::from(args)
-                ))
-            };
-            let _ = call.reply.send(result);
-            return;
-        }
         match self.holder.handle_node_call(call) {
             None | Some(NodeRequest::FocusSelf) => {}
             Some(_) => log::warn!("The root holder has no node to pass a request to"),
         }
         self.damage_if_tree_changed();
+    }
+
+    /// `sonamu.traverse`: like a `traverse` keybind
+    fn traverse_command(&mut self, args: &[Value]) -> CommandResult {
+        // Luau's numbers are floats; `from_args` wants integers
+        let args: Vec<serde_json::Value> = args
+            .iter()
+            .map(|arg| match arg {
+                &Value::Number(number) if number.fract() == 0.0 => (number as i64).into(),
+                arg => serde_json::to_value(arg).unwrap_or_default(),
+            })
+            .collect();
+        let traversal = Traversal::from_args(&args).ok_or_else(|| {
+            format!(
+                "no traversal {}: next, prev, parent, child n, recent_child, last_child, \
+                 sibling offset, select, enter",
+                serde_json::Value::from(args)
+            )
+        })?;
+        self.traverse(traversal);
+        Ok(Value::Nil)
     }
 
     /// From an applet in the tree
@@ -1728,20 +1718,6 @@ impl RootNodeApplet {
             &tree.screen_focus_path(screen),
             tree.screen_focus_inside(screen),
         );
-        // the pin button is off: the status bar's arrow shows and hides the treeview (#150)
-        // // the top row's close button's place
-        // let size = close_width();
-        // let left = inner_width - size + (size - font_size()) / 2.0;
-        // let pin_button = Rows::new(0.0)
-        //     .text(
-        //         ui::text(
-        //             if pinned { "●" } else { "○" },
-        //             with_opacity(settings.palette.fg),
-        //         ),
-        //         left,
-        //         left + size,
-        //     )
-        //     .with_pointer();
         ui::frame(
             settings.border.treeview,
             if border > 0 { settings.radius } else { 0.0 },
@@ -1867,13 +1843,6 @@ fn applet_area(
     }
 }
 
-// the pin button is off (#150)
-// /// Whether `[x, y]` (in the treeview's coords, inside its frame) is on its pin button, in its top right corner
-// fn on_pin_button([x, y]: [f64; 2], inner_width: f64) -> bool {
-//     let size = f64::from(close_width());
-//     (inner_width - size..inner_width).contains(&x) && (0.0..size).contains(&y)
-// }
-
 /// The treeview's frame (`[x, y, width, height]`, border included) in its `area`, and its border width.
 /// Framed like a pane with `always_frame`: in a column the panes' gap is on the side facing them, so it gets the
 /// other gaps. A floating one is always framed, as it is over the panes.
@@ -1914,8 +1883,6 @@ fn history_frame(settings: &Settings, area: [u32; 4], place: TreeviewPlace) -> (
     (rect, border.max(1))
 }
 
-/// The treeview's rows: the view root's subtree (`view_path`, else the `NodeTree`'s),
-/// under a `‹` row for its parent with `up`.
 /// A line of text framed in the middle of `size` (eg asking to confirm quitting)
 fn notice(settings: &Settings, text: &str, size: DisplayContainerSize) -> UITree {
     let pad = font_size();
@@ -1959,6 +1926,8 @@ fn view_tree_rows(
     rows
 }
 
+/// The treeview's rows: the view root's subtree (`view_path`, else the `NodeTree`'s),
+/// under a `‹` row for its parent with `up`
 fn uncolored_rows(
     tree: &NodeTree,
     view_path: Option<&WorldTreePath>,
@@ -2014,24 +1983,6 @@ fn treeview_mouse(
         pointer_x - x - f64::from(border),
         pointer_y - y - f64::from(border),
     ];
-    // the pin button is off (#150)
-    // let inner_width = (width - f64::from(2 * border)).max(0.0);
-    // if in_treeview
-    //     && !self.treeview_pointer.is_pressed()
-    //     && on_pin_button(treeview_event.position, inner_width)
-    //     && matches!(
-    //         mouse_event.kind,
-    //         MouseEventKind::Button {
-    //             button: BTN_LEFT,
-    //             pressed: true
-    //         }
-    //     )
-    // {
-    //     self.treeview_pinned = !self.treeview_pinned;
-    //     self.surface.damage();
-    //     self.update_treeview_visibility();
-    //     return;
-    // }
     pointer.handle_mouse(
         &treeview_event,
         in_treeview,
@@ -2295,8 +2246,6 @@ fn buffer_line(
     (line, height)
 }
 
-/// The saved tree, with focus from before monitors had names; else each monitor's comes once they're known
-/// (`set_screens`)
 /// The root's own applets: saved groups and links are made again by these, Super+? opens help
 fn register_own_spawners(registry: &mut BTreeMap<String, AppletSpawner>) {
     for name in [GroupApplet::SPAWNER, GroupApplet::OLD_SPAWNER] {
@@ -2740,8 +2689,6 @@ mod tests {
         }
     }
 
-    /// Random swipes, screen switches and focus jumps on two screens never lose a tab: no applet panics, and no
-    /// tab is sized past a screen or flooded with resizes (a wl client is dropped when it can't keep up)
     #[test]
     fn buffer_window_grows_then_moves() {
         // a 3-line last entry under 30 lines: it grows up to 10 rows, then moves a line a step
@@ -2801,6 +2748,8 @@ mod tests {
         assert_eq!(root.buffer_scroll, 3, "not over it");
     }
 
+    /// Random swipes, screen switches and focus jumps on two screens never lose a tab: no applet panics, and no
+    /// tab is sized past a screen or flooded with resizes (a wl client is dropped when it can't keep up)
     #[test]
     fn swipes_keep_every_tab() {
         // an applet's thread panicking (eg a group's) freezes it, its tabs gone from the screen
