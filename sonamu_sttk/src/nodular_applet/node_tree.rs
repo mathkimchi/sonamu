@@ -4477,6 +4477,19 @@ mod tests {
         assert_eq!(count, 1, "only the focused child's close");
     }
 
+    /// A node put in another's place (a group around it, or what one dissolved into) is remembered like it was
+    #[test]
+    fn remembered_child_follows_a_replacement() {
+        let (mut tree, uids) = flat(3);
+        let root = tree.root();
+        tree.focus_path(&WorldTreePath(vec![Step::Child(1)]));
+        tree.focus_path(&WorldTreePath::default());
+        let contents = tree.pluck(tree.nodes[root].children[2]).unwrap();
+        tree.unwrap(tree.nodes[root].children[1], contents);
+        let remembered = tree.remembered_child(root).unwrap();
+        assert_eq!(tree.nodes[remembered].uid, uids[2]);
+    }
+
     /// Where `node`'s pane is drawn in the zoom-out view now
     fn zoom_x(tree: &NodeTree, size: DisplayContainerSize, node: NodeId) -> i32 {
         let layout = tree.zoom_layout(size, 1.0).unwrap();
