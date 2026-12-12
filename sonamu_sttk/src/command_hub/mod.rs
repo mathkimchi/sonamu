@@ -1,4 +1,4 @@
-//! TODO: move to sttk
+//! The command hub: a prompt (`repl`: Luau, `$` shell, `!` Luau) over its scrollback
 
 mod agent;
 pub(crate) mod repl;
@@ -93,9 +93,6 @@ impl CommandHubApplet {
             size: DisplayContainerSize::new(800, 600),
             hook,
         }
-    }
-    pub fn get_initiator() -> impl FnOnce(AppletContext) -> Self {
-        |hook: AppletContext| Self::new(hook)
     }
     #[must_use]
     pub fn get_boxed_initiator() -> NodularAppletInitializer {
