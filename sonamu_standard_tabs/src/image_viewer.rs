@@ -12,8 +12,6 @@ pub struct ImageViewerApplet {
     /// Why it couldn't be loaded otherwise
     image: Result<RgbaImage, String>,
 
-    focused: bool,
-
     hook: AppletContext,
 }
 impl ImageViewerApplet {
@@ -30,16 +28,8 @@ impl ImageViewerApplet {
         Self {
             image_path: image_path.into(),
             image,
-            focused: true,
             hook,
         }
-    }
-    pub fn get_initiator<P>(file_path: P) -> impl FnOnce(AppletContext) -> Self
-    where
-        P: AsRef<std::path::Path>,
-        PathBuf: From<P>,
-    {
-        |hook: AppletContext| Self::new(file_path, hook)
     }
     pub fn get_boxed_initiator<P>(image_path: P) -> NodularAppletInitializer
     where
@@ -76,27 +66,14 @@ impl ImageViewerApplet {
 }
 impl StandardApplet for ImageViewerApplet {
     fn handle_standard_event(&mut self, standard_event: StandardEvent) {
-        match standard_event {
-            StandardEvent::UIEvent(ui_event) => {
-                if handle_standard_keybinds(&ui_event, &self.hook) {
-                    return;
-                }
-
-                self.hook.damage_window();
-                // self.hook.damage_treeview();
-            }
-            StandardEvent::FocusChanged(focus) => {
-                self.focused = focus;
-                println!("Yay focus {focus}!");
-
-                self.hook.damage_window();
-            }
-            _ => {}
+        if let StandardEvent::UIEvent(ui_event) = standard_event
+            && !handle_standard_keybinds(&ui_event, &self.hook)
+        {
+            self.hook.damage_window();
         }
     }
 
     fn get_window_standard_applet(&self, _container_size: DisplayContainerSize) -> UITree {
-        // UIElement::Image(self.image.clone())
         // TODO: draw the image; applets can't make textures (no wgpu device), so just describe it
         let text = match &self.image {
             Ok(image) => format!(

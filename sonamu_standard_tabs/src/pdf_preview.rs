@@ -75,10 +75,7 @@ fn render_first_page(file: &Path, size: DisplayContainerSize) -> Result<Image, S
     let pdf = Pdf::new(data).map_err(|err| format!("Can't read it: {err:?}"))?;
     let pages = pdf.pages();
     let page = pages.first().ok_or("It has no pages")?;
-    let (width, height) = page.render_dimensions();
-    let scale = (size.width as f32 / width)
-        .min(size.height as f32 / height)
-        .min(MAX_SIDE / width.max(height));
+    let scale = fit_scale(page.render_dimensions(), size).ok_or("Its page has no size")?;
     let pixmap = hayro::render(
         page,
         &RenderCache::new(),
@@ -97,6 +94,19 @@ fn render_first_page(file: &Path, size: DisplayContainerSize) -> Result<Image, S
         pixmap.data_as_u8_slice().to_vec(),
     )
     .ok_or_else(|| "The PDF renderer gave a bad image".to_string())
+}
+
+/// The scale that fits a page of `width` × `height` in `size`, its longest side at most `MAX_SIDE`; `None` for a page
+/// without an area (eg a corrupt file's), which no scale fits
+fn fit_scale((width, height): (f32, f32), size: DisplayContainerSize) -> Option<f32> {
+    [width, height]
+        .iter()
+        .all(|side| side.is_normal() && *side > 0.0)
+        .then(|| {
+            (size.width as f32 / width)
+                .min(size.height as f32 / height)
+                .min(MAX_SIDE / width.max(height))
+        })
 }
 
 impl StandardApplet for PdfPreviewApplet {
