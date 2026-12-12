@@ -2319,6 +2319,7 @@ mod tests {
     use calloop::EventLoop;
     use sonamu_common::sap::{packets::NodeAction, session::SavedApplet};
     use sonamu_ui::ui_element::PrimitiveScene;
+    use std::sync::PoisonError;
 
     /// Super+Shift+P (by default) is the root's: the project manager at the top level, not as a sibling
     #[test]
@@ -2348,27 +2349,18 @@ mod tests {
             raw_keycode: 30,
             pressed: true,
         };
+        let alone = CAPTURE.write().unwrap_or_else(PoisonError::into_inner);
         assert!(!is_keybind(&key));
         let capture = sonamu_common::Capture::start();
         assert!(is_keybind(&key));
         drop(capture);
 
         // focus moving away (eg a click on a terminal) ends it, so keys reach the new focus
-        let mut event_loop = EventLoop::<RootNodeApplet>::try_new().unwrap();
-        let (world, _calls) = calloop::channel::channel();
-        let (request_sender, _requests) = calloop::channel::channel();
-        let surface = SharedState::new(StateKind::Surface, UITree::leaf(UIElement::Nothing));
-        let mut root = RootNodeApplet::new(
-            GroupApplet::restorer(container(
-                Some("p"),
-                vec![tab("0", Vec::new()), tab("1", Vec::new())],
-            )),
-            BTreeMap::from([("tab".to_string(), Box::new(TabSpawner) as AppletSpawner)]),
+        let (mut event_loop, mut root, _kept) = start_holding(
+            vec![tab("0", Vec::new()), tab("1", Vec::new())],
+            tab_registry(),
             Saving::default(),
-            surface,
-            request_sender,
-            &event_loop.handle(),
-            world,
+            Box::new(alone),
         );
         pump(&mut event_loop, &mut root, 100);
         let rows = view_tree_rows(&root.holder.tree, None, 0, false);
@@ -2495,6 +2487,67 @@ mod tests {
             }),
             ..container(None, Vec::new())
         }
+    }
+
+    /// Held by every test's root, and alone by the test that captures keys: the capture is the process's, and
+    /// any root ends it when its focus moves (`check_capture`)
+    static CAPTURE: RwLock<()> = RwLock::new(());
+
+    /// What a started root needs kept: its surface, the other ends of its channels (so sending to them doesn't
+    /// fail) and its hold on `CAPTURE`
+    struct Kept {
+        surface: SharedState<UITree>,
+        _calls: Channel<NodeCall>,
+        _requests: Channel<StandardRequest>,
+        _capture: Box<dyn std::any::Any>,
+    }
+
+    type Started = (EventLoop<'static, RootNodeApplet>, RootNodeApplet, Kept);
+
+    fn tab_registry() -> BTreeMap<String, AppletSpawner> {
+        BTreeMap::from([("tab".to_string(), Box::new(TabSpawner) as AppletSpawner)])
+    }
+
+    /// A root whose world is the group `p` of `children`, with its loop
+    fn start(children: Vec<SavedTree>) -> Started {
+        start_with(children, tab_registry(), Saving::default())
+    }
+
+    fn start_with(
+        children: Vec<SavedTree>,
+        registry: BTreeMap<String, AppletSpawner>,
+        saving: Saving,
+    ) -> Started {
+        let capture = CAPTURE.read().unwrap_or_else(PoisonError::into_inner);
+        start_holding(children, registry, saving, Box::new(capture))
+    }
+
+    fn start_holding(
+        children: Vec<SavedTree>,
+        registry: BTreeMap<String, AppletSpawner>,
+        saving: Saving,
+        capture: Box<dyn std::any::Any>,
+    ) -> Started {
+        let event_loop = EventLoop::<RootNodeApplet>::try_new().unwrap();
+        let (world, calls) = calloop::channel::channel();
+        let (request_sender, requests) = calloop::channel::channel();
+        let surface = SharedState::new(StateKind::Surface, UITree::leaf(UIElement::Nothing));
+        let root = RootNodeApplet::new(
+            GroupApplet::restorer(container(Some("p"), children)),
+            registry,
+            saving,
+            surface.clone(),
+            request_sender,
+            &event_loop.handle(),
+            world,
+        );
+        let kept = Kept {
+            surface,
+            _calls: calls,
+            _requests: requests,
+            _capture: capture,
+        };
+        (event_loop, root, kept)
     }
 
     /// Random children, like a real session: groups nested deep, tabs with layers of children, half width
@@ -2707,19 +2760,7 @@ mod tests {
 
     #[test]
     fn wheel_scrolls_the_buffer_line() {
-        let mut event_loop = EventLoop::<RootNodeApplet>::try_new().unwrap();
-        let (world, _calls) = calloop::channel::channel();
-        let (request_sender, _requests) = calloop::channel::channel();
-        let surface = SharedState::new(StateKind::Surface, UITree::leaf(UIElement::Nothing));
-        let mut root = RootNodeApplet::new(
-            GroupApplet::restorer(container(Some("p"), vec![tab("0", Vec::new())])),
-            BTreeMap::from([("tab".to_string(), Box::new(TabSpawner) as AppletSpawner)]),
-            Saving::default(),
-            surface,
-            request_sender,
-            &event_loop.handle(),
-            world,
-        );
+        let (mut event_loop, mut root, _kept) = start(vec![tab("0", Vec::new())]);
         root.repl.history.push(repl::Entry {
             kind: repl::Kind::Luau,
             command: "!x".to_string(),
@@ -2766,19 +2807,7 @@ mod tests {
             let mut rng = Rng(seed.wrapping_mul(0x9E37_79B9_7F4A_7C15));
             let mut tabs = 0;
             let children = random_children(&mut rng, 6, &mut tabs);
-            let mut event_loop = EventLoop::<RootNodeApplet>::try_new().unwrap();
-            let (world, _calls) = calloop::channel::channel();
-            let (request_sender, _requests) = calloop::channel::channel();
-            let surface = SharedState::new(StateKind::Surface, UITree::leaf(UIElement::Nothing));
-            let mut root = RootNodeApplet::new(
-                GroupApplet::restorer(container(Some("p"), children)),
-                BTreeMap::from([("tab".to_string(), Box::new(TabSpawner) as AppletSpawner)]),
-                Saving::default(),
-                surface.clone(),
-                request_sender,
-                &event_loop.handle(),
-                world,
-            );
+            let (mut event_loop, mut root, kept) = start(children);
             send(
                 &mut event_loop,
                 &mut root,
@@ -2795,7 +2824,7 @@ mod tests {
                 pump(&mut event_loop, &mut root, rng.below(2) * 100);
                 // as the runner draws it
                 PrimitiveScene::from_ui_tree(
-                    &surface.get(),
+                    &kept.surface.get(),
                     DisplayContainerSize::new(5120, 1600),
                     |_| UITree::leaf(UIElement::Nothing),
                 );
@@ -2831,29 +2860,17 @@ mod tests {
         ));
         let _ = std::fs::remove_file(&session);
         let start = || {
-            let event_loop = EventLoop::<RootNodeApplet>::try_new().unwrap();
-            let (world, calls) = calloop::channel::channel();
-            let (request_sender, requests) = calloop::channel::channel();
-            let root = RootNodeApplet::new(
-                GroupApplet::restorer(container(
-                    Some("p"),
-                    vec![
-                        group("a", vec![tab("1", Vec::new()), tab("2", Vec::new())]),
-                        tab("0", Vec::new()),
-                    ],
-                )),
-                BTreeMap::from([("tab".to_string(), Box::new(TabSpawner) as AppletSpawner)]),
+            start_with(
+                vec![
+                    group("a", vec![tab("1", Vec::new()), tab("2", Vec::new())]),
+                    tab("0", Vec::new()),
+                ],
+                tab_registry(),
                 Saving {
                     session: Some(session.clone()),
                     projects: None,
                 },
-                SharedState::new(StateKind::Surface, UITree::leaf(UIElement::Nothing)),
-                request_sender,
-                &event_loop.handle(),
-                world,
-            );
-            // kept, so sending to them doesn't fail
-            (event_loop, root, (calls, requests))
+            )
         };
         let (a, b) = (("A", [0_u32, 0, 800, 600]), ("B", [800_u32, 0, 1000, 700]));
         let screens = || StandardEvent::Screens(named(&[a, b]));
@@ -2871,7 +2888,7 @@ mod tests {
                 .collect::<Vec<_>>()
         };
 
-        let (mut event_loop, mut root, _channels) = start();
+        let (mut event_loop, mut root, _kept) = start();
         send(&mut event_loop, &mut root, screens());
         // screen 0: tab 2, in group a (woken first); screen 1: tab 0
         for path in [inner(&[0]), inner(&[0, 1])] {
@@ -2891,7 +2908,7 @@ mod tests {
         assert_eq!(before[1].0, inner(&[1]));
         root.save_session();
 
-        let (mut event_loop, mut root, _channels) = start();
+        let (mut event_loop, mut root, _kept) = start();
         send(&mut event_loop, &mut root, screens());
         pump(&mut event_loop, &mut root, 300);
         assert_eq!(focus(&root), before);
@@ -2914,7 +2931,7 @@ mod tests {
         };
         group_a.children.pop();
         session::write(&session, &saved).unwrap();
-        let (mut event_loop, mut root, _channels) = start();
+        let (mut event_loop, mut root, _kept) = start();
         send(&mut event_loop, &mut root, screens());
         pump(&mut event_loop, &mut root, 300);
         let after = focus(&root);
@@ -2922,7 +2939,7 @@ mod tests {
         assert_eq!(after[1], before[1]);
 
         // the monitors swapped screens: focus follows them
-        let (mut event_loop, mut root, _channels) = start();
+        let (mut event_loop, mut root, _kept) = start();
         send(
             &mut event_loop,
             &mut root,
@@ -2939,21 +2956,10 @@ mod tests {
     /// active; a press does (#158)
     #[test]
     fn pointer_acts_on_inactive_screen() {
-        let mut event_loop = EventLoop::<RootNodeApplet>::try_new().unwrap();
-        let (world, _calls) = calloop::channel::channel();
-        let (request_sender, _requests) = calloop::channel::channel();
-        let mut root = RootNodeApplet::new(
-            GroupApplet::restorer(container(
-                Some("p"),
-                vec![tab("pointed 0", Vec::new()), tab("pointed 1", Vec::new())],
-            )),
-            BTreeMap::from([("tab".to_string(), Box::new(TabSpawner) as AppletSpawner)]),
-            Saving::default(),
-            SharedState::new(StateKind::Surface, UITree::leaf(UIElement::Nothing)),
-            request_sender,
-            &event_loop.handle(),
-            world,
-        );
+        let (mut event_loop, mut root, _kept) = start(vec![
+            tab("pointed 0", Vec::new()),
+            tab("pointed 1", Vec::new()),
+        ]);
         let screens = named(&[("A", [0, 0, 800, 600]), ("B", [800, 0, 800, 600])]);
         send(&mut event_loop, &mut root, StandardEvent::Screens(screens));
         let inner = |i| WorldTreePath(vec![Step::Inner(i)]);
@@ -3000,21 +3006,8 @@ mod tests {
     /// A swipe over an inactive screen moves its focus; the other screen stays active (#158)
     #[test]
     fn swipe_acts_on_inactive_screen() {
-        let mut event_loop = EventLoop::<RootNodeApplet>::try_new().unwrap();
-        let (world, _calls) = calloop::channel::channel();
-        let (request_sender, _requests) = calloop::channel::channel();
-        let mut root = RootNodeApplet::new(
-            GroupApplet::restorer(container(
-                Some("p"),
-                (0..3).map(|i| tab(&i.to_string(), Vec::new())).collect(),
-            )),
-            BTreeMap::from([("tab".to_string(), Box::new(TabSpawner) as AppletSpawner)]),
-            Saving::default(),
-            SharedState::new(StateKind::Surface, UITree::leaf(UIElement::Nothing)),
-            request_sender,
-            &event_loop.handle(),
-            world,
-        );
+        let (mut event_loop, mut root, _kept) =
+            start((0..3).map(|i| tab(&i.to_string(), Vec::new())).collect());
         let screens = named(&[("A", [0, 0, 800, 600]), ("B", [800, 0, 800, 600])]);
         send(&mut event_loop, &mut root, StandardEvent::Screens(screens));
         let inner = |i| WorldTreePath(vec![Step::Inner(i)]);
@@ -3050,21 +3043,10 @@ mod tests {
             )),
             ..SavedTree::default()
         };
-        let mut registry =
-            BTreeMap::from([("tab".to_string(), Box::new(TabSpawner) as AppletSpawner)]);
+        let mut registry = tab_registry();
         project_link::register(&mut registry);
-        let mut event_loop = EventLoop::<RootNodeApplet>::try_new().unwrap();
-        let (world, _calls) = calloop::channel::channel();
-        let (request_sender, _requests) = calloop::channel::channel();
-        let mut root = RootNodeApplet::new(
-            GroupApplet::restorer(container(Some("p"), vec![link(), link()])),
-            registry,
-            Saving::default(),
-            SharedState::new(StateKind::Surface, UITree::leaf(UIElement::Nothing)),
-            request_sender,
-            &event_loop.handle(),
-            world,
-        );
+        let (mut event_loop, mut root, _kept) =
+            start_with(vec![link(), link()], registry, Saving::default());
         let inner =
             |steps: &[usize]| WorldTreePath(steps.iter().map(|&i| Step::Inner(i)).collect());
         send(
@@ -3119,18 +3101,7 @@ mod tests {
     /// children
     #[test]
     fn world_root_group_stays() {
-        let mut event_loop = EventLoop::<RootNodeApplet>::try_new().unwrap();
-        let (world, _calls) = calloop::channel::channel();
-        let (request_sender, _requests) = calloop::channel::channel();
-        let mut root = RootNodeApplet::new(
-            GroupApplet::restorer(container(Some("p"), vec![tab("0", Vec::new())])),
-            BTreeMap::from([("tab".to_string(), Box::new(TabSpawner) as AppletSpawner)]),
-            Saving::default(),
-            SharedState::new(StateKind::Surface, UITree::leaf(UIElement::Nothing)),
-            request_sender,
-            &event_loop.handle(),
-            world,
-        );
+        let (mut event_loop, mut root, _kept) = start(vec![tab("0", Vec::new())]);
         send(
             &mut event_loop,
             &mut root,
@@ -3177,21 +3148,7 @@ mod tests {
     /// The treeview has no row for the whole world's root: its children are the top level
     #[test]
     fn treeview_implies_the_root() {
-        let mut event_loop = EventLoop::<RootNodeApplet>::try_new().unwrap();
-        let (world, _calls) = calloop::channel::channel();
-        let (request_sender, _requests) = calloop::channel::channel();
-        let mut root = RootNodeApplet::new(
-            GroupApplet::restorer(container(
-                Some("p"),
-                vec![tab("0", vec![tab("1", Vec::new())])],
-            )),
-            BTreeMap::from([("tab".to_string(), Box::new(TabSpawner) as AppletSpawner)]),
-            Saving::default(),
-            SharedState::new(StateKind::Surface, UITree::leaf(UIElement::Nothing)),
-            request_sender,
-            &event_loop.handle(),
-            world,
-        );
+        let (mut event_loop, mut root, _kept) = start(vec![tab("0", vec![tab("1", Vec::new())])]);
         send(
             &mut event_loop,
             &mut root,
@@ -3231,22 +3188,11 @@ mod tests {
     /// Close with children on a group closes its contents and its children, not its siblings
     #[test]
     fn close_with_children_closes_a_groups_contents() {
-        let mut event_loop = EventLoop::<RootNodeApplet>::try_new().unwrap();
-        let (world, _calls) = calloop::channel::channel();
-        let (request_sender, _requests) = calloop::channel::channel();
         let group = SavedTree {
             children: vec![tab("2", Vec::new())],
             ..group("a", vec![tab("0", Vec::new()), tab("1", Vec::new())])
         };
-        let mut root = RootNodeApplet::new(
-            GroupApplet::restorer(container(Some("p"), vec![group, tab("3", Vec::new())])),
-            BTreeMap::from([("tab".to_string(), Box::new(TabSpawner) as AppletSpawner)]),
-            Saving::default(),
-            SharedState::new(StateKind::Surface, UITree::leaf(UIElement::Nothing)),
-            request_sender,
-            &event_loop.handle(),
-            world,
-        );
+        let (mut event_loop, mut root, _kept) = start(vec![group, tab("3", Vec::new())]);
         let inner =
             |steps: &[usize]| WorldTreePath(steps.iter().map(|&i| Step::Inner(i)).collect());
         send(
@@ -3289,19 +3235,7 @@ mod tests {
         };
         let inner = colored("b", Color([0, 0, 0xFF, 0xFF]), vec![tab("1", Vec::new())]);
         let outer = colored("a", red, vec![inner]);
-        let mut event_loop = EventLoop::<RootNodeApplet>::try_new().unwrap();
-        let (world, _calls) = calloop::channel::channel();
-        let (request_sender, _requests) = calloop::channel::channel();
-        let surface = SharedState::new(StateKind::Surface, UITree::leaf(UIElement::Nothing));
-        let mut root = RootNodeApplet::new(
-            GroupApplet::restorer(container(Some("p"), vec![outer, tab("0", Vec::new())])),
-            BTreeMap::from([("tab".to_string(), Box::new(TabSpawner) as AppletSpawner)]),
-            Saving::default(),
-            surface,
-            request_sender,
-            &event_loop.handle(),
-            world,
-        );
+        let (mut event_loop, mut root, _kept) = start(vec![outer, tab("0", Vec::new())]);
         pump(&mut event_loop, &mut root, 200);
         let rows = view_tree_rows(&root.holder.tree, None, 0, false);
         // the root's tree is a group too, so `a`'s color crossed one; `b` is inside `a`, hibernated
