@@ -38,6 +38,21 @@ impl DisplayAreaPx {
         Self::new(left, top, r1.min(r2).max(left), b1.min(b2).max(top))
     }
 
+    /// The smallest area holding both; an empty one (zero size) adds nothing
+    #[must_use]
+    pub fn union(self, other: Self) -> Self {
+        let empty = |area: Self| area.size().width == 0 || area.size().height == 0;
+        if empty(other) {
+            return self;
+        }
+        if empty(self) {
+            return other;
+        }
+        let [[l1, t1], [r1, b1]] = self.0;
+        let [[l2, t2], [r2, b2]] = other.0;
+        Self::new(l1.min(l2), t1.min(t2), r1.max(r2), b1.max(b2))
+    }
+
     /// Zero if right/bot is before left/top
     pub fn size(&self) -> DisplayContainerSize {
         let [[left, top], [right, bot]] = self.0;

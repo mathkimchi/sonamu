@@ -471,6 +471,8 @@ pub(super) struct DrawingSharedData<'a> {
     origin: [f32; 2],
     /// The image pipeline is bound in `render_pass`
     image_bound: bool,
+    /// Only this is drawn (scene px; a partial redraw), the rest of the surface kept
+    limit: Option<DisplayAreaPx>,
 }
 
 /// Consecutive elements drawn as one instanced draw
@@ -706,12 +708,26 @@ impl DrawingSharedData<'_> {
         }
     }
 
+    /// Draws only in `area` (scene px, inside what the surface shows)
+    fn scissor(&mut self, area: DisplayAreaPx) {
+        let [x, y] = self.origin.map(|coord| coord as i32);
+        let size = area.size();
+        let [[left, top], _] = area.0;
+        // inside the surface, so non-negative
+        self.render_pass.set_scissor_rect(
+            (left - x).cast_unsigned(),
+            (top - y).cast_unsigned(),
+            size.width,
+            size.height,
+        );
+    }
+
     /// Draws the batch so far, each instance cut by its own bounds (so unscissored)
-    fn flush(&mut self, batch: &mut Option<Batch>, [width, height]: [u32; 2]) {
+    fn flush(&mut self, batch: &mut Option<Batch>, shown: DisplayAreaPx) {
         let Some(batch) = batch.take() else {
             return;
         };
-        self.render_pass.set_scissor_rect(0, 0, width, height);
+        self.scissor(shown);
         self.image_bound = false;
         match batch {
             Batch::Text(instances) => {
@@ -740,9 +756,22 @@ impl DrawingSharedData<'_> {
     /// pixel), rects, text and grids by their quads. Consecutive rects are one draw, as are consecutive text and
     /// grids (`TextRenderer::prepare` made their glyphs).
     fn draw_primitive_scene(&mut self, scene: &PrimitiveScene, size: [u32; 2]) {
-        let shown = shown_area(self.origin, size);
-        let [x, y] = self.origin.map(|coord| coord as i32);
+        let mut shown = shown_area(self.origin, size);
         let mut batch: Option<Batch> = None;
+        if let Some(limit) = self.limit {
+            shown = shown.intersection(limit);
+            if shown.size().width == 0 || shown.size().height == 0 {
+                return;
+            }
+            // cleared like the pass would (black, opaque), as the first rect drawn
+            let black = RoundRect {
+                corner_radius: 0.0,
+                border_width: 0.0,
+                main_color: [0.0, 0.0, 0.0, 1.0],
+                border_color: [0.0; 4],
+            };
+            batch = Some(Batch::Rects(self.push_rect(&black, shown, None, shown)));
+        }
         for (index, (element, display_area_px, clip)) in scene.elements.iter().enumerate() {
             let Some(visible) = visible_area(*display_area_px, *clip, shown) else {
                 continue;
@@ -753,14 +782,14 @@ impl DrawingSharedData<'_> {
                     if let Some(Batch::Text(batch)) = &mut batch {
                         batch.end = instances.end;
                     } else {
-                        self.flush(&mut batch, size);
+                        self.flush(&mut batch, shown);
                         batch = Some(Batch::Text(instances));
                     }
                     continue;
                 }
                 UIPrimitiveElement::RoundRect(round_rect) => {
                     if !matches!(batch, Some(Batch::Rects(_))) {
-                        self.flush(&mut batch, size);
+                        self.flush(&mut batch, shown);
                     }
                     let bytes = self.push_rect(round_rect, *display_area_px, *clip, visible);
                     if let Some(Batch::Rects(batch)) = &mut batch {
@@ -772,19 +801,11 @@ impl DrawingSharedData<'_> {
                 }
                 _ => {}
             }
-            self.flush(&mut batch, size);
-            let visible_size = visible.size();
-            let [[left, top], _] = visible.0;
-            // inside `shown`, so non-negative
-            self.render_pass.set_scissor_rect(
-                (left - x).cast_unsigned(),
-                (top - y).cast_unsigned(),
-                visible_size.width,
-                visible_size.height,
-            );
+            self.flush(&mut batch, shown);
+            self.scissor(visible);
             self.draw_primitive_element(element, *display_area_px, *clip);
         }
-        self.flush(&mut batch, size);
+        self.flush(&mut batch, shown);
     }
 }
 
@@ -817,6 +838,56 @@ pub(super) fn changed_on(old: &PrimitiveScene, new: &PrimitiveScene, shown: Disp
             .filter(move |(_, area, clip)| visible_area(*area, *clip, shown).is_some())
     }
     !on(old, shown).eq(on(new, shown))
+}
+
+/// The elements of `scene` showing on `shown`, for `damage`
+pub(super) fn shown_elements(scene: &PrimitiveScene, shown: DisplayAreaPx) -> Vec<SceneElement> {
+    scene
+        .elements
+        .iter()
+        .filter(|(_, area, clip)| visible_area(*area, *clip, shown).is_some())
+        .cloned()
+        .collect()
+}
+
+/// Where on `shown` drawing `new` over `old` (each `shown_elements`) changes pixels, as one area (empty: nowhere).
+/// A pixel changes only if an element covering it differs: as many elements, those differing at the same index;
+/// else those between the common start and end (eg one added).
+pub(super) fn damage(
+    old: &[SceneElement],
+    new: &[SceneElement],
+    shown: DisplayAreaPx,
+) -> DisplayAreaPx {
+    let area = |(_, area, clip): &SceneElement| {
+        visible_area(*area, *clip, shown).unwrap_or(DisplayAreaPx::new(0, 0, 0, 0))
+    };
+    let union = |elements: &[SceneElement]| {
+        elements
+            .iter()
+            .map(area)
+            .fold(DisplayAreaPx::new(0, 0, 0, 0), DisplayAreaPx::union)
+    };
+    if old.len() == new.len() {
+        return old
+            .iter()
+            .zip(new)
+            .filter(|(old, new)| old != new)
+            .fold(DisplayAreaPx::new(0, 0, 0, 0), |damage, (old, new)| {
+                damage.union(area(old)).union(area(new))
+            });
+    }
+    let start = old
+        .iter()
+        .zip(new)
+        .take_while(|(old, new)| old == new)
+        .count();
+    let end = old[start..]
+        .iter()
+        .rev()
+        .zip(new[start..].iter().rev())
+        .take_while(|(old, new)| old == new)
+        .count();
+    union(&old[start..old.len() - end]).union(union(&new[start..new.len() - end]))
 }
 
 /// `UIDisplay::draw` didn't draw this time
@@ -940,11 +1011,12 @@ pub(super) fn do_pending(device: &Device, queue: &wgpu::Queue, content: &Primiti
     profile::add_since("pending ms", start);
 }
 
-/// The frame's one pass, cleared to opaque black
+/// The frame's one pass, cleared to opaque black unless `keep` (a partial redraw clears its part itself)
 fn begin_pass<'encoder>(
     encoder: &'encoder mut wgpu::CommandEncoder,
     view: &TextureView,
     timestamp_writes: Option<wgpu::RenderPassTimestampWrites<'_>>,
+    keep: bool,
 ) -> wgpu::RenderPass<'encoder> {
     encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
         label: Some("Render Pass"),
@@ -954,13 +1026,17 @@ fn begin_pass<'encoder>(
             ops: wgpu::Operations {
                 // I don't really understand the other junk here,
                 // but this is the background
-                load: wgpu::LoadOp::Clear(wgpu::Color {
-                    r: 0.0,
-                    g: 0.0,
-                    b: 0.0,
-                    // if this isn't opaque, weird artifacts appear
-                    a: 1.0,
-                }),
+                load: if keep {
+                    wgpu::LoadOp::Load
+                } else {
+                    wgpu::LoadOp::Clear(wgpu::Color {
+                        r: 0.0,
+                        g: 0.0,
+                        b: 0.0,
+                        // if this isn't opaque, weird artifacts appear
+                        a: 1.0,
+                    })
+                },
                 store: wgpu::StoreOp::Store,
             },
             depth_slice: None,
@@ -1008,7 +1084,7 @@ impl UIDisplay {
             }
         };
         wgpu_data.profile.add_since("acquire", acquire);
-        let copy = Self::render(wgpu_data, &output.texture, content, capture, origin);
+        let copy = Self::render(wgpu_data, &output.texture, content, capture, origin, None);
         wgpu_data.profile.time("present", || output.present());
         wgpu_data.profile.frame_done();
         // the only surface, so the scene was all drawn
@@ -1016,26 +1092,28 @@ impl UIDisplay {
         Ok(copy.and_then(|copy| copy.finish(&wgpu_data.device)))
     }
 
-    /// Like `draw`, into `texture` (of the format `wgpu_data` draws in). It is drawn once the GPU gets to it,
-    /// so wait for the queue before showing it elsewhere.
+    /// Like `draw`, into `texture` (of the format `wgpu_data` draws in), only `limit` (scene px) if given, the rest
+    /// kept. It is drawn once the GPU gets to it, so wait for the queue before showing it elsewhere.
     pub(super) fn draw_to(
         wgpu_data: &mut WgpuData,
         texture: &wgpu::Texture,
         content: &PrimitiveScene,
         capture: bool,
         origin: [u32; 2],
+        limit: Option<DisplayAreaPx>,
     ) -> Option<CapturedFrame> {
-        let copy = Self::render(wgpu_data, texture, content, capture, origin);
+        let copy = Self::render(wgpu_data, texture, content, capture, origin, limit);
         copy.and_then(|copy| copy.finish(&wgpu_data.device))
     }
 
-    /// Draws into `texture` and submits it, copying it out if `capture`
+    /// Draws into `texture` (only `limit` if given) and submits it, copying it out if `capture`
     fn render(
         wgpu_data: &mut WgpuData,
         texture: &wgpu::Texture,
         content: &PrimitiveScene,
         capture: bool,
         origin: [u32; 2],
+        limit: Option<DisplayAreaPx>,
     ) -> Option<FrameCopy> {
         let WgpuData {
             device,
@@ -1072,6 +1150,7 @@ impl UIDisplay {
                 &mut encoder,
                 &view,
                 gpu_timer.as_mut().and_then(GpuTimer::begin),
+                limit.is_some(),
             );
 
             let mut drawing_shared_data = DrawingSharedData {
@@ -1087,6 +1166,7 @@ impl UIDisplay {
                 queue,
                 origin,
                 image_bound: false,
+                limit,
             };
 
             let encode = profile::start();

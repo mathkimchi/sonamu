@@ -51,16 +51,16 @@ use smithay::{
             ioctl::{Getter, ioctl, opcode},
         },
     },
-    utils::DeviceFd,
+    utils::{DeviceFd, Rectangle},
 };
 use sonamu_sync::TrackedEncapsulatedLock;
 use std::{
     cell::RefCell,
-    collections::HashMap,
+    collections::{HashMap, VecDeque},
     os::fd::{AsRawFd as _, OwnedFd, RawFd},
     path::Path,
     rc::Rc,
-    sync::{Arc, atomic::AtomicBool},
+    sync::{Arc, LazyLock, atomic::AtomicBool},
     time::Duration,
 };
 use wgpu::hal::api::Vulkan;
@@ -167,6 +167,49 @@ struct DrmOutput {
     pending: bool,
     /// Drew (or tried to) since the undrawn images were last forgotten
     drew: bool,
+    /// For partial redraws (`partial`)
+    history: History,
+}
+
+/// What a monitor showed last (`None`: unknown, so all is drawn), and its last frames' damage, newest first
+#[derive(Default)]
+struct History {
+    drawn: Option<Vec<SceneElement>>,
+    damages: VecDeque<DisplayAreaPx>,
+}
+impl History {
+    /// What to draw into a buffer `age` frames old (0: unknown) to show `elements` (`rendering::shown_elements`
+    /// on `shown`): what changed since that frame, or `None` for all of it. Records this frame's damage.
+    fn next(
+        &mut self,
+        elements: Vec<SceneElement>,
+        shown: DisplayAreaPx,
+        age: u8,
+    ) -> Option<DisplayAreaPx> {
+        let frame = self
+            .drawn
+            .as_ref()
+            .map_or(shown, |drawn| rendering::damage(drawn, &elements, shown));
+        self.drawn = Some(elements);
+        self.damages.push_front(frame);
+        self.damages.truncate(MAX_AGE);
+        let age = usize::from(age);
+        (age > 0 && age <= self.damages.len())
+            .then(|| {
+                self.damages
+                    .iter()
+                    .take(age)
+                    .copied()
+                    .fold(DisplayAreaPx::new(0, 0, 0, 0), DisplayAreaPx::union)
+            })
+            // all of it: drawn whole (cleared by the pass)
+            .filter(|damage| *damage != shown)
+    }
+
+    /// Forgets what was shown, so the next frame is drawn whole
+    fn forget(&mut self) {
+        *self = Self::default();
+    }
 }
 impl DrmOutput {
     /// The scene px it shows
@@ -187,11 +230,36 @@ impl DrmOutput {
     fn draw(
         &mut self,
         renderer: &mut WgpuData,
-        scene: &PrimitiveScene,
+        scene: &mut PrimitiveScene,
         capture: bool,
     ) -> Result<Option<CapturedFrame>, String> {
         self.drew = true;
-        let (buffer, _) = self.surface.next_buffer().map_err(|err| err.to_string())?;
+        let (buffer, age) = self.surface.next_buffer().map_err(|err| err.to_string())?;
+        let shown = self.shown();
+        let limit = partial()
+            .then(|| {
+                let elements = rendering::shown_elements(scene, shown);
+                self.history.next(elements, shown, age)
+            })
+            .flatten();
+        let scene_len = scene.elements.len();
+        if let Some(limit) = limit.filter(|_| debug_damage()) {
+            let outline = (
+                UIPrimitiveElement::RoundRect(RoundRect {
+                    corner_radius: 0.0,
+                    border_width: 2.0,
+                    main_color: [0.0; 4],
+                    border_color: [1.0, 0.0, 0.0, 1.0],
+                }),
+                limit.intersection(shown),
+                None,
+            );
+            // drawn, so where it was is redrawn once it's gone
+            if let Some(drawn) = &mut self.history.drawn {
+                drawn.push(outline.clone());
+            }
+            scene.elements.push(outline);
+        }
         let texture =
             if let Some((_, texture)) = self.textures.iter().find(|(drawn, _)| *drawn == buffer) {
                 texture.clone()
@@ -201,19 +269,58 @@ impl DrmOutput {
                 self.textures.push((buffer, texture.clone()));
                 texture
             };
-        let captured = UIDisplay::draw_to(renderer, &texture, scene, capture, self.origin);
+        let captured = UIDisplay::draw_to(renderer, &texture, scene, capture, self.origin, limit);
+        scene.elements.truncate(scene_len);
+        if limit.is_some() {
+            // its images outside the damage still show
+            renderer.keep_shown(scene, shown);
+            crate::profile::add("partial", 1.0);
+        }
         // no fences yet, so it has to be drawn before it's flipped
         let wait = crate::profile::start();
         let _ = renderer.device.poll(wgpu::PollType::wait_indefinitely());
         renderer.profile.add_since("gpu wait", wait);
         renderer.profile.frame_done();
+        // what changed on the monitor since its last frame, for the kernel (eg a panel refreshing only that)
+        let damage = self
+            .history
+            .damages
+            .front()
+            .filter(|_| partial())
+            .map(|damage| {
+                let [[left, top], _] = damage.0;
+                let size = damage.size();
+                let [x, y] = self.origin.map(u32::cast_signed);
+                vec![Rectangle::new(
+                    (left - x, top - y).into(),
+                    (size.width.cast_signed(), size.height.cast_signed()).into(),
+                )]
+            });
         self.surface
-            .queue_buffer(None, None, ())
+            .queue_buffer(None, damage, ())
             .map_err(|err| err.to_string())?;
         self.dirty = false;
         self.pending = true;
         Ok(captured)
     }
+}
+
+/// Oldest buffer redrawn in part; older (or new) ones are drawn whole. Swapchains have 2-4.
+const MAX_AGE: usize = 4;
+
+/// Monitors redraw only what changed since their buffer's frame (buffer age), with `SONAMU_DAMAGE=1` (#120);
+/// `SONAMU_DEBUG_DAMAGE=1` also outlines what each frame redrew
+fn partial() -> bool {
+    static PARTIAL: LazyLock<bool> = LazyLock::new(|| {
+        std::env::var_os("SONAMU_DAMAGE").is_some_and(|value| value == "1") || debug_damage()
+    });
+    *PARTIAL
+}
+
+fn debug_damage() -> bool {
+    static DEBUG: LazyLock<bool> =
+        LazyLock::new(|| std::env::var_os("SONAMU_DEBUG_DAMAGE").is_some_and(|value| value == "1"));
+    *DEBUG
 }
 
 /// Scanout buffers are drawn into, and copied out for captures
@@ -480,6 +587,7 @@ impl DrmDisplay {
                     }
                     output.surface.reset_buffers();
                     output.textures.clear();
+                    output.history.forget();
                     // its vblank won't come
                     output.pending = false;
                     output.dirty = true;
@@ -562,6 +670,9 @@ impl DrmDisplay {
                 }
             };
             let [width, height] = output.monitor.size;
+            if output.origin != origin {
+                output.history.forget();
+            }
             output.origin = origin;
             output.dirty = true;
             positions[index] = Some(origin);
@@ -660,6 +771,7 @@ impl DrmDisplay {
             dirty: true,
             pending: false,
             drew: false,
+            history: History::default(),
         })
     }
 
@@ -794,7 +906,7 @@ impl DrmDisplay {
             }
             let capture = output.shows_any(&self.capture)
                 && !self.captured.iter().any(|(crtc, _)| *crtc == output.crtc);
-            match output.draw(&mut self.renderer, &self.scene, capture) {
+            match output.draw(&mut self.renderer, &mut self.scene, capture) {
                 Ok(frame) if capture => self.captured.push((output.crtc, frame)),
                 Ok(_) => {}
                 Err(err) => log::warn!("Couldn't draw on {:?}: {err}", output.connector),
