@@ -24,7 +24,7 @@ pub enum Edit {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TextInput {
     pub text: String,
-    /// A byte index in `text`, on a char boundary
+    /// A byte index in `text`; read through `cursor()`, as `text` may have been replaced since it was set
     cursor: usize,
 }
 impl TextInput {
@@ -37,7 +37,13 @@ impl TextInput {
         }
     }
 
+    /// The cursor, within `text` and on a char boundary
+    fn cursor(&self) -> usize {
+        self.text.floor_char_boundary(self.cursor)
+    }
+
     pub fn handle_key(&mut self, symbol: KeySymbol, modifiers: KeyModifiers) -> Edit {
+        self.cursor = self.cursor();
         let before = self.text[..self.cursor]
             .chars()
             .next_back()
@@ -68,7 +74,7 @@ impl TextInput {
     /// Its text, with a cursor when `focused` (place with `Rows::text`)
     #[must_use]
     pub fn element(&self, focused: bool, palette: &Palette) -> UIElement {
-        let (before, after) = self.text.split_at(self.cursor);
+        let (before, after) = self.text.split_at(self.cursor());
         let cursor = if focused { "│" } else { "" };
         super::spans([
             (before.to_owned(), palette.fg),
@@ -122,24 +128,37 @@ pub fn step_size(min: Option<f64>, max: Option<f64>, integer: bool) -> f64 {
     }
 }
 
-/// `value` one `step` up (`up`) or down, on the step grid, within `[min, max]`
+/// `value` one `step` up (`up`) or down, on the step grid, within `[min, max]` (`min`, should they cross)
 #[must_use]
 pub fn stepped(value: f64, step: f64, up: bool, (min, max): (Option<f64>, Option<f64>)) -> f64 {
     let next = snap(value + if up { step } else { -step }, step);
-    next.clamp(min.unwrap_or(f64::MIN), max.unwrap_or(f64::MAX))
+    within(next, min.unwrap_or(f64::MIN), max.unwrap_or(f64::MAX))
 }
 
-/// Where `value` is along a slider from `min` to `max` (0..=1)
+/// `value` in `[min, max]`; unlike `clamp`, `min` for a range that isn't one (`max < min`) rather than a panic
+fn within(value: f64, min: f64, max: f64) -> f64 {
+    value.min(max).max(min)
+}
+
+/// Where `value` is along a slider from `min` to `max` (0..=1; 0 for an empty range)
 #[must_use]
 #[expect(clippy::cast_possible_truncation, reason = "a fraction")]
 pub fn slider_fraction(value: f64, min: f64, max: f64) -> f32 {
-    ((value - min) / (max - min)).clamp(0.0, 1.0) as f32
+    if max > min {
+        ((value - min) / (max - min)).clamp(0.0, 1.0) as f32
+    } else {
+        0.0
+    }
 }
 
 /// The value at `fraction` along a slider from `min` to `max`, on the step grid
 #[must_use]
 pub fn slider_value(fraction: f64, min: f64, max: f64, step: f64) -> f64 {
-    snap(min + fraction.clamp(0.0, 1.0) * (max - min), step).clamp(min, max)
+    within(
+        snap(min + fraction.clamp(0.0, 1.0) * (max - min), step),
+        min,
+        max,
+    )
 }
 
 /// `value` rounded to a multiple of `step`, without float noise (eg 0.15, not 0.15000000000000002)
