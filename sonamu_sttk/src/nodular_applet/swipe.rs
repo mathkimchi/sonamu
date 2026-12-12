@@ -555,6 +555,23 @@ mod tests {
         assert!(super::Settle::step(last, 0.0, true, &settings).is_none());
     }
 
+    /// A negative `rubber_band` (settings aren't checked when loaded) doesn't stretch; it divided by 0
+    #[test]
+    fn negative_rubber_band_stays_put() {
+        let rows = rows();
+        let settings = sonamu_common::settings::SwipeSettings {
+            rubber_band: -0.5,
+            ..sonamu_common::settings::Settings::default().swipe
+        };
+        let mut swipe = super::Swipe::new(None);
+        // half a row before the only row: as far past it as the band is negative
+        let delta = [f64::from(settings.distance_x) / 2.0, 0.0];
+        let view = swipe
+            .update(delta, &settings, |_| Some(Strip::siblings(&rows, 0)))
+            .unwrap();
+        assert_eq!(view.progress, 0.0);
+    }
+
     #[test]
     fn spring_settles() {
         let spring = super::Spring {
