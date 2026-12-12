@@ -1416,7 +1416,7 @@ fn push_entries(dir: &Path, depth: usize, expanded: &HashSet<PathBuf>, entries: 
 
 #[cfg(test)]
 mod tests {
-    use super::{Entry, kept_selection};
+    use super::{Entry, after_removal, kept_selection};
     use std::path::{Path, PathBuf};
 
     fn entry(path: &str) -> Entry {
@@ -1437,5 +1437,13 @@ mod tests {
         assert_eq!(kept("/elsewhere"), Some(PathBuf::from("/r/a")));
         assert_eq!(kept_selection(None, &entries), Some(PathBuf::from("/r/a")));
         assert_eq!(kept_selection(None, &[]), None);
+    }
+
+    /// What pointed past a removed document moves down with it; what pointed at it is none
+    #[test]
+    fn indices_after_a_removal() {
+        assert_eq!(after_removal(0, 1), Some(0));
+        assert_eq!(after_removal(1, 1), None);
+        assert_eq!(after_removal(2, 1), Some(1));
     }
 }
