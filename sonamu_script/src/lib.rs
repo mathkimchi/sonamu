@@ -1132,8 +1132,8 @@ fn signature_line(signature: &command::Signature) -> String {
     )
 }
 
-/// Runs the program (in `dir`, else Sonamu's) and waits for it, polling `cancelled` to kill it;
-/// its stdout then stderr, an error if it failed
+/// Runs the program (in `dir`, else Sonamu's) and waits for it and for its output to end, polling `cancelled` to
+/// kill it; its stdout then stderr, an error if it failed
 fn output(
     program: &str,
     args: &[String],
@@ -1141,6 +1141,7 @@ fn output(
     cancelled: &dyn Fn() -> bool,
 ) -> Result<String, String> {
     use std::io::Read as _;
+    const POLL: std::time::Duration = std::time::Duration::from_millis(20);
     let mut command = std::process::Command::new(program);
     command
         .args(args)
@@ -1154,16 +1155,20 @@ fn output(
     let mut child = command.spawn().map_err(|err| format!("{program}: {err}"))?;
     // read on threads, so a full pipe can't stall it
     let read = |pipe: Option<Box<dyn std::io::Read + Send>>| {
+        let (text, read) = mpsc::channel();
         std::thread::spawn(move || {
-            let mut text = String::new();
+            let mut bytes = Vec::new();
             if let Some(mut pipe) = pipe {
-                let _ = pipe.read_to_string(&mut text);
+                let _ = pipe.read_to_end(&mut bytes);
             }
-            text
-        })
+            let _ = text.send(String::from_utf8_lossy(&bytes).into_owned());
+        });
+        read
     };
-    let stdout = read(child.stdout.take().map(|pipe| Box::new(pipe) as _));
-    let stderr = read(child.stderr.take().map(|pipe| Box::new(pipe) as _));
+    let pipes = [
+        read(child.stdout.take().map(|pipe| Box::new(pipe) as _)),
+        read(child.stderr.take().map(|pipe| Box::new(pipe) as _)),
+    ];
     let status = loop {
         if let Some(status) = child.try_wait().map_err(|err| err.to_string())? {
             break status;
@@ -1173,10 +1178,22 @@ fn output(
             let _ = child.wait();
             return Err("cancelled".to_string());
         }
-        std::thread::sleep(std::time::Duration::from_millis(20));
+        std::thread::sleep(POLL);
     };
-    let mut text = stdout.join().unwrap_or_default();
-    text.push_str(&stderr.join().unwrap_or_default());
+    let mut text = String::new();
+    for pipe in pipes {
+        // a child of its own may still hold the pipe (eg `sh -c 'sleep 100 &'`)
+        text += &loop {
+            match pipe.recv_timeout(POLL) {
+                Ok(text) => break text,
+                Err(mpsc::RecvTimeoutError::Timeout) if cancelled() => {
+                    return Err("cancelled".to_string());
+                }
+                Err(mpsc::RecvTimeoutError::Timeout) => {}
+                Err(mpsc::RecvTimeoutError::Disconnected) => break String::new(),
+            }
+        };
+    }
     if status.success() {
         Ok(text)
     } else {
