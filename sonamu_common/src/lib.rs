@@ -8,7 +8,6 @@ pub mod sap;
 pub mod settings;
 pub mod settings_file;
 pub use sonamu_command as command;
-/// REVIEW: this was path of least resistance. actually organize later
 pub use sonamu_sync as sync;
 pub mod utils;
 
@@ -79,10 +78,6 @@ pub fn spawn_reaped(command: &mut std::process::Command) -> std::io::Result<()> 
     std::thread::spawn(move || child.wait());
     Ok(())
 }
-
-/// Placeholder type: <https://www.reddit.com/r/rust/comments/1jbpfsh/todo_type>/
-#[deprecated]
-pub enum Todo {}
 
 #[cfg(test)]
 mod tests {

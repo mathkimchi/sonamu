@@ -18,10 +18,6 @@ indexmap = { workspace = true }
 log = { workspace = true }
 notify = { workspace = true }
 
-uuid = { workspace = true }
-# just replace id tree with this?
 slotmap = { workspace = true }
-
-# paste = { workspace = true }
 
 calloop = { workspace = true }

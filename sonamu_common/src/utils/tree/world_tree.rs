@@ -120,9 +120,9 @@ impl<T> WorldTree<T> {
         let mut node: &RecursiveTreeNode<Self> = root;
         for &step in &path.0 {
             node = match step {
-                Step::Child(index) => node.safe_get(&TreeNodePath(vec![index]))?,
+                Step::Child(index) => node.child(index)?,
                 Step::Inner(index) => match node.get_value() {
-                    Self::World(inner_root) => inner_root.safe_get(&TreeNodePath(vec![index]))?,
+                    Self::World(inner_root) => inner_root.child(index)?,
                     Self::Base(_) => return None,
                 },
             };
@@ -132,7 +132,7 @@ impl<T> WorldTree<T> {
 }
 impl WorldTree<String> {
     #[must_use]
-    pub fn outer_world_to_string(&self, focus_path: Option<TreeNodePath>) -> String {
+    pub fn outer_world_to_string(&self, focus_path: Option<&TreeNodePath>) -> String {
         match self {
             Self::Base(inner) => {
                 if focus_path.is_some() {
