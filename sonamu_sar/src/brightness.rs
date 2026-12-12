@@ -18,22 +18,30 @@ use std::{
 pub(crate) struct Brightness {
     /// Known levels (0 to 1), by monitor name
     levels: HashMap<String, f32>,
-    /// From the session, set as monitors connect
+    /// From the session and as set since, set again as monitors connect
     saved: BTreeMap<String, f32>,
     /// The monitors connected, by name, as last told
     connected: Vec<String>,
-    /// Levels for the DDC thread to set, by I²C bus; only the latest of each is set
-    ddc: Arc<(Mutex<HashMap<u32, f32>>, Condvar)>,
-    ddc_started: bool,
+    /// Levels for the tools' thread to set; only the latest of each is set
+    pending: Arc<(Mutex<HashMap<Tool, f32>>, Condvar)>,
+    tools_started: bool,
 }
 
 /// How a monitor's brightness is set
 #[derive(Clone, Copy, PartialEq)]
 enum Method {
-    Backlight,
-    /// On this I²C bus
-    Ddc(u32),
+    Tool(Tool),
+    /// By the display
     Software,
+}
+
+/// A program setting a monitor's own brightness
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+enum Tool {
+    /// `brightnessctl`
+    Backlight,
+    /// `ddcutil`, on this I²C bus
+    Ddc(u32),
 }
 
 impl AppletRunner {
@@ -70,7 +78,7 @@ impl AppletRunner {
                 continue;
             }
             if let Some(&level) = self.brightness.saved.get(&monitor.name)
-                && method(monitor) != Method::Backlight
+                && method(monitor) != Method::Tool(Tool::Backlight)
             {
                 self.set_brightness(monitor, level, false);
             }
@@ -95,15 +103,9 @@ impl AppletRunner {
 
     /// The monitor of the screen under the pointer, else the main one
     fn pointer_monitor(&self) -> Option<MonitorInfo> {
-        let [px, py] = self.pointer_position;
         let screen = self
             .smithay_state
-            .screens
-            .iter()
-            .position(|&[x, y, width, height]| {
-                (f64::from(x)..f64::from(x + width)).contains(&px)
-                    && (f64::from(y)..f64::from(y + height)).contains(&py)
-            })
+            .screen_at(self.pointer_position)
             .unwrap_or_default();
         let name = self.screen_names.get(screen)?;
         self.monitors()
@@ -116,7 +118,7 @@ impl AppletRunner {
     fn brightness_of(&mut self, monitor: &MonitorInfo) -> f32 {
         let method = method(monitor);
         // a backlight may change by other means (eg firmware keys)
-        if method == Method::Backlight {
+        if method == Method::Tool(Tool::Backlight) {
             return backlight()
                 .and_then(|paths| read_backlight(&paths))
                 .unwrap_or(1.0);
@@ -125,7 +127,7 @@ impl AppletRunner {
             return level;
         }
         let level = match method {
-            Method::Ddc(bus) => read_ddc(bus).unwrap_or(1.0),
+            Method::Tool(Tool::Ddc(bus)) => read_ddc(bus).unwrap_or(1.0),
             _ => 1.0,
         };
         self.brightness.levels.insert(monitor.name.clone(), level);
@@ -136,12 +138,10 @@ impl AppletRunner {
     fn set_brightness(&mut self, monitor: &MonitorInfo, level: f32, osd: bool) {
         let level = level.clamp(0.0, 1.0);
         self.brightness.levels.insert(monitor.name.clone(), level);
+        // also when it connects again
+        self.brightness.saved.insert(monitor.name.clone(), level);
         match method(monitor) {
-            Method::Backlight => {
-                let percent = format!("{:.0}%", level * 100.0);
-                thread::spawn(move || run("brightnessctl", &["--quiet", "set", &percent]));
-            }
-            Method::Ddc(bus) => self.brightness.set_ddc(bus, level),
+            Method::Tool(tool) => self.brightness.set_by_tool(tool, level),
             Method::Software => self
                 .ui_handle
                 .set_software_brightness(monitor.monitor.connector.clone(), level),
@@ -157,28 +157,33 @@ impl AppletRunner {
 }
 
 impl Brightness {
-    /// Queues it for the DDC thread (a write takes ~50 ms, so a slider drag only sets the latest)
-    fn set_ddc(&mut self, bus: u32, level: f32) {
-        let (pending, wake) = &*self.ddc;
-        pending.lock().unwrap().insert(bus, level);
+    /// Queues it for the tools' thread (a DDC write takes ~50 ms, so a slider drag only sets the latest, in order)
+    fn set_by_tool(&mut self, tool: Tool, level: f32) {
+        let (pending, wake) = &*self.pending;
+        pending.lock().unwrap().insert(tool, level);
         wake.notify_one();
-        if !std::mem::replace(&mut self.ddc_started, true) {
-            let ddc = Arc::clone(&self.ddc);
+        if !std::mem::replace(&mut self.tools_started, true) {
+            let pending = Arc::clone(&self.pending);
             thread::spawn(move || {
-                let (pending, wake) = &*ddc;
+                let (pending, wake) = &*pending;
                 loop {
-                    let levels: Vec<(u32, f32)> = {
+                    let levels: Vec<(Tool, f32)> = {
                         let mut pending = wake
                             .wait_while(pending.lock().unwrap(), |pending| pending.is_empty())
                             .unwrap();
                         pending.drain().collect()
                     };
-                    for (bus, level) in levels {
-                        let value = format!("{:.0}", level * 100.0);
-                        run(
-                            "ddcutil",
-                            &["--bus", &bus.to_string(), "setvcp", "10", &value],
-                        );
+                    for (tool, level) in levels {
+                        let percent = format!("{:.0}", level * 100.0);
+                        match tool {
+                            Tool::Backlight => {
+                                run("brightnessctl", &["--quiet", "set", &format!("{percent}%")])
+                            }
+                            Tool::Ddc(bus) => run(
+                                "ddcutil",
+                                &["--bus", &bus.to_string(), "setvcp", "10", &percent],
+                            ),
+                        };
                     }
                 }
             });
@@ -194,7 +199,7 @@ fn method(monitor: &MonitorInfo) -> Method {
         .any(|panel| connector.starts_with(panel))
         && backlight().is_some()
     {
-        return Method::Backlight;
+        return Method::Tool(Tool::Backlight);
     }
     let ddc = sonamu_common::settings::get()
         .displays
@@ -204,7 +209,7 @@ fn method(monitor: &MonitorInfo) -> Method {
         })
         .is_some_and(|(_, display)| display.ddc);
     match ddc.then(|| i2c_bus(connector)).flatten() {
-        Some(bus) => Method::Ddc(bus),
+        Some(bus) => Method::Tool(Tool::Ddc(bus)),
         None => Method::Software,
     }
 }
