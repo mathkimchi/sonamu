@@ -156,4 +156,21 @@ mod tests {
         publisher.ack();
         assert!(flushed(&mut publisher, 2, &requests, &sender));
     }
+
+    #[test]
+    fn only_a_publish_is_unread() {
+        let state = SharedState::new(StateKind::Surface, 0);
+        let mut publisher = StatePublisher::new(state.clone());
+        let (sender, requests) = calloop::channel::channel();
+        assert!(!state.take_unread());
+        assert!(flushed(&mut publisher, 1, &requests, &sender));
+        assert!(state.take_unread());
+        // read again: nothing new
+        assert!(!state.take_unread());
+        publisher.ack();
+        // equal, so not published
+        publisher.damage();
+        assert!(!flushed(&mut publisher, 1, &requests, &sender));
+        assert!(!state.take_unread());
+    }
 }
