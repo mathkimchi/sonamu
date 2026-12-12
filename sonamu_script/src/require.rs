@@ -36,7 +36,7 @@ impl ConfigRequirer {
 }
 
 /// A table of its own globals, reading through to the shared ones
-pub(crate) fn own_environment(lua: &Lua) -> mlua::Result<mlua::Table> {
+fn own_environment(lua: &Lua) -> mlua::Result<mlua::Table> {
     let environment = lua.create_table()?;
     let shared = lua.create_table()?;
     shared.set("__index", lua.globals())?;

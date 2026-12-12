@@ -17,8 +17,8 @@ struct Tool {
 
 struct Param {
     name: &'static str,
-    /// JSON schema type; `None`: any
-    kind: Option<&'static str>,
+    /// JSON schema type
+    kind: &'static str,
     description: &'static str,
     required: bool,
 }
@@ -37,7 +37,7 @@ impl Param {
 const fn param(name: &'static str, kind: &'static str, description: &'static str) -> Param {
     Param {
         name,
-        kind: Some(kind),
+        kind,
         description,
         required: true,
     }
@@ -151,6 +151,10 @@ const TOOLS: &[Tool] = &[
     },
 ];
 
+fn tool(name: &str) -> Option<&'static Tool> {
+    TOOLS.iter().find(|tool| tool.name == name)
+}
+
 /// The tools, for an OpenAI-compatible server's `tools`
 #[must_use]
 pub fn definitions() -> Json {
@@ -161,11 +165,9 @@ pub fn definitions() -> Json {
                 .params
                 .iter()
                 .map(|param| {
-                    let mut schema = json!({"description": param.described()});
-                    if let Some(kind) = param.kind {
-                        schema["type"] = kind.into();
-                    }
-                    if param.kind == Some("array") {
+                    let mut schema =
+                        json!({"type": param.kind, "description": param.described()});
+                    if param.kind == "array" {
                         schema["items"] = json!({"type": "string"});
                     }
                     (param.name.to_owned(), schema)
@@ -191,15 +193,15 @@ pub fn definitions() -> Json {
 
 /// The tool `name`: what it does, its params, an example
 pub(crate) fn tool_text(name: &str) -> Option<String> {
-    let tool = TOOLS.iter().find(|tool| tool.name == name)?;
+    let tool = tool(name)?;
     let mut text = format!("Tool {}: {}", tool.name, tool.description);
     for param in tool.params {
         let optional = if param.required { "" } else { ", optional" };
-        let kind = param.kind.unwrap_or("any");
         let _ = write!(
             text,
-            "\n  {}: {kind}{optional}: {}",
+            "\n  {}: {}{optional}: {}",
             param.name,
+            param.kind,
             param.described()
         );
     }
@@ -220,9 +222,7 @@ fn applet_names() -> Vec<String> {
 /// A call as shown to the user, eg `traverse(child, 1)`
 #[must_use]
 pub fn shown(name: &str, args: &Json) -> String {
-    let args: Vec<String> = TOOLS
-        .iter()
-        .find(|tool| tool.name == name)
+    let args: Vec<String> = tool(name)
         .map_or_default(|tool| tool.params)
         .iter()
         .filter_map(|param| match &args[param.name] {
@@ -241,10 +241,7 @@ pub fn call(name: &str, args: &Json, cancelled: &dyn Fn() -> bool) -> String {
 }
 
 fn run(name: &str, args: &Json, cancelled: &dyn Fn() -> bool) -> Result<String, String> {
-    let tool = TOOLS
-        .iter()
-        .find(|tool| tool.name == name)
-        .ok_or_else(|| format!("no tool {name}"))?;
+    let tool = tool(name).ok_or_else(|| format!("no tool {name}"))?;
     let text = |param: &str| {
         args[param]
             .as_str()

@@ -18,8 +18,8 @@ use std::{
     collections::VecDeque,
     fmt::Write as _,
     sync::{
-        Arc, LazyLock, Mutex, PoisonError,
-        atomic::{AtomicBool, Ordering},
+        Arc, LazyLock, Mutex, OnceLock, PoisonError,
+        atomic::{AtomicBool, AtomicU64, Ordering},
         mpsc,
     },
 };
@@ -53,7 +53,7 @@ const MAX_MESSAGES: usize = 200;
 /// The messages, and how many there were ever (so the root can tell a new last one)
 static MESSAGES: Mutex<(VecDeque<Message>, u64)> = Mutex::new((VecDeque::new(), 0));
 /// Called after each message
-static ON_MESSAGE: std::sync::OnceLock<Box<dyn Fn() + Send + Sync>> = std::sync::OnceLock::new();
+static ON_MESSAGE: OnceLock<Box<dyn Fn() + Send + Sync>> = OnceLock::new();
 
 /// Calls `notify` after each new message (eg wakes the root to show it); once
 pub fn on_message(notify: impl Fn() + Send + Sync + 'static) {
@@ -98,13 +98,14 @@ enum Job {
         reply: mpsc::Sender<Vec<String>>,
         notify: Box<dyn Fn() + Send>,
     },
-    /// Runs Luau no one waits on; its `print`s and errors go to stderr
+    /// Runs `init.luau` in the config dir
+    Init,
+    /// Calls Luau functions
     Call(Call),
 }
 
+/// Like `Job::Init`, no one waits on them: their `print`s and errors are messages
 enum Call {
-    /// `init.luau` in the config dir
-    Init,
     /// A `keymap.set` function
     Binding(u64),
     /// `events.on` functions for this event
@@ -129,11 +130,11 @@ const BINDINGS_KEY: &str = "sonamu_bindings";
 const HOOKS_KEY: &str = "sonamu_hooks";
 const CALLBACKS_KEY: &str = "sonamu_callbacks";
 /// Ids of bindings and callbacks (not reused across `sonamu.reset()`)
-static NEXT_ID: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+static NEXT_ID: AtomicU64 = AtomicU64::new(0);
 
 /// Runs `init.luau` from the config dir, once Sonamu has started (again after `sonamu.reset()`)
 pub fn start() {
-    send_job(Job::Call(Call::Init));
+    send_job(Job::Init);
 }
 
 /// The `keymap.set` binding for this key with exactly these mods (`[ctrl, alt, shift, logo]`), if any: the focus's
@@ -182,19 +183,16 @@ pub fn subscribe() -> mpsc::Receiver<Event> {
 }
 
 fn send_job(job: Job) {
-    static JOBS: LazyLock<Mutex<mpsc::Sender<Job>>> = LazyLock::new(|| {
+    static JOBS: LazyLock<mpsc::Sender<Job>> = LazyLock::new(|| {
         let (jobs, received) = mpsc::channel();
         std::thread::Builder::new()
             .name("script".to_string())
             .spawn(move || run(&received))
-            .unwrap();
-        Mutex::new(jobs)
+            .expect("the script thread");
+        jobs
     });
-    // the thread runs as long as the process
-    let _ = JOBS
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner)
-        .send(job);
+    // the thread runs as long as the process (unless it panicked: then the job, and its outputs' sender, are dropped)
+    let _ = JOBS.send(job);
 }
 
 /// Runs `code` on the script thread, after any evals before it. `notify` is called after each output.
@@ -328,7 +326,7 @@ fn send(output: Output) {
             let _ = current.output.send(output);
             (current.notify)();
         }
-        // a binding or hook (`Job::Call`)
+        // no one waits (`Job::Init`, `Job::Call`)
         (None, Output::Print(line)) => message(line, false),
         (None, Output::Done(_)) => {}
     });
@@ -345,7 +343,7 @@ fn run(jobs: &mpsc::Receiver<Job>) {
                 .unwrap_or_else(PoisonError::into_inner)
                 .clear();
             lua = new_lua().expect("the script state");
-            run_job(&lua, Job::Call(Call::Init));
+            run_job(&lua, Job::Init);
         }
     }
 }
@@ -355,9 +353,14 @@ fn run_job(lua: &Lua, job: Job) {
         message(err.to_string(), true);
     }
     match job {
+        Job::Init => {
+            if let Err(err) = run_init(lua) {
+                message(err, true);
+            }
+        }
         Job::Call(call) => {
             if let Err(err) = run_call(lua, call) {
-                message(err, true);
+                message(err.to_string(), true);
             }
         }
         Job::Complete {
@@ -396,50 +399,43 @@ fn run_job(lua: &Lua, job: Job) {
     }
 }
 
-fn run_call(lua: &Lua, call: Call) -> Result<(), String> {
+fn run_init(lua: &Lua) -> Result<(), String> {
+    let Some(path) = config_dir().map(|dir| dir.join("init.luau")) else {
+        return Ok(());
+    };
+    let code = match std::fs::read_to_string(&path) {
+        Ok(code) => code,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(err) => return Err(format!("{}: {err}", path.display())),
+    };
+    let result = run_code(lua, &code, &format!("@{}", path.display()), None);
+    // a reset would run it again, without end
+    RESET.set(false);
+    result.map(drop)
+}
+
+fn run_call(lua: &Lua, call: Call) -> mlua::Result<()> {
     match call {
-        Call::Init => {
-            let Some(path) = config_dir().map(|dir| dir.join("init.luau")) else {
-                return Ok(());
-            };
-            let code = match std::fs::read_to_string(&path) {
-                Ok(code) => code,
-                Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(()),
-                Err(err) => return Err(format!("{}: {err}", path.display())),
-            };
-            let result = run_code(lua, &code, &format!("@{}", path.display()), None);
-            // a reset would run it again, without end
-            RESET.set(false);
-            result.map(drop)
-        }
         Call::Binding(id) => {
-            let bindings: mlua::Table = lua
-                .named_registry_value(BINDINGS_KEY)
-                .map_err(|err| err.to_string())?;
-            let function: Option<mlua::Function> =
-                bindings.get(id).map_err(|err| err.to_string())?;
-            function.map_or(Ok(()), |function| {
-                function.call::<()>(()).map_err(|err| err.to_string())
-            })
+            let bindings: mlua::Table = lua.named_registry_value(BINDINGS_KEY)?;
+            // unset meanwhile, or gone after `sonamu.reset()`
+            match bindings.get::<Option<mlua::Function>>(id)? {
+                Some(function) => function.call(()),
+                None => Ok(()),
+            }
         }
         Call::Callback(id, result) => {
-            let callbacks: mlua::Table = lua
-                .named_registry_value(CALLBACKS_KEY)
-                .map_err(|err| err.to_string())?;
-            let function: Option<mlua::Function> =
-                callbacks.get(id).map_err(|err| err.to_string())?;
-            callbacks
-                .set(id, LuaValue::Nil)
-                .map_err(|err| err.to_string())?;
+            let callbacks: mlua::Table = lua.named_registry_value(CALLBACKS_KEY)?;
+            let function: Option<mlua::Function> = callbacks.get(id)?;
+            callbacks.set(id, LuaValue::Nil)?;
             // gone after `sonamu.reset()`
             let Some(function) = function else {
                 return Ok(());
             };
             match result {
-                Ok(text) => function.call::<()>(text),
-                Err(err) => function.call::<()>((LuaValue::Nil, err)),
+                Ok(text) => function.call(text),
+                Err(err) => function.call((LuaValue::Nil, err)),
             }
-            .map_err(|err| err.to_string())
         }
         Call::Emit(event, mut args) => {
             if event == "focus" && args.is_empty() {
@@ -459,26 +455,14 @@ fn run_call(lua: &Lua, call: Call) -> Result<(), String> {
                 .lock()
                 .unwrap_or_else(PoisonError::into_inner)
                 .retain(|subscriber| subscriber.send((event.clone(), args.clone())).is_ok());
-            let hooks: mlua::Table = lua
-                .named_registry_value(HOOKS_KEY)
-                .map_err(|err| err.to_string())?;
-            let Some(functions) = hooks
-                .get::<Option<mlua::Table>>(event)
-                .map_err(|err| err.to_string())?
-            else {
-                return Ok(());
-            };
+            let hooks: mlua::Table = lua.named_registry_value(HOOKS_KEY)?;
             // those there now: one added by a hook runs from the next event on
-            let functions: Vec<mlua::Function> = functions
-                .sequence_values()
-                .collect::<mlua::Result<_>>()
-                .map_err(|err| err.to_string())?;
+            let functions: Vec<mlua::Function> = hooks.get::<Option<_>>(event)?.unwrap_or_default();
             for function in functions {
                 let args = args
                     .iter()
                     .map(|arg| to_lua(lua, arg.clone()))
-                    .collect::<mlua::Result<MultiValue>>()
-                    .map_err(|err| err.to_string())?;
+                    .collect::<mlua::Result<MultiValue>>()?;
                 // one failing doesn't stop the others
                 if let Err(err) = function.call::<()>(args) {
                     message(err.to_string(), true);
@@ -1359,7 +1343,7 @@ fn candidates(lua: &Lua, text: &str) -> Vec<Candidate> {
         None => ("", "", chain),
     };
     let first_help_line = |name: &str| help_lines(name)?.lines().next().map(str::to_owned);
-    let mut candidates: Vec<Candidate> = if receiver.is_empty() {
+    let candidates: Vec<Candidate> = if receiver.is_empty() {
         global_names(lua)
             .into_iter()
             .map(|name| Candidate {
@@ -1418,8 +1402,7 @@ fn candidates(lua: &Lua, text: &str) -> Vec<Candidate> {
             }
         }
     };
-    candidates = finish(candidates, word);
-    candidates
+    finish(candidates, word)
 }
 
 /// Those starting with `word`, sorted, once each
