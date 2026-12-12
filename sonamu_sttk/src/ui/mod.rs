@@ -217,11 +217,13 @@ impl Rows {
         )
     }
 
-    /// The index of the row at `y` (it may be past the last row); `None` above the rows
+    /// The index of the row at `y` (it may be past the last row: `usize::MAX` for a `y` too far to count);
+    /// `None` above the rows, or if `y` is NaN
     #[expect(clippy::cast_sign_loss, reason = "non-negative, since `y >= top`")]
     pub fn row_at(&self, y: f64) -> Option<usize> {
         let offset = (y - f64::from(self.top)) / f64::from(self.height);
-        (offset >= 0.0).then(|| self.scroll + offset as usize)
+        // the cast saturates
+        (offset >= 0.0).then(|| self.scroll.saturating_add(offset as usize))
     }
 
     /// Where in its row `y` is, from 0 (its top) to 1
@@ -250,11 +252,16 @@ const SCROLL_STEP_PX: f64 = 30.0;
 pub struct ScrollSteps(f64);
 
 impl ScrollSteps {
-    /// The whole steps (positive down) after a scroll of `delta`, `v120` for a wheel
+    /// The whole steps (positive down) after a scroll of `delta`, `v120` for a wheel. A delta that isn't a number
+    /// is no scroll; more steps than an `i32` holds are `i32::MAX` (or `MIN`), which callers clamp to their list.
     pub fn add(&mut self, [_, y]: [f64; 2], v120: Option<[i32; 2]>) -> i32 {
-        self.0 += v120.map_or(y, |[_, v120]| f64::from(v120) / 120.0 * SCROLL_STEP_PX);
+        let delta = v120.map_or(y, |[_, v120]| f64::from(v120) / 120.0 * SCROLL_STEP_PX);
+        if delta.is_finite() {
+            self.0 += delta;
+        }
+        // the cast saturates
         let steps = (self.0 / SCROLL_STEP_PX).trunc() as i32;
-        self.0 -= f64::from(steps) * SCROLL_STEP_PX;
+        self.0 %= SCROLL_STEP_PX;
         steps
     }
 }
