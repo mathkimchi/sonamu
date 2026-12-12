@@ -3,40 +3,82 @@
 
 use std::{
     process::Command,
-    sync::atomic::{AtomicU32, Ordering},
+    sync::{
+        Mutex, PoisonError,
+        atomic::{AtomicU32, Ordering},
+    },
     thread,
     time::Duration,
 };
 
-/// Tries this many times, a second apart, since the daemon may not be up yet (eg DMS still starting)
+/// Tries this many times, since the daemon may not be up yet (eg DMS still starting)
 const ATTEMPTS: u32 = 10;
+/// Between tries
+const RETRY: Duration = Duration::from_secs(1);
 
 /// A notification that replaces the last one sent through it, rather than piling up (eg settings reloads)
-pub struct Replacing(AtomicU32);
+pub struct Replacing {
+    /// The id of the last one shown (0: none yet). Locked while one is sent, so they are shown in order.
+    shown: Mutex<u32>,
+    /// How many were sent: one still trying gives way to a newer one
+    sends: AtomicU32,
+}
 impl Replacing {
     #[must_use]
     pub const fn new() -> Self {
-        Self(AtomicU32::new(0))
+        Self {
+            shown: Mutex::new(0),
+            sends: AtomicU32::new(0),
+        }
     }
 
     /// Shows `summary` and `body` on a thread, in place of this one's last notification if still shown.
     /// `critical` ones stay until dismissed.
     pub fn send(&'static self, summary: String, body: String, critical: bool) {
+        let send = self.next_send();
         thread::spawn(move || {
-            for attempt in 0..ATTEMPTS {
-                if attempt > 0 {
-                    thread::sleep(Duration::from_secs(1));
+            let notify = |replaces| notify(&summary, &body, critical, replaces);
+            if let Err(err) = self.deliver(send, notify, RETRY) {
+                log::warn!("Couldn't send the notification `{summary}`: {err}");
+            }
+        });
+    }
+
+    /// The number of a new send, the newest from now on
+    fn next_send(&self) -> u32 {
+        self.sends.fetch_add(1, Ordering::Relaxed).wrapping_add(1)
+    }
+
+    /// Shows send number `send` with `notify` (given the id to replace, gives the new one's), trying again every
+    /// `retry`; the last error if it never worked. Dropped once a newer send was made, so an old one that
+    /// took long (eg the daemon wasn't up) never replaces a newer one.
+    fn deliver(
+        &self,
+        send: u32,
+        mut notify: impl FnMut(u32) -> Result<u32, String>,
+        retry: Duration,
+    ) -> Result<(), String> {
+        let mut last_error = String::new();
+        for attempt in 0..ATTEMPTS {
+            if attempt > 0 {
+                thread::sleep(retry);
+            }
+            let mut shown = self.shown.lock().unwrap_or_else(PoisonError::into_inner);
+            if self.sends.load(Ordering::Relaxed) != send {
+                return Ok(());
+            }
+            match notify(*shown) {
+                Ok(id) => {
+                    *shown = id;
+                    return Ok(());
                 }
-                match notify(&summary, &body, critical, self.0.load(Ordering::Relaxed)) {
-                    Ok(id) => {
-                        self.0.store(id, Ordering::Relaxed);
-                        return;
-                    }
-                    Err(err) => log::debug!("Notification not sent yet: {err}"),
+                Err(err) => {
+                    log::debug!("Notification not sent yet: {err}");
+                    last_error = err;
                 }
             }
-            log::warn!("Couldn't send the notification `{summary}`");
-        });
+        }
+        Err(last_error)
     }
 }
 impl Default for Replacing {
