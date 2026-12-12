@@ -32,14 +32,16 @@ const VELOCITY_WINDOW: Duration = Duration::from_millis(100);
 #[derive(Debug, Clone)]
 pub struct Strip {
     pub vertical: bool,
+    /// At least one (`siblings` and `lineage` make it so)
     pub paths: Vec<WorldTreePath>,
-    /// Where focus was
+    /// Where focus was: one of `paths`
     pub start: usize,
     /// Its rows are all shown at once (`Treeview::shown_at_once`): the focus follows the fingers, not the content
     pub reversed: bool,
 }
 impl Strip {
-    /// Its siblings (rows under the same parent row: inner children, then the node's own), or the row alone
+    /// The siblings of row `from` (rows under the same parent row: inner children, then the node's own), or the
+    /// row alone
     pub fn siblings(rows: &[TreeviewRow], from: usize) -> Self {
         let path = &rows[from].path;
         let paths: Vec<_> = match parent(path).filter(|parent| has_row(rows, parent)) {
@@ -58,7 +60,7 @@ impl Strip {
         }
     }
 
-    /// Its ancestors up to the first row, then down through the child each one last had focus
+    /// Row `from`'s ancestors up to the first row, then down through the child each one last had focus
     /// (`remembered`, else the first)
     pub fn lineage(
         rows: &[TreeviewRow],
@@ -142,6 +144,11 @@ fn children<'a>(
         .filter(move |path| path.0.len() == parent.0.len() + 1 && path.starts_with(parent))
 }
 
+/// `swipe.rubber_band`, at least 0 (settings aren't checked when loaded): a negative one would divide by 0
+fn rubber_band(settings: &SwipeSettings) -> f64 {
+    f64::from(settings.rubber_band.max(0.0))
+}
+
 /// A swipe while the fingers are down
 #[derive(Debug)]
 pub struct Swipe {
@@ -197,6 +204,7 @@ impl Swipe {
         } else {
             (delta[0], settings.distance_x)
         };
+        // a distance below 1 px (settings aren't checked when loaded) counts as 1
         let along = if strip.reversed { moved } else { -moved } / f64::from(distance.max(1.0));
         *position += along;
         let now = Instant::now();
@@ -208,13 +216,13 @@ impl Swipe {
         {
             self.moves.pop_front();
         }
-        Some(strip.view(strip.rubber_band(*position, f64::from(settings.rubber_band))))
+        Some(strip.view(strip.rubber_band(*position, rubber_band(settings))))
     }
 
     /// The fingers lifted: the row it settles on, eased there from where it is (`None`: it never picked an axis)
     pub fn end(self, cancelled: bool, settings: &SwipeSettings) -> Option<Settle> {
         let (strip, position) = self.lane?;
-        let shown = strip.rubber_band(position, f64::from(settings.rubber_band));
+        let shown = strip.rubber_band(position, rubber_band(settings));
         let span = self
             .moves
             .front()
@@ -314,6 +322,14 @@ impl Spring {
     /// It stops after this long anyway (eg barely damped)
     const MAX_TIME: f64 = 3.0;
 
+    /// The swipe settle spring (`swipe.stiffness`, `swipe.damping_ratio`, kept above 0)
+    fn new(settings: &SwipeSettings) -> Self {
+        Self {
+            stiffness: f64::from(settings.stiffness.max(1.0)),
+            damping_ratio: f64::from(settings.damping_ratio.max(0.01)),
+        }
+    }
+
     /// Where it is `t` s after starting `offset` away from its target, moving at `velocity` (per s)
     fn offset(self, offset: f64, velocity: f64, t: f64) -> f64 {
         let omega = self.stiffness.sqrt();
@@ -333,22 +349,23 @@ impl Spring {
                     + (velocity + zeta * omega * offset) / omega_d * (omega_d * t).sinh())
         }
     }
+
+    /// `offset` at `t`, `None` once it arrived: at its target and still, or after `MAX_TIME`
+    fn moving(self, offset: f64, velocity: f64, t: f64) -> Option<f64> {
+        let here = self.offset(offset, velocity, t);
+        let speed = (self.offset(offset, velocity, t + 0.001) - here) / 0.001;
+        let arrived = t >= Self::MAX_TIME
+            || (here.abs() < Self::EPSILON && speed.abs() < Self::EPSILON * 10.0);
+        (!arrived).then_some(here)
+    }
 }
 
 /// How far (0 to 1) something springing from 0 to 1 since `started` is, with the swipe settle spring;
 /// `None` once it arrived (eg the zoom-out view growing, #145)
 pub fn spring_progress(started: Instant) -> Option<f32> {
-    let settings = settings::get().swipe.clone();
-    let spring = Spring {
-        stiffness: f64::from(settings.stiffness.max(1.0)),
-        damping_ratio: f64::from(settings.damping_ratio.max(0.01)),
-    };
-    let t = started.elapsed().as_secs_f64();
-    let offset = spring.offset(1.0, 0.0, t);
-    let speed = (spring.offset(1.0, 0.0, t + 0.001) - offset) / 0.001;
-    let arrived = t >= Spring::MAX_TIME
-        || (offset.abs() < Spring::EPSILON && speed.abs() < Spring::EPSILON * 10.0);
-    (!arrived).then_some((1.0 - offset) as f32)
+    Spring::new(&settings::get().swipe)
+        .moving(1.0, 0.0, started.elapsed().as_secs_f64())
+        .map(|offset| (1.0 - offset) as f32)
 }
 
 /// Springing onto a row after the fingers lifted, starting at their speed
@@ -376,10 +393,7 @@ impl Settle {
             velocity,
             target,
             started: Instant::now(),
-            spring: Spring {
-                stiffness: f64::from(settings.stiffness.max(1.0)),
-                damping_ratio: f64::from(settings.damping_ratio.max(0.01)),
-            },
+            spring: Spring::new(settings),
         }
     }
 
@@ -404,12 +418,10 @@ impl Settle {
     fn position(&self, now: Instant) -> (f64, bool) {
         let t = (now - self.started).as_secs_f64();
         let target = self.target as f64;
-        let offset = |t| self.spring.offset(self.from - target, self.velocity, t);
-        let here = offset(t);
-        let speed = (offset(t + 0.001) - here) / 0.001;
-        let arrived = t >= Spring::MAX_TIME
-            || (here.abs() < Spring::EPSILON && speed.abs() < Spring::EPSILON * 10.0);
-        (if arrived { target } else { target + here }, arrived)
+        match self.spring.moving(self.from - target, self.velocity, t) {
+            Some(offset) => (target + offset, false),
+            None => (target, true),
+        }
     }
 
     /// The view at `now`, `None` once it arrived
