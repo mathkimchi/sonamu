@@ -4613,6 +4613,7 @@ mod tests {
         rng: &mut Rng,
         op: usize,
         id: NodeId,
+        gone: &[NodeId],
         context: &dyn Fn() -> String,
     ) {
         let ids: Vec<NodeId> = tree.nodes.keys().collect();
@@ -4700,7 +4701,113 @@ mod tests {
                 Traversal::Parent,
                 Traversal::Child(0),
             ])),
-            _ => tree.toggle_half(id),
+            12 => tree.toggle_half(id),
+            _ => random_request(tree, rng, op, id, gone, context),
+        }
+    }
+
+    /// The steps of `random_edit` that holders make for applets and the pointer
+    fn random_request(
+        tree: &mut NodeTree,
+        rng: &mut Rng,
+        op: usize,
+        id: NodeId,
+        gone: &[NodeId],
+        context: &dyn Fn() -> String,
+    ) {
+        let ids: Vec<NodeId> = tree.nodes.keys().collect();
+        let before = uids(tree);
+        match op {
+            13 => {
+                let position = match rng.below(3) {
+                    0 => SpawnPosition::AppendChild,
+                    _ => SpawnPosition::InsertChild {
+                        child_index: rng.below(5),
+                    },
+                };
+                let focused = tree.focused_node();
+                tree.add_child_at(id, position, hibernating_tab()).unwrap();
+                assert_eq!(tree.focused_node(), focused, "focus moved: {}", context());
+            }
+            // a group dissolving into its contents (here another node's subtree)
+            14 => {
+                let other = rng.pick(&ids);
+                if tree.contains(other, id) {
+                    return;
+                }
+                let Some(contents) = tree.pluck(other) else {
+                    return;
+                };
+                tree.unwrap(id, contents);
+                assert_eq!(uids(tree).len(), before.len() - 1, "{}", context());
+            }
+            15 => {
+                let position = [rng.below(1700) as f64, rng.below(1100) as f64];
+                let kind = match rng.below(5) {
+                    0 => MouseEventKind::Motion,
+                    1 => MouseEventKind::Button {
+                        button: ui::BTN_RIGHT,
+                        pressed: true,
+                    },
+                    kind => MouseEventKind::Button {
+                        button: ui::BTN_LEFT,
+                        pressed: kind % 2 == 0,
+                    },
+                };
+                let event = MouseEvent {
+                    position,
+                    kind,
+                    time_msec: None,
+                };
+                if rng.below(4) == 0 {
+                    tree.screen_mouse(rng.below(3), event);
+                } else {
+                    tree.handle_event(StandardEvent::UIEvent(UIEvent::Mouse(event)));
+                }
+                assert_eq!(uids(tree), before, "{}", context());
+            }
+            16 => {
+                let size = rng.pick(&[0, 1, 7, 40, 1600]);
+                tree.resize_screen(
+                    rng.below(3),
+                    (rng.below(5) != 0).then(|| DisplayContainerSize::new(size, size * 5 / 8)),
+                );
+            }
+            17 => {
+                let mut path =
+                    || WorldTreePath::from_tree_path(&tree.path_of(rng.pick(&ids)).unwrap());
+                let view = SwipeView {
+                    vertical: false,
+                    from: path(),
+                    to: Some(path()),
+                    progress: 0.25,
+                };
+                tree.set_swipe((rng.below(3) != 0).then_some(view));
+            }
+            18 => tree.deactivate(id),
+            // what a holder does with a request from an applet whose node is gone
+            _ => {
+                let Some(&gone) = gone.first() else {
+                    return;
+                };
+                tree.focus(gone, rng.below(2) == 0);
+                let (parent, position) = tree.spawn_target(gone, rng.below(2) == 0);
+                assert!(
+                    tree.add_child_at(parent, position, hibernating_tab())
+                        .is_none()
+                );
+                assert!(!tree.close(gone));
+                assert!(tree.pluck(gone).is_none());
+                tree.swap_sibling(gone, 1);
+                tree.toggle_half(gone);
+                tree.toggle_collapsed(gone);
+                tree.set_inner_wl_focus(gone, None);
+                tree.replace_applet(gone, hibernating_tab());
+                tree.send_event(gone, StandardEvent::Deactivate);
+                assert!(tree.path_of(gone).is_none());
+                assert!(!tree.has_main(gone) && !tree.is_inner(gone) && !tree.holds_children(gone));
+                assert_eq!(uids(tree), before, "{}", context());
+            }
         }
     }
 
@@ -4719,14 +4826,17 @@ mod tests {
             let mut tree = new_tree(saved);
             tree.latest_size = Some(size);
             let mut log = Vec::new();
+            let mut gone = Vec::new();
             for _ in 0..150 {
                 let ids: Vec<NodeId> = tree.nodes.keys().collect();
                 let id = rng.pick(&ids);
-                let op = rng.below(13);
+                let op = rng.below(20);
                 log.push(format!("{op} on {:?}", tree.path_of(id).unwrap().0));
                 let context = || format!("seed {seed}: {log:#?}");
-                random_edit(&mut tree, &mut rng, op, id, &context);
+                random_edit(&mut tree, &mut rng, op, id, &gone, &context);
+                gone.extend(ids.into_iter().filter(|&id| !tree.contains_node(id)));
                 tree.check_invariants();
+                assert_eq!(uids(&tree).len(), tree.nodes.len(), "{}", context());
                 tree.update_view_root();
                 assert!(
                     tree.contains(tree.view_root, tree.focused_node()),
@@ -4734,9 +4844,55 @@ mod tests {
                     context()
                 );
                 tree.update_layout();
+                assert!(
+                    tree.pointer_grab
+                        .is_none_or(|id| tree.panes.iter().any(|pane| pane.node == id)),
+                    "a pane that isn't shown has the pointer: {}",
+                    context()
+                );
+                let focused = tree.focused_node();
+                let shown = tree.displayed_node_toward(focused, focused);
+                for screen in 0..tree.screen_count() {
+                    let panes = tree.screen_panes(screen);
+                    assert_eq!(
+                        panes.is_empty(),
+                        tree.screen_size(screen).is_none(),
+                        "{}",
+                        context()
+                    );
+                    for pane in panes {
+                        assert!(tree.contains_node(pane.node), "{}", context());
+                    }
+                    if screen == tree.active_screen && !panes.is_empty() {
+                        assert!(
+                            panes.iter().any(|pane| pane.node == shown),
+                            "focus isn't shown: {}",
+                            context()
+                        );
+                    }
+                    // a screen that isn't shown is brought up to date once it is
+                    let focus = tree.screen_focused_node(screen);
+                    assert!(
+                        panes.is_empty() || tree.contains(tree.screen_view_root(screen), focus),
+                        "screen {screen}'s focus outside its view root: {}",
+                        context()
+                    );
+                }
                 tree.get_window();
                 let _ = tree.zoom_window(size);
+                tree.get_treeview();
+                assert_eq!(
+                    tree.node_at(&tree.get_focus_path().split_world().0),
+                    Some(tree.focused_node())
+                );
                 for screen in 0..tree.screen_count() {
+                    tree.get_screen_window(screen);
+                    tree.get_view_treeview(screen);
+                    tree.frames_panes(screen);
+                    let limit = tree.screen_size(screen).map_or(0, |size| size.width);
+                    for pane in tree.screen_panes(screen) {
+                        assert!(pane.inner_size().width <= limit, "{pane:?}: {}", context());
+                    }
                     tree.view_root_path(screen);
                     tree.view_parent(screen);
                     tree.screen_focus_path(screen);
