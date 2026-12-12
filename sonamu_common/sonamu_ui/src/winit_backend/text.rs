@@ -31,6 +31,8 @@ const MAX_GLYPH_EM: f32 = 256.0;
 /// Renders a glyph not used in this many stays in the atlas when it's full
 /// (renders, not frames: each monitor renders the scene)
 const KEPT_RENDERS: u64 = 8;
+/// The style bits that pick a face (`Fonts::primary`'s index); the others are drawn as lines
+const FACE_STYLES: u32 = CharCellStyle::BOLD.0 | CharCellStyle::ITALIC.0;
 /// Drawn for chars no font has
 const REPLACEMENT: char = '\u{fffd}';
 const SOURCES: [Source; 3] = [
@@ -207,8 +209,9 @@ impl Fonts {
     /// The embedded DejaVu Sans Mono, for a system without a monospace font
     fn embedded(&mut self) -> (ID, usize) {
         let source = fontdb::Source::Binary(Arc::new(dejavu::sans_mono::regular()));
-        let id = self.db.load_font_source(source)[0];
-        (id, self.font_index(id).expect("the embedded font parses"))
+        let id = self.db.load_font_source(source).first().copied();
+        id.and_then(|id| Some((id, self.font_index(id)?)))
+            .expect("the embedded font parses")
     }
 
     /// Loads face `id` (once)
@@ -221,7 +224,7 @@ impl Fonts {
         Some(self.loaded.len() - 1)
     }
 
-    /// `c`'s glyph in `style` (`CharCellStyle` bits); missing ones are `REPLACEMENT`'s, if any font has it
+    /// `c`'s glyph in `style` (`FACE_STYLES` bits); missing ones are `REPLACEMENT`'s, if any font has it
     fn glyph(&mut self, c: char, style: u32) -> Option<CharGlyph> {
         if let Some(&glyph) = self.chars.get(&(c, style)) {
             return glyph;
@@ -762,7 +765,7 @@ impl TextRenderer {
             self.glyph(
                 queue,
                 placed.character,
-                style.0 & (CharCellStyle::BOLD.0 | CharCellStyle::ITALIC.0),
+                style,
                 placed.color,
                 [x, y],
                 cell,
@@ -838,11 +841,10 @@ impl TextRenderer {
                     place.origin[0] + column as f32 * cell[0],
                     place.origin[1] + row as f32 * cell[1],
                 ];
-                let bits = style.0 & (CharCellStyle::BOLD.0 | CharCellStyle::ITALIC.0);
                 self.glyph(
                     queue,
                     character,
-                    bits,
+                    style,
                     char_cell.fg,
                     cell_origin,
                     cell,
@@ -888,14 +890,14 @@ impl TextRenderer {
         &mut self,
         queue: &wgpu::Queue,
         c: char,
-        style: u32,
+        style: CharCellStyle,
         color: Color,
         [x, y]: [f32; 2],
         cell: [f32; 2],
         columns: usize,
         place: &ElementPlace,
     ) {
-        let Some(char_glyph) = self.fonts.glyph(c, style) else {
+        let Some(char_glyph) = self.fonts.glyph(c, style.0 & FACE_STYLES) else {
             return;
         };
         // the font's advance fills the cell
