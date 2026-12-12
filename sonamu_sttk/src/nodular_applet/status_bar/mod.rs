@@ -47,10 +47,10 @@ pub fn height() -> u32 {
     ui::row_height().ceil().to_px()
 }
 
-/// `text` on one line (control characters, eg a line break in a notification's title, become spaces), cut to `max`
+/// `text` on one line (`ui::one_line`: eg a line break in a notification's title becomes a space), cut to `max`
 /// columns, with `…` if cut
 fn cut(text: &str, max: usize) -> String {
-    let text = text.replace(char::is_control, " ");
+    let text = ui::one_line(text);
     if columns(&text) <= max {
         return text;
     }

@@ -80,11 +80,12 @@ impl<Id> TreeRow<Id> {
     }
 }
 
-/// A row's head (expander, lead) and its text, underlined if `underline`: its text only
+/// A row's head (expander, lead) and its text, underlined if `underline`: its text only. On one line, whatever
+/// the applet's text holds (eg a file's name).
 fn row_spans<Id>(row: &TreeRow<Id>, color: Color) -> [Span; 2] {
-    let text = Span::new(row.text.clone(), color);
+    let text = Span::new(super::one_line(&row.text), color);
     [
-        Span::new(row.head(), color),
+        Span::new(super::one_line(&row.head()), color),
         if row.underline {
             text.underlined()
         } else {

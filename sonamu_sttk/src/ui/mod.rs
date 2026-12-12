@@ -78,6 +78,12 @@ pub const POPUP_PAD: f32 = 12.0;
 /// How far a tree's rows (treeview, file list) step in per level
 pub const INDENT: f32 = 32.0;
 
+/// `text` on one line: control characters (eg a line break in a file's name) become spaces. Text elements break
+/// at `\n`, so text from outside goes through this before it is put in a row.
+pub fn one_line(text: &str) -> String {
+    text.replace(char::is_control, " ")
+}
+
 /// One run of text in one color
 pub fn text(text: impl Into<String>, color: Color) -> UIElement {
     UIElement::Text(vec![Span::new(text, color)])
@@ -201,7 +207,8 @@ impl Rows {
         (self.height - font_size()) / 2.0
     }
 
-    /// `text` (eg from `text()`) in a row, from `left` to `right`, centered, with room below for descenders
+    /// `text` (eg from `text()`; one line: `one_line`) in a row, from `left` to `right`, centered, with room
+    /// below for descenders
     pub fn text(&self, text: UIElement, left: f32, right: f32) -> UITree {
         let top = self.text_top();
         UITree::leaf_styled(
