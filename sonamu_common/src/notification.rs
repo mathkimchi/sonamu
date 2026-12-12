@@ -124,3 +124,58 @@ fn notify(summary: &str, body: &str, critical: bool, replaces: u32) -> Result<u3
         .and_then(|id| id.parse().ok())
         .ok_or_else(|| "no id in the reply".to_string())
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_older_send_gives_way_to_a_newer_one() {
+        let notification = Replacing::new();
+        let older = notification.next_send();
+        let newer = notification.next_send();
+        let shown = |replaces: u32| Ok(replaces + 7);
+        assert_eq!(notification.deliver(newer, shown, Duration::ZERO), Ok(()));
+        let not_shown = |_| panic!("the older one was sent");
+        assert_eq!(
+            notification.deliver(older, not_shown, Duration::ZERO),
+            Ok(())
+        );
+        // the next one replaces the newer one's id
+        let next = notification.next_send();
+        let replacing = |replaces| {
+            assert_eq!(replaces, 7);
+            Ok(8)
+        };
+        assert_eq!(
+            notification.deliver(next, replacing, Duration::ZERO),
+            Ok(())
+        );
+    }
+
+    #[test]
+    fn tries_again_until_it_is_shown() {
+        let notification = Replacing::new();
+        let mut tries = 0;
+        let send = notification.next_send();
+        let third_works = |_| {
+            tries += 1;
+            if tries < 3 {
+                Err("no daemon".to_owned())
+            } else {
+                Ok(1)
+            }
+        };
+        assert_eq!(
+            notification.deliver(send, third_works, Duration::ZERO),
+            Ok(())
+        );
+        assert_eq!(tries, 3);
+        let send = notification.next_send();
+        let never = |_| Err("no daemon".to_owned());
+        assert_eq!(
+            notification.deliver(send, never, Duration::ZERO),
+            Err("no daemon".to_owned())
+        );
+    }
+}
