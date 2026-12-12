@@ -262,9 +262,14 @@ fn read_item(connection: &Connection, service: &str, path: &str) -> Option<Item>
 
 /// The pixmap nearest `ICON_SIZE` (largest under it, else the smallest), ARGB32 in network order to RGBA
 fn pixmap(pixmaps: Vec<(i32, i32, Vec<u8>)>) -> Option<Image> {
+    // an item may say any size: only those its data is of count
+    let bytes = |w: i32, h: i32| {
+        let (w, h) = (usize::try_from(w).ok()?, usize::try_from(h).ok()?);
+        w.checked_mul(h)?.checked_mul(4).filter(|&bytes| bytes > 0)
+    };
     let (width, height, argb) = pixmaps
         .into_iter()
-        .filter(|(w, h, data)| *w > 0 && *h > 0 && usize::try_from(*w * *h * 4) == Ok(data.len()))
+        .filter(|(w, h, data)| bytes(*w, *h) == Some(data.len()))
         .min_by_key(|(w, _, _)| if *w <= ICON_SIZE { ICON_SIZE - w } else { *w })?;
     let rgba = argb
         .as_chunks::<4>()
