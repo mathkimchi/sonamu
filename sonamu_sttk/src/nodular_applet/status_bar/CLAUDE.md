@@ -15,6 +15,9 @@ Replaces DMS (bar, notifications, tray, OSD). Code: `sonamu_sttk/src/nodular_app
 
 - Don't `match` on `snapshot.lock()` when an arm locks again (deadlock).
 - Popups and menus are opaque (`ui::popup_bg`): translucent ones showed text through (linear blending).
+- What comes from outside (D-Bus, CLIs, `/proc`, `/sys`) is untrusted: sizes checked (`tray::pixmap`), text drawn through `cut` (one line), clicks carry ids or the thing itself (notification id, SSID, `Device`), not list indices. `Notify` replacing an id that isn't listed makes a new one.
+- Mouse positions are the active screen's; a press on another screen may be above it (`on_bar`). Popup hit-tests go through `within`.
+- Tests can't make a `StatusBar` (it starts the services on the real buses): test the parts.
 - Headless audio: pass `PIPEWIRE_RUNTIME_DIR=/run/user/1000 PULSE_RUNTIME_PATH=/run/user/1000/pulse`.
 - Tests touch real volume/wifi/power profile: run in `dbus-run-session`.
 
