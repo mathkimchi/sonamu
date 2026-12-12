@@ -251,7 +251,7 @@ impl ManPageApplet {
         let key_width = sections
             .iter()
             .flat_map(|(_, entries)| entries)
-            .map(|(keys, _)| keys.len())
+            .map(|(keys, _)| keys.chars().count())
             .max()
             .unwrap_or(0);
         let beside = width >= 2 + key_width + 2 + MIN_DESCRIPTION_WIDTH;
@@ -318,6 +318,7 @@ impl StandardApplet for ManPageApplet {
         self.palette = settings.palette.clone();
         self.key_color = settings.border.focused;
         self.keybinds = keybind_sections(settings);
+        self.scroll = self.scroll.min(self.max_scroll());
         self.hook.damage_window();
     }
 
@@ -396,31 +397,29 @@ impl StandardApplet for ManPageApplet {
     }
 }
 
-/// Greedy, on spaces; words longer than `width` are cut
+/// Greedy, on spaces, in chars (a grid cell each; a line break is a space); words longer than `width` are cut. At
+/// least one line, so an empty text keeps its keys' row.
 fn word_wrap(text: &str, width: usize) -> Vec<String> {
     let width = width.max(1);
-    let mut lines = vec![String::new()];
-    for word in text.split(' ') {
+    let mut lines: Vec<Vec<char>> = vec![Vec::new()];
+    for word in ui::one_line(text).split(' ') {
         let line = lines.last_mut().expect("starts with one");
-        if !line.is_empty() && line.len() + 1 + word.len() > width {
-            lines.push(String::new());
+        if !line.is_empty() && line.len() + 1 + word.chars().count() > width {
+            lines.push(Vec::new());
         }
         let line = lines.last_mut().expect("starts with one");
         if !line.is_empty() {
             line.push(' ');
         }
-        line.push_str(word);
+        line.extend(word.chars());
     }
-    lines
-        .into_iter()
-        .flat_map(|line| {
-            line.chars()
-                .collect::<Vec<_>>()
-                .chunks(width)
-                .map(|chunk| chunk.iter().collect())
-                .collect::<Vec<String>>()
-        })
-        .collect()
+    let mut wrapped: Vec<String> = (lines.iter())
+        .flat_map(|line| line.chunks(width).map(String::from_iter))
+        .collect();
+    if wrapped.is_empty() {
+        wrapped.push(String::new());
+    }
+    wrapped
 }
 
 #[cfg(test)]
