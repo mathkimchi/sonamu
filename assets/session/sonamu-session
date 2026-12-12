@@ -1,0 +1,39 @@
+#!/bin/sh
+# Display managers start this (`sonamu.desktop`): runs Sonamu as `sonamu.service`, binding `graphical-session.target`.
+
+# Login shell for `~/.profile` (PATH etc.), which display managers often skip
+if [ -n "$SHELL" ] &&
+   grep -q "$SHELL" /etc/shells &&
+   ! (echo "$SHELL" | grep -q "false") &&
+   ! (echo "$SHELL" | grep -q "nologin"); then
+  if [ "$1" != '-l' ]; then
+    exec "$SHELL" -l -c "exec $0 -l $*"
+  else
+    shift
+  fi
+fi
+
+if ! hash systemctl >/dev/null 2>&1; then
+    exec sonamu_sde
+fi
+
+if systemctl --user -q is-active graphical-session.target; then
+    echo 'A graphical session is already running.'
+    exit 1
+fi
+
+systemctl --user reset-failed
+
+# The login manager's whole env, for services (distros set variables in shell scripts)
+if hash dbus-update-activation-environment 2>/dev/null; then
+    dbus-update-activation-environment --systemd --all
+else
+    systemctl --user import-environment
+fi
+
+systemctl --user --wait start sonamu.service
+
+# Stops graphical-session.target, so its services stop
+systemctl --user start --job-mode=replace-irreversibly sonamu-shutdown.target
+
+systemctl --user unset-environment WAYLAND_DISPLAY DISPLAY XDG_SESSION_TYPE XDG_CURRENT_DESKTOP SONAMU_SOCKET

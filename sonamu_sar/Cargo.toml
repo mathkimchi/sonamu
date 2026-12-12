@@ -28,3 +28,4 @@ libc.workspace = true
 # TODO: put this behind a feature
 smithay.workspace = true
 wayland-protocols.workspace = true
+sd-notify = "0.5"

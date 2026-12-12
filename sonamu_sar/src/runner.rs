@@ -207,6 +207,14 @@ impl AppletRunner {
         sonamu_common::ON_TTY.store(on_tty, std::sync::atomic::Ordering::Relaxed);
         if on_tty {
             Self::export_session_env(&smithay_state.socket_name);
+            // Under `sonamu.service` (`assets/sonamu-session`): starts `graphical-session.target`, now that its
+            // services can reach us. Unset so launched programs don't notify in our name.
+            // SAFETY: as above, the display, root and applet threads start below
+            if let Err(err) =
+                unsafe { sd_notify::notify_and_unset_env(&[sd_notify::NotifyState::Ready]) }
+            {
+                eprintln!("Failed to notify systemd: {err}");
+            }
         }
         Self::run_startup();
 
