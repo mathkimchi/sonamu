@@ -23,6 +23,6 @@ Replaces DMS (bar, notifications, tray, OSD). Code: `sonamu_sttk/src/nodular_app
 
 ## To do
 
-- Calendar is a placeholder; wifi can't prompt for a password; the hub's Power › Lock is a placeholder for a login screen.
+- Calendar is a placeholder; wifi can't prompt for a password. The hub's Power › Lock asks the runner to run `lock_command`.
 - `pactl subscribe` isn't killed on exit. Tray: no tooltips, no unregistered signal, `IconThemePath` ignored. Notifications: no inline images, store never trimmed.
 - Example `settings` still reads DMS colors.

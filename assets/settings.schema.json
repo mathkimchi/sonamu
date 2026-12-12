@@ -122,6 +122,10 @@
         "type": "string"
       }
     },
+    "lock_command": {
+      "description": "Shell command of the screen locker (an ext-session-lock client), run by the hub's Power › Lock, `loginctl\nlock-session` and before sleep",
+      "type": "string"
+    },
     "env": {
       "description": "Environment variables for the programs Sonamu starts (eg `DISPLAY` for xwayland-satellite)",
       "type": "object",

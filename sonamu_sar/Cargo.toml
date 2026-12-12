@@ -29,3 +29,5 @@ libc.workspace = true
 smithay.workspace = true
 wayland-protocols.workspace = true
 sd-notify = "0.5"
+zbus = "6.2.1"
+futures-lite = "2.7.0"

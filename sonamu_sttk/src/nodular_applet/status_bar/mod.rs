@@ -154,6 +154,8 @@ pub enum BarAction {
     Pin(Option<SideView>),
     /// The hub's Settings row: open the settings editor
     OpenSettings,
+    /// The hub's Power › Lock
+    Lock,
     /// The hub's Power › Restart Sonamu
     RestartSonamu,
     /// The hub's slider: the main screen's brightness (#158)
@@ -1113,7 +1115,7 @@ impl StatusBar {
             }
             hub::Click::Power(row) => {
                 match row {
-                    hub::PowerRow::Lock => log::info!("The login screen isn't made yet"),
+                    hub::PowerRow::Lock => self.action = Some(BarAction::Lock),
                     hub::PowerRow::RestartSonamu => self.action = Some(BarAction::RestartSonamu),
                     hub::PowerRow::Machine(power) => power.run(),
                 }

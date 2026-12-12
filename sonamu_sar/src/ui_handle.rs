@@ -94,7 +94,7 @@ impl UIHandle {
                     return;
                 };
                 match notification {
-                    DisplayNotification::Presented => runner.smithay_state.frame_presented(),
+                    DisplayNotification::Presented => runner.frame_presented(),
                     DisplayNotification::Info(info) => {
                         runner.smithay_state.set_display_info(info);
                         // the scale changes the logical size of the layer surfaces

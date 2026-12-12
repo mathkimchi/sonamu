@@ -86,6 +86,10 @@ pub struct AppletRunner {
     bar_surface: UITree,
     root_damaged: bool,
     bar_damaged: bool,
+    /// Set while `lock_command` runs, so asking again doesn't start another
+    locker_running: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    /// Told once locked, so logind lets the machine sleep (`logind::watch`)
+    logind_locked: Option<std::sync::mpsc::Sender<()>>,
 }
 impl AppletRunner {
     fn new(
@@ -146,6 +150,8 @@ impl AppletRunner {
             bar_surface: UITree::leaf(UIElement::Nothing),
             root_damaged: true,
             bar_damaged: true,
+            locker_running: std::sync::Arc::default(),
+            logind_locked: None,
         }
     }
 
@@ -229,6 +235,18 @@ impl AppletRunner {
         );
         if let Some(msg_socket) = msg_socket {
             msg_socket.insert(&event_loop.handle());
+        }
+        if on_tty {
+            let (lock, lock_requests) = calloop::channel::channel();
+            event_loop
+                .handle()
+                .insert_source(lock_requests, |event, (), runner| {
+                    if let calloop::channel::Event::Msg(()) = event {
+                        runner.lock_session();
+                    }
+                })
+                .unwrap();
+            runner.logind_locked = Some(crate::logind::watch(lock));
         }
         runner.sync_displays();
         runner.follow_wallpaper(&event_loop.handle());
@@ -369,6 +387,43 @@ impl AppletRunner {
         }
     }
 
+    /// Runs `lock_command` (#180), unless locked or it's running; the locker locks through ext-session-lock
+    pub(crate) fn lock_session(&mut self) {
+        use std::sync::atomic::Ordering;
+        if self.smithay_state.is_locked() {
+            self.session_locked();
+            return;
+        }
+        if self.locker_running.swap(true, Ordering::Relaxed) {
+            return;
+        }
+        let command = sonamu_common::settings::get().lock_command.clone();
+        let spawned = sonamu_common::connect_wl_client(
+            std::process::Command::new("sh").arg("-c").arg(&command),
+        )
+        .spawn();
+        match spawned {
+            Ok(mut child) => {
+                let running = self.locker_running.clone();
+                std::thread::spawn(move || {
+                    let _ = child.wait();
+                    running.store(false, Ordering::Relaxed);
+                });
+            }
+            Err(err) => {
+                self.locker_running.store(false, Ordering::Relaxed);
+                eprintln!("Failed to run {command:?}: {err}");
+            }
+        }
+    }
+
+    /// The screens are locked (a lock confirmed, or already locked)
+    pub(crate) fn session_locked(&self) {
+        if let Some(logind) = &self.logind_locked {
+            let _ = logind.send(());
+        }
+    }
+
     /// Tells the root its size (the whole window), and the screens in it
     pub(crate) fn send_content_size(&mut self) {
         self.root_client
@@ -409,6 +464,7 @@ impl AppletRunner {
         self.smithay_state.sync_outputs(&self.screen_names);
         self.smithay_state.arrange_layers();
         self.smithay_state.resize_fullscreen();
+        self.smithay_state.configure_lock_surfaces();
     }
 
     /// Tells the bar the screens' areas less their outputs' layer surfaces' exclusive zones;
@@ -471,6 +527,7 @@ impl AppletRunner {
             }
             BarRequest::Open(open) => self.root_client.send_event(StandardEvent::Open(open)),
             BarRequest::SetBrightness(level) => self.set_main_brightness(level),
+            BarRequest::Lock => self.lock_session(),
             BarRequest::Restart => {
                 self.restart = true;
                 // the root saves the session, then quits
@@ -608,6 +665,11 @@ impl AppletRunner {
             self.update_screens();
             self.send_content_size();
             self.needs_redraw = true;
+            return;
+        }
+
+        if self.smithay_state.is_locked() {
+            self.locked_input(&event);
             return;
         }
 
@@ -829,6 +891,7 @@ impl AppletRunner {
         self.profile.add_since("fill", fill);
         scene.cursor_scale = self.magnification;
         self.ui_handle.set_ui_content(scene);
+        self.smithay_state.lock_drawn();
         self.profile.add_since("redraw", start);
         self.profile.frame_done();
         let screens = self.smithay_state.capture_screens();
@@ -839,6 +902,11 @@ impl AppletRunner {
 
     /// Everything drawn, with `root` and `bar` as the root's and the bar's trees
     fn content(&mut self, root: UITree, bar: UITree) -> UITree {
+        if self.smithay_state.is_locked() {
+            return self
+                .smithay_state
+                .lock_elements(&self.ui_handle.device, &self.ui_handle.queue);
+        }
         // background and bottom layers, the root's content in the area left by the exclusive zones
         // (or a fullscreen toplevel over the whole window instead of them),
         // then top (unless fullscreen) and overlay layers, floating toplevels, then what's plucked

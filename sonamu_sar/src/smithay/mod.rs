@@ -4,6 +4,7 @@ mod floating;
 mod layer_shell;
 mod output_management;
 mod outputs;
+mod session_lock;
 
 pub(crate) use outputs::area_contains;
 
@@ -165,6 +166,7 @@ pub struct SmithayState {
     capture: capture::CaptureState,
     /// wlr-output-management (#158)
     pub(crate) output_management: output_management::OutputManagementState,
+    session_lock: session_lock::SessionLock,
     dmabuf: dmabuf::DmabufImport,
     /// For waiting on clients' GPU work before applying their commits, and timers
     event_handle: LoopHandle<'static, AppletRunner>,
@@ -499,6 +501,7 @@ impl SmithayState {
             .map(|(_, surface)| surface)
             .chain(self.layer_surfaces.iter().map(LayerSurface::wl_surface))
             .chain(self.floating_roots())
+            .chain(self.lock_roots())
         {
             send_frames_surface_tree(root, &presentation);
             for (popup, _) in PopupManager::popups_for_surface(root) {
@@ -798,6 +801,7 @@ impl SmithayState {
         let pointer_gestures_state = PointerGesturesState::new::<AppletRunner>(&display_handle);
         let capture = capture::CaptureState::new(&display_handle);
         let output_management = output_management::OutputManagementState::new(&display_handle);
+        let session_lock = session_lock::SessionLock::new(&display_handle);
         let clock = Clock::<Monotonic>::new();
         let presentation_state =
             PresentationState::new::<AppletRunner>(&display_handle, clock.id() as u32);
@@ -837,6 +841,7 @@ impl SmithayState {
             _pointer_gestures_state: pointer_gestures_state,
             capture,
             output_management,
+            session_lock,
             dmabuf: dmabuf::DmabufImport::default(),
             event_handle: event_handle.clone(),
             pointer_focus: None,
@@ -2264,6 +2269,10 @@ impl AppletRunner {
     /// Follows Sonamu focus; `None` (or a stale id) clears keyboard focus
     pub(crate) fn focus_wl_keyboard(&mut self, surface_id: Option<WlSurfaceId>) {
         self.smithay_state.wl_target = surface_id;
+        if self.smithay_state.is_locked() {
+            self.focus_lock_surface();
+            return;
+        }
         // Sonamu focus left the fullscreen tile (eg traversing, so the treeview shows),
         // other than by the pointer going to another screen (#60)
         if self.smithay_state.fullscreen().is_some()
@@ -2309,6 +2318,10 @@ impl AppletRunner {
     /// Focuses the toplevel, unless it or one of its popups already is
     /// (moving focus off a popup would end its grab)
     fn focus_wl_keyboard_on(&mut self, toplevel: WlSurface) {
+        if self.smithay_state.is_locked() {
+            self.focus_lock_surface();
+            return;
+        }
         let toplevel = self.smithay_state.keyboard_layer().unwrap_or(toplevel);
         let keyboard = self.smithay_state.seat.get_keyboard().unwrap();
         let focus_in_toplevel = keyboard.current_focus().is_some_and(|focus| {

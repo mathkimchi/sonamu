@@ -61,7 +61,7 @@ impl Section {
 /// A row of the Power section
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum PowerRow {
-    /// A placeholder for the login screen
+    /// Runs `lock_command` (through the runner)
     Lock,
     /// Quits, saving the session, and starts again
     RestartSonamu,

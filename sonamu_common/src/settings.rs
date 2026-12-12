@@ -107,6 +107,9 @@ pub struct Settings {
     pub restore_programs: Vec<RestoreProgram>,
     /// Shell commands run once when Sonamu starts (eg `dms run`)
     pub startup: Vec<String>,
+    /// Shell command of the screen locker (an ext-session-lock client), run by the hub's Power › Lock, `loginctl
+    /// lock-session` and before sleep
+    pub lock_command: String,
     /// Environment variables for the programs Sonamu starts (eg `DISPLAY` for xwayland-satellite)
     pub env: IndexMap<String, String>,
     /// Where monitors go (#158), by `"Make Model Serial"` or connector (eg `DP-1`), like niri
