@@ -70,17 +70,21 @@ const MAX_LEN: i32 = 1 << 24;
 
 /// The state with its lengths within `MAX_LEN`
 fn bounded(mut state: LayerSurfaceCachedState) -> LayerSurfaceCachedState {
-    let bound = |len: &mut i32| *len = (*len).clamp(-MAX_LEN, MAX_LEN);
+    // smithay casts the size from a `u32`, so a negative one is a huge one
+    for len in [&mut state.size.w, &mut state.size.h] {
+        *len = len
+            .cast_unsigned()
+            .min(MAX_LEN.cast_unsigned())
+            .cast_signed();
+    }
     let margin = &mut state.margin;
     for len in [
-        &mut state.size.w,
-        &mut state.size.h,
         &mut margin.top,
         &mut margin.bottom,
         &mut margin.left,
         &mut margin.right,
     ] {
-        bound(len);
+        *len = (*len).clamp(-MAX_LEN, MAX_LEN);
     }
     state
 }

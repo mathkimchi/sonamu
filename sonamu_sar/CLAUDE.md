@@ -6,7 +6,8 @@ Runner-only unless noted; the tree doesn't know about these.
 
 - Scale: only wl clients are scaled; Sonamu's UI is physical px. Logical space = physical / scale. Display info comes from the UI thread as `DisplayNotification::Info`.
 - Keyboard focus follows Sonamu focus: the root sends `StandardRequest::WlKeyboardFocus(Option<WlSurfaceId>)` after each batch (`StandardApplet::focused_wl_surface`). Clipboard, IME, pointer locks follow. Only the focused toplevel is `Activated`.
-- Toplevels register on map (first buffer, `register_toplevel`), so app id and fixed size are known.
+- Toplevels register on map (first buffer, `register_toplevel`), so app id and fixed size are known. Registered = has a `wl_event_queues` entry. One that unmaps (null buffer) gets an initial configure again on its next commit (`configure_remapped`).
+- Clients are untrusted: a buffer larger than the GPU's textures isn't drawn (`destination`); layer surfaces' sizes, margins and zones are bounded (`layer_shell::bounded`), and a zone only shrinks its screen's usable area.
 - Window geometry is the tile (#55, like niri): drawn at `-window_geometry.loc`, `Tiled*` states, clipped to geometry.
 - Event times are CLOCK_MONOTONIC ms (`now_input_time`; libinput's own for its events): Firefox's pan gestures rely on it. Touchpad scroll stop → `wl_pointer.axis_stop`.
 - IME text and relative motion are `DisplayNotification`s, not `UIEvent`s (`UIEvent` must stay `Copy`).
