@@ -774,9 +774,12 @@ mod tests {
         session::{SavedApplet, SavedTree},
         shared_state::SharedState,
     };
+    use sonamu_common::utils::tree::world_tree::Step;
     use sonamu_ui::ui_element::UITree;
     use std::{
+        cell::RefCell,
         collections::BTreeMap,
+        rc::Rc,
         sync::{Arc, RwLock},
     };
 
@@ -794,6 +797,14 @@ mod tests {
 
     /// A holder of a container with three tabs
     fn three_tabs() -> (calloop::EventLoop<'static, ()>, NodeHolder, [NodeId; 3]) {
+        three_tabs_sending(Box::new(|_| {}), false)
+    }
+
+    /// `three_tabs`, as the root's or a `group`'s, whose requests to its node go to `send`
+    fn three_tabs_sending(
+        send: Box<dyn Fn(StandardRequest)>,
+        group: bool,
+    ) -> (calloop::EventLoop<'static, ()>, NodeHolder, [NodeId; 3]) {
         let event_loop = calloop::EventLoop::<()>::try_new().unwrap();
         let spawners = Arc::new(RwLock::new(BTreeMap::new()));
         let (spawn_client, attach_client) =
@@ -804,7 +815,7 @@ mod tests {
             ..SavedTree::default()
         };
         let tree = NodeTree::restore(saved, spawn_client, attach_client, world);
-        let holder = NodeHolder::new(tree, Box::new(|_| {}), false, spawners);
+        let holder = NodeHolder::new(tree, send, group, spawners);
         let &[a, b, c] = holder.tree.children(holder.tree.root()) else {
             panic!("three tabs");
         };
@@ -961,5 +972,49 @@ mod tests {
         holder.handle_node_request(a, NodeRequest::OpenSibling(open_tab()));
         assert_eq!(holder.tree.children(b).len(), 3);
         holder.tree.check_invariants();
+    }
+    /// A drop aimed among the inner children of a node that has no applet (any more), or under a node that is
+    /// gone, is the last child of where it lands: its position was for another list
+    #[test]
+    fn place_that_cant_go_where_aimed_appends() {
+        let (_event_loop, mut holder, [a, b, c]) = three_tabs();
+        let root = holder.tree.root();
+        let position = SpawnPosition::InsertInner { child_index: 0 };
+        holder.start_place(
+            Some(&WorldTreePath::root()),
+            position,
+            DetachedTree::default(),
+        );
+        let gone = WorldTreePath(vec![Step::Child(9)]);
+        let position = SpawnPosition::InsertChild { child_index: 1 };
+        holder.start_place(Some(&gone), position, DetachedTree::default());
+        assert_eq!(holder.tree.children(root)[..3], [a, b, c]);
+        assert_eq!(holder.tree.children(root).len(), 5);
+        holder.tree.check_invariants();
+    }
+
+    /// Only changes of the focused wl surface are told, unless the holder's node may be another
+    #[test]
+    fn wl_focus_is_told_again_when_asked() {
+        let told = Rc::new(RefCell::new(Vec::new()));
+        let send = {
+            let told = Rc::clone(&told);
+            Box::new(move |request| {
+                if let StandardRequest::WlKeyboardFocus(surface) = request {
+                    told.borrow_mut().push(surface);
+                }
+            })
+        };
+        let (_event_loop, mut holder, [a, ..]) = three_tabs_sending(send, true);
+        let surface = Some(WlSurfaceId::from_u64(7));
+        holder.handle_node_request(a, StandardRequest::WlKeyboardFocus(surface).into());
+        holder.tree.focus(a, true);
+        holder.update_wl_focus();
+        holder.update_wl_focus();
+        assert_eq!(*told.borrow(), [surface]);
+        holder.retell_wl_focus();
+        holder.update_wl_focus();
+        holder.update_wl_focus();
+        assert_eq!(*told.borrow(), [surface, surface]);
     }
 }

@@ -808,3 +808,72 @@ impl Drop for LinkView {
         let _ = self.host.to_host.send(ToHost::Detach(self.id));
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A host without a project, for what it does with its views
+    fn host() -> (EventLoop<'static, Host>, Host) {
+        let event_loop = EventLoop::try_new().unwrap();
+        let host = Host {
+            id: ProjectId::ROOT,
+            project: None,
+            views: Vec::new(),
+            active: None,
+            sent: None,
+            unread: [false; 2],
+            links: Arc::default(),
+            unload_timer: None,
+            signal: event_loop.get_signal(),
+            loop_handle: event_loop.handle(),
+        };
+        (event_loop, host)
+    }
+
+    /// Attaches a view with this many screens
+    fn attach(host: &mut Host, view: ViewId, screens: usize) -> mpsc::Receiver<ToView> {
+        let (to_view, from_host) = mpsc::channel();
+        let (waker, _woken) = calloop::channel::channel();
+        host.handle(ToHost::Attach {
+            view,
+            to_view,
+            waker: AppletWaker(waker),
+        });
+        host.handle(ToHost::Sizes {
+            view,
+            sizes: vec![None; screens],
+            active: 0,
+        });
+        from_host
+    }
+
+    /// Each view's screens are a range of the project's, in link order; a screen past a view's own isn't the
+    /// next view's
+    #[test]
+    fn views_screens_are_their_own() {
+        let (_event_loop, mut host) = host();
+        let _first = attach(&mut host, 1, 1);
+        let second = attach(&mut host, 2, 2);
+        assert!(matches!(second.try_iter().last(), Some(ToView::Offset(1))));
+        let on = |screen| {
+            let motion = MouseEvent {
+                position: [0.0; 2],
+                kind: MouseEventKind::Motion,
+                time_msec: None,
+            };
+            StandardEvent::ScreenMouse(screen, motion)
+        };
+        assert!(matches!(
+            host.on_project_screens(2, on(1)),
+            Some(StandardEvent::ScreenMouse(2, _))
+        ));
+        // the active view's active screen is the project's
+        assert!(matches!(
+            host.on_project_screens(1, on(0)),
+            Some(StandardEvent::UIEvent(UIEvent::Mouse(_)))
+        ));
+        assert!(host.on_project_screens(1, on(1)).is_none());
+        assert!(host.on_project_screens(3, on(0)).is_none());
+    }
+}
