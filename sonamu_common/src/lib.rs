@@ -105,20 +105,27 @@ pub fn spawn_reaped(command: &mut std::process::Command) -> std::io::Result<()> 
 mod tests {
     use super::*;
 
-    /// A new capture before the old one's dropped (eg recording another bind) keeps capturing
+    /// One test, since captures are global: a new capture before the old one's dropped (eg recording another bind)
+    /// keeps capturing, and one ended by `end_capture` (focus left its applet) doesn't end a newer one when it drops
     #[test]
-    fn overlapping_captures() {
+    fn captures() {
+        drop(Capture::start());
+        assert!(!capturing());
+
         let first = Capture::start();
         let second = Capture::start();
         drop(first);
         assert!(capturing());
         drop(second);
         assert!(!capturing());
-    }
 
-    #[test]
-    fn capture_ends_on_drop() {
-        drop(Capture::start());
+        let ended = Capture::start();
+        end_capture();
+        assert!(!capturing());
+        let newer = Capture::start();
+        drop(ended);
+        assert!(capturing());
+        drop(newer);
         assert!(!capturing());
     }
 }
