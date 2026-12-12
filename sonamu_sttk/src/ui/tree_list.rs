@@ -9,7 +9,7 @@ use sonamu_common::settings;
 use sonamu_ui::{
     color::Color,
     text::Span,
-    ui_element::{Length, Style, UIElement, UITree, font_size},
+    ui_element::{Image, Length, Style, UIElement, UITree, font_size},
     ui_event::{BTN_LEFT, KeySymbol, MouseEvent, MouseEventKind},
 };
 
@@ -36,6 +36,8 @@ pub struct TreeRow<Id> {
     pub lead: String,
     /// Icon and label
     pub text: String,
+    /// Drawn before its text, in place of a Nerd Font icon (eg an app's)
+    pub icon: Option<Image>,
     /// Else the palette's text color
     pub color: Option<Color>,
     /// `Some(collapsed)` if it has children
@@ -59,6 +61,7 @@ impl<Id> TreeRow<Id> {
             depth,
             lead: String::new(),
             text: text.into(),
+            icon: None,
             color: None,
             expander: None,
             dim: false,
@@ -521,14 +524,27 @@ impl<Id: Clone + PartialEq> TreeList<Id> {
                     None => with_opacity(palette.fg),
                 };
                 let left = text_left(row.depth);
-                let spans = row_spans(row, color);
-                let text_end = left
-                    + spans
-                        .iter()
-                        .map(|span| super::text_width(&span.text))
-                        .sum::<f32>();
+                let [head, text] = row_spans(row, color);
+                let head_end = left + super::text_width(&head.text);
                 let right = area.width - row.cut;
-                parts.push(layout.text(super::styled(spans), left, right));
+                let text_end = match &row.icon {
+                    None => {
+                        let text_end = head_end + super::text_width(&text.text);
+                        parts.push(layout.text(super::styled([head, text]), left, right));
+                        text_end
+                    }
+                    // apart, to leave the image its place
+                    Some(image) => {
+                        let text_left = head_end + super::ICON_COLUMNS as f32 * super::char_width();
+                        let text_end = text_left + super::text_width(&text.text);
+                        parts.push(layout.text(super::styled([head]), left, right));
+                        if text_left <= right {
+                            parts.push(super::icon(image.clone(), [head_end, layout.text_top()]));
+                        }
+                        parts.push(layout.text(super::styled([text]), text_left, right));
+                        text_end
+                    }
+                };
                 if let Some((mark, mark_color)) = &row.mark {
                     let mark_left = text_end + super::char_width();
                     parts.push(layout.text(

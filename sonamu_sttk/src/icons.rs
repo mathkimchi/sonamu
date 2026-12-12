@@ -1,5 +1,5 @@
-//! Freedesktop icons by name (or path), loaded on a thread: the GTK icon theme (and what it inherits), then
-//! hicolor, then pixmaps; PNG, or SVG rasterized with resvg
+//! Freedesktop icons by name (or path), or a wl client's by its app id, loaded on a thread: the GTK icon theme (and
+//! what it inherits), then hicolor, then pixmaps; PNG, or SVG rasterized with resvg
 
 use sonamu_ui::ui_element::Image;
 use std::{
@@ -7,7 +7,7 @@ use std::{
     env, fs,
     path::{Path, PathBuf},
     sync::{
-        Arc, Mutex,
+        Arc, LazyLock, Mutex,
         mpsc::{self, Sender},
     },
     thread,
@@ -16,28 +16,40 @@ use std::{
 /// Rasterized at this many px square (drawn smaller)
 const SIZE: u32 = 48;
 
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+enum Key {
+    /// An icon name or path
+    Name(String),
+    /// A wl client's app id: its `.desktop` file's icon, else the icon named like it
+    App(String),
+}
+
 /// Loaded icons, by name; requests go to the loading thread
 pub struct Icons {
     /// `None`: there is none
-    loaded: Arc<Mutex<HashMap<String, Option<Image>>>>,
-    requested: Mutex<HashSet<String>>,
-    requests: Sender<String>,
+    loaded: Arc<Mutex<HashMap<Key, Option<Image>>>>,
+    requested: Mutex<HashSet<Key>>,
+    requests: Sender<Key>,
 }
 
 impl Icons {
     /// `changed` is called after each load
     pub fn start(changed: Arc<dyn Fn() + Send + Sync>) -> Self {
         let loaded = Arc::new(Mutex::new(HashMap::new()));
-        let (requests, receiver) = mpsc::channel::<String>();
+        let (requests, receiver) = mpsc::channel::<Key>();
         {
             let loaded = Arc::clone(&loaded);
             thread::spawn(move || {
                 // built on the first request
                 let mut index = None;
-                for name in receiver {
+                for key in receiver {
                     let index = index.get_or_insert_with(Index::build);
-                    let image = index.find(&name).and_then(|path| load(&path));
-                    loaded.lock().unwrap().insert(name, image);
+                    let path = match &key {
+                        Key::Name(name) => index.find(name),
+                        Key::App(app_id) => index.find_app(app_id),
+                    };
+                    let image = path.and_then(|path| load(&path));
+                    loaded.lock().unwrap().insert(key, image);
                     changed();
                 }
             });
@@ -51,22 +63,54 @@ impl Icons {
 
     /// The icon if it's loaded; else asks for it (and is called back once it is)
     pub fn get(&self, name: &str) -> Option<Image> {
-        if name.is_empty() {
+        self.lookup(Key::Name(name.to_string()))
+    }
+
+    /// The wl client's icon if it's loaded; else asks for it (and is called back once it is)
+    pub fn get_app(&self, app_id: &str) -> Option<Image> {
+        self.lookup(Key::App(app_id.to_string()))
+    }
+
+    fn lookup(&self, key: Key) -> Option<Image> {
+        if matches!(&key, Key::Name(name) | Key::App(name) if name.is_empty()) {
             return None;
         }
-        if let Some(image) = self.loaded.lock().unwrap().get(name) {
+        if let Some(image) = self.loaded.lock().unwrap().get(&key) {
             return image.clone();
         }
-        if self.requested.lock().unwrap().insert(name.to_string()) {
-            let _ = self.requests.send(name.to_string());
+        if self.requested.lock().unwrap().insert(key.clone()) {
+            let _ = self.requests.send(key);
         }
         None
     }
 }
 
-/// Every icon file of the themes, by name, best first
+/// Called after each load of `apps`; dropped once it returns `false`
+type Listener = Box<dyn Fn() -> bool + Send>;
+static LISTENERS: Mutex<Vec<Listener>> = Mutex::new(Vec::new());
+
+/// Wl clients' icons, shared by the world's threads (the root's, groups'), which `listen` for loads
+pub fn apps() -> &'static Icons {
+    static APPS: LazyLock<Icons> = LazyLock::new(|| {
+        Icons::start(Arc::new(|| {
+            LISTENERS.lock().unwrap().retain(|listener| listener());
+        }))
+    });
+    &APPS
+}
+
+/// Calls `listener` after each load of `apps` until it returns `false` (eg its thread ended)
+pub fn listen(listener: impl Fn() -> bool + Send + 'static) {
+    LISTENERS.lock().unwrap().push(Box::new(listener));
+}
+
+/// Every icon file of the themes, by name, best first; apps' icon names by desktop id and by window class
 struct Index {
     icons: HashMap<String, PathBuf>,
+    /// Lowercase desktop ids (file stems)
+    app_ids: HashMap<String, String>,
+    /// Lowercase `StartupWMClass`es
+    app_classes: HashMap<String, String>,
 }
 
 impl Index {
@@ -120,11 +164,40 @@ impl Index {
                 }
             });
         }
+        let (mut app_ids, mut app_classes) = (HashMap::new(), HashMap::new());
+        // earlier data dirs win
+        for dir in &data_dirs {
+            let Ok(entries) = fs::read_dir(dir.join("applications")) else {
+                continue;
+            };
+            for path in entries.flatten().map(|entry| entry.path()) {
+                let Some(id) = path
+                    .file_name()
+                    .and_then(|name| name.to_str()?.strip_suffix(".desktop"))
+                else {
+                    continue;
+                };
+                let Some((icon, class)) = fs::read_to_string(&path).ok().and_then(|text| {
+                    let (icon, class) = desktop_icon(&text);
+                    Some((icon?, class))
+                }) else {
+                    continue;
+                };
+                if let Some(class) = class {
+                    app_classes
+                        .entry(class.to_lowercase())
+                        .or_insert(icon.clone());
+                }
+                app_ids.entry(id.to_lowercase()).or_insert(icon);
+            }
+        }
         Self {
             icons: icons
                 .into_iter()
                 .map(|(name, (_, _, path))| (name, path))
                 .collect(),
+            app_ids,
+            app_classes,
         }
     }
 
@@ -135,6 +208,39 @@ impl Index {
         }
         self.icons.get(name).cloned()
     }
+
+    /// The icon of the `.desktop` file named like `app_id` or with it as its window class, else the icon named
+    /// like it (never a path: the client chose it)
+    fn find_app(&self, app_id: &str) -> Option<PathBuf> {
+        let app_id = app_id.to_lowercase();
+        match self
+            .app_ids
+            .get(&app_id)
+            .or_else(|| self.app_classes.get(&app_id))
+        {
+            Some(icon) => self.find(icon),
+            None => self.icons.get(&app_id).cloned(),
+        }
+    }
+}
+
+/// A `.desktop` file's `Icon` and `StartupWMClass`
+fn desktop_icon(text: &str) -> (Option<String>, Option<String>) {
+    let (mut icon, mut class) = (None, None);
+    let mut in_entry = false;
+    for line in text.lines().map(str::trim) {
+        if line.starts_with('[') {
+            in_entry = line == "[Desktop Entry]";
+        } else if in_entry && let Some((key, value)) = line.split_once('=') {
+            let value = Some(value.trim().to_string()).filter(|value| !value.is_empty());
+            match key.trim() {
+                "Icon" => icon = value,
+                "StartupWMClass" => class = value,
+                _ => {}
+            }
+        }
+    }
+    (icon, class)
 }
 
 /// An icon file's name and how far its size is from `SIZE` (scalable: 1, nearly the best)

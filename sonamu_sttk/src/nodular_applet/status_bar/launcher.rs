@@ -4,10 +4,9 @@
 use super::{
     Lines,
     desktop::{self, App},
-    icons::Icons,
     widgets::{Button, Cell, ScrollList, label_color},
 };
-use crate::{command_hub::program_command, standard_keybinds::terminal, ui};
+use crate::{command_hub::program_command, icons::Icons, standard_keybinds::terminal, ui};
 use sonamu_common::settings::Settings;
 use sonamu_ui::{ui_element::UITree, ui_event::KeySymbol};
 

@@ -94,6 +94,11 @@ pub trait StandardApplet {
         Vec::new()
     }
 
+    /// Paths of its inner tree drawn with an app's icon (`Treeview::app_icons`)
+    fn treeview_app_icons(&self) -> Vec<(WorldTreePath, String)> {
+        Vec::new()
+    }
+
     /// Where going in (4 fingers down) goes from its focus, in its inner tree (`Treeview::zoom_focus`, #145)
     fn zoom_focus(&self) -> Option<WorldTreePath> {
         None
@@ -707,6 +712,7 @@ impl RawClientInitializer<NodeRequest> for AppletClient {
                         zoom_focus: state.applet.zoom_focus(),
                         colors: state.applet.treeview_colors(),
                         links: state.applet.treeview_links(),
+                        app_icons: state.applet.treeview_app_icons(),
                     },
                     &state.request_sender,
                 );

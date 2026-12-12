@@ -7,7 +7,9 @@ use sonamu_ui::{
     color::Color,
     display_units::DisplayContainerSize,
     text::Span,
-    ui_element::{CharGrid, Length, Style, UIElement, UITree, cell_height, cell_width, font_size},
+    ui_element::{
+        CharGrid, Image, Length, Style, UIElement, UITree, cell_height, cell_width, font_size,
+    },
 };
 
 pub mod color_picker;
@@ -147,6 +149,19 @@ pub fn columns(text: &str) -> usize {
 /// The width of `text` in the monospace font (at least)
 pub fn text_width(text: &str) -> f32 {
     columns(text) as f32 * char_width()
+}
+
+/// Columns a Nerd Font icon and the space after it take (`icon` takes them too)
+pub const ICON_COLUMNS: usize = 3;
+
+/// `image` (eg an app's icon) in place of a Nerd Font icon: a `font_size()` square centered in its 2 columns, from
+/// `[left, top]` (a line of text's)
+pub fn icon(image: Image, [left, top]: [f32; 2]) -> UITree {
+    let size = font_size();
+    UITree::leaf_styled(
+        UIElement::Image(image),
+        Style::absolute([left + char_width() - size / 2.0, top], [size, size]),
+    )
 }
 
 /// A vertical list of equal rows from `top`, the first `scroll` of them scrolled away.

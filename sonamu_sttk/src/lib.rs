@@ -3,6 +3,7 @@
 
 pub mod command_hub;
 pub mod creatable_applet;
+pub mod icons;
 pub mod man_page;
 pub mod nodular_applet;
 pub mod project_store;

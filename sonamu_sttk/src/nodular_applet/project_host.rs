@@ -679,6 +679,10 @@ impl StandardApplet for LinkView {
         self.published.links.clone()
     }
 
+    fn treeview_app_icons(&self) -> Vec<(WorldTreePath, String)> {
+        self.published.app_icons.clone()
+    }
+
     fn zoom_focus(&self) -> Option<WorldTreePath> {
         self.published.zoom_focus.clone()
     }

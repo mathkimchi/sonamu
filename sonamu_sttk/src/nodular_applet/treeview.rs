@@ -2,11 +2,14 @@
 //!
 //! Rows are placed at a fixed height, so the root can hit-test them itself.
 
-use super::node_tree::INACTIVE_MARK;
-use crate::ui::{
-    self, BTN_LEFT, BTN_RIGHT, INDENT, PAD, Rows, rect, row_height,
-    tree_list::{self, DropZone, TreeArea, TreeList, TreeRow},
-    with_opacity,
+use super::node_tree::{INACTIVE_MARK, without_generic_icon};
+use crate::{
+    icons,
+    ui::{
+        self, BTN_LEFT, BTN_RIGHT, INDENT, PAD, Rows, rect, row_height,
+        tree_list::{self, DropZone, TreeArea, TreeList, TreeRow},
+        with_opacity,
+    },
 };
 use sonamu_common::{
     sap::packets::{NewApplet, NodeAction, SpawnPosition},
@@ -51,6 +54,8 @@ pub struct TreeviewRow {
     pub color: Option<Color>,
     /// A link to a stored project (`Treeview::links`, #112): underlined
     pub link: bool,
+    /// A wl client's app id, whose icon is drawn in place of its generic one (`Treeview::app_icons`, #181)
+    pub app_icon: Option<String>,
     /// Has a close button (shown while hovered): not the root, nor a `‹` row
     closable: bool,
     /// The `‹` row: the view root's parent
@@ -80,6 +85,7 @@ pub fn treeview_rows(
                 label: format!("‹ {label}"),
                 color: None,
                 link: false,
+                app_icon: None,
                 closable: false,
                 up: true,
             },
@@ -118,6 +124,7 @@ fn push_rows(
             label: value.get_root_value().clone(),
             color: None,
             link: false,
+            app_icon: None,
             closable,
             up: false,
         });
@@ -810,8 +817,14 @@ fn list_rows(
                 Some(label) => (INACTIVE_MARK.to_string(), label),
                 None => (String::new(), label),
             };
+            let icon = (row.app_icon.as_deref()).and_then(|app_id| icons::apps().get_app(app_id));
+            let label = match icon {
+                Some(_) => without_generic_icon(label),
+                None => label,
+            };
             TreeRow {
                 lead,
+                icon,
                 color: row.color,
                 expander,
                 dim: is_inactive(row) || dragged == Some(&row.path),
@@ -873,6 +886,7 @@ mod tests {
             label: format!("row {index}"),
             color: None,
             link: false,
+            app_icon: None,
             closable: true,
             up: false,
         }

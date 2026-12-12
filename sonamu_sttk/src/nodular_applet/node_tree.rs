@@ -1,5 +1,6 @@
 use crate::{
     creatable_applet::CreatableNodularApplet,
+    icons,
     nodular_applet::{
         NodeRequest, NodularAppletInitializer,
         group_applet::GroupApplet,
@@ -36,7 +37,7 @@ use sonamu_ui::{
     color::Color,
     display_units::{DisplayContainerSize, ToPx},
     text::Span,
-    ui_element::{Style, UIElement, UITree, font_size},
+    ui_element::{Image, Style, UIElement, UITree, font_size},
     ui_event::{KeySymbol, MouseEvent, MouseEventKind, PinchPhase, UIEvent},
 };
 use std::{
@@ -1724,6 +1725,12 @@ impl NodeTree {
             .map_or_else(|| label.clone(), |icon| format!("{icon} {label}"))
     }
 
+    /// Its app's icon, drawn in place of its `GENERIC_ICON` (`app_icon`), once loaded
+    fn app_image(&self, id: NodeId) -> Option<Image> {
+        let main = self.nodes[id].main.as_ref()?;
+        icons::apps().get_app(app_icon(main.get_treeview().saved.as_ref())?)
+    }
+
     /// Its title's color: a group's own (#76) or a link's project's (`Treeview::colors` at its root), else the
     /// palette's
     fn title_color(&self, id: NodeId) -> Color {
@@ -3320,6 +3327,40 @@ impl NodeTree {
         })
     }
 
+    /// Above the pane once zoomed out, unscaled: its node's title, its app's icon in place of the generic one
+    fn zoom_title(&self, pane: &Pane, scale: f32) -> impl Iterator<Item = UITree> + use<> {
+        // apart from their neighbours'
+        const INSET: f32 = 4.0;
+        let [x, y, width, _] = pane.rect.map(|value| value as f32 * scale);
+        let top = y - f32::midpoint(ui::row_height(), font_size());
+        let image = self.app_image(pane.node);
+        let title = self.title(pane.node);
+        let (title, left) = match image {
+            Some(_) => (
+                without_generic_icon(&title).to_string(),
+                ui::ICON_COLUMNS as f32 * ui::char_width(),
+            ),
+            None => (title, 0.0),
+        };
+        let title = Span::new(title, self.title_color(pane.node));
+        let text = UITree::leaf_styled(
+            ui::styled([if self.is_link(pane.node) {
+                title.underlined()
+            } else {
+                title
+            }]),
+            Style::absolute(
+                [x + INSET + left, top],
+                [(width - 2.0 * INSET - left).max(0.0), font_size()],
+            ),
+        );
+        image
+            .filter(|_| width - 2.0 * INSET >= left)
+            .map(|image| ui::icon(image, [x + INSET, top]))
+            .into_iter()
+            .chain([text])
+    }
+
     /// The zoom-out view (#145) fitted in `size`: the swipe space drawn small. A row per node down the focused node's
     /// remembered chain (ancestors above), each the view focus there gives with all its strip's siblings, centered
     /// on that view; the focused node's remembered child is in the middle, a thin box around the views' column.
@@ -3337,32 +3378,11 @@ impl NodeTree {
         };
         let settings = settings::get();
         let border = settings.border.unfocused;
-        // above each pane once zoomed out, unscaled, apart from their neighbours'
-        const INSET: f32 = 4.0;
         const DROP_LINE: f32 = 3.0;
         let titles = self
             .zoom_progress()
             .is_none()
-            .then(|| {
-                panes.iter().map(|pane| {
-                    let [x, y, width, _] = pane.rect.map(|value| value as f32 * scale);
-                    UITree::leaf_styled(
-                        {
-                            let title =
-                                Span::new(self.title(pane.node), self.title_color(pane.node));
-                            ui::styled([if self.is_link(pane.node) {
-                                title.underlined()
-                            } else {
-                                title
-                            }])
-                        },
-                        Style::absolute(
-                            [x + INSET, y - f32::midpoint(ui::row_height(), font_size())],
-                            [(width - 2.0 * INSET).max(0.0), font_size()],
-                        ),
-                    )
-                })
-            })
+            .then(|| panes.iter().flat_map(|pane| self.zoom_title(pane, scale)))
             .into_iter()
             .flatten();
         // a drag's drop: a line on the side of the pane it goes to
@@ -3997,6 +4017,25 @@ impl NodeTree {
         links
     }
 
+    /// Paths drawn with an app's icon (`Treeview::app_icons`): its own wl clients', and its applets'
+    pub fn treeview_app_icons(&self) -> Vec<(WorldTreePath, String)> {
+        let mut icons = Vec::new();
+        for (id, node) in &self.nodes {
+            let (Some(main), Some(path)) = (&node.main, self.path_of(id)) else {
+                continue;
+            };
+            let published = main.get_treeview();
+            if let Some(app_id) = app_icon(published.saved.as_ref()) {
+                icons.push((WorldTreePath::from_tree_path(&path), app_id.to_string()));
+            }
+            icons.extend(
+                (published.app_icons.iter())
+                    .map(|(inner, app_id)| (WorldTreePath::join(&path, inner), app_id.clone())),
+            );
+        }
+        icons
+    }
+
     /// Like `get_window`, for the screen (an inactive one shows no focus)
     pub fn get_screen_window(&self, screen: usize) -> UITree {
         if screen == self.active_screen {
@@ -4162,17 +4201,39 @@ fn icon(saved: Option<&SavedApplet>) -> Option<String> {
             "file_manager" => '\u{f07b}',
             "code_editor" => '\u{f121}',
             "image_viewer" => '\u{f03e}',
-            _ => '\u{f2d0}',
+            _ => GENERIC_ICON,
         },
-        SavedApplet::Wl(wl) => {
-            let app_id = wl.app_id.as_deref().unwrap_or_default().to_lowercase();
-            WL_ICONS
-                .iter()
-                .find(|(names, _)| names.iter().any(|name| app_id.contains(name)))
-                .map_or('\u{f2d0}', |&(_, icon)| icon)
-        }
+        SavedApplet::Wl(wl) => wl_icon(wl.app_id.as_deref().unwrap_or_default()),
     };
     Some(icon.to_string())
+}
+
+/// A wl client's icon in `WL_ICONS`, else `GENERIC_ICON`
+fn wl_icon(app_id: &str) -> char {
+    let app_id = app_id.to_lowercase();
+    WL_ICONS
+        .iter()
+        .find(|(names, _)| names.iter().any(|name| app_id.contains(name)))
+        .map_or(GENERIC_ICON, |&(_, icon)| icon)
+}
+
+/// The icon of what has none of its own (a wl client's may be drawn with its app's, `app_icon`)
+pub(crate) const GENERIC_ICON: char = '\u{f2d0}';
+
+/// The app id of a wl client with `GENERIC_ICON`, drawn with its app's icon once loaded (`Treeview::app_icons`)
+fn app_icon(saved: Option<&SavedApplet>) -> Option<&str> {
+    let SavedApplet::Wl(wl) = saved? else {
+        return None;
+    };
+    let app_id = wl.app_id.as_deref().filter(|app_id| !app_id.is_empty())?;
+    (wl_icon(app_id) == GENERIC_ICON).then_some(app_id)
+}
+
+/// `label` without its leading `GENERIC_ICON` (and space), for an image in its place
+pub(crate) fn without_generic_icon(label: &str) -> &str {
+    label
+        .strip_prefix(GENERIC_ICON)
+        .map_or(label, |rest| rest.strip_prefix(' ').unwrap_or(rest))
 }
 
 fn has_inner_elements(treeview: &WorldTree<String>) -> bool {

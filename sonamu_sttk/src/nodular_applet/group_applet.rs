@@ -2,6 +2,7 @@
 //! Its node doesn't know it is a group; it only sees an applet with an inner tree.
 
 use crate::{
+    icons,
     nodular_applet::{
         Answer, AppletContext, AppletSpawner, AppletSpawnerTrait, EmbeddedId, NodeRequest,
         NodularAppletInitializer, StandardApplet, WrapInitializer,
@@ -446,6 +447,9 @@ impl GroupApplet {
             })
         };
         let tree = make_tree(spawn_client, attach_client, hook.world());
+        // its zoom-out titles' app icons
+        let waker = hook.waker();
+        icons::listen(move || waker.wake());
         let send = {
             let hook = hook.clone();
             Box::new(move |request: StandardRequest| hook.request(request.into()))
@@ -1580,6 +1584,13 @@ impl StandardApplet for GroupApplet {
         self.holder.tree.treeview_links()
     }
 
+    fn treeview_app_icons(&self) -> Vec<(WorldTreePath, String)> {
+        if self.dissolved {
+            return Vec::new();
+        }
+        self.holder.tree.treeview_app_icons()
+    }
+
     /// Its tree, whose root (a container) is labeled with the group's name
     fn get_treeview(&self) -> WorldTree<String> {
         if self.dissolved {
@@ -1813,6 +1824,11 @@ impl StandardApplet for GroupApplet {
     }
 
     /// `always_frame` may change `frames_itself`
+    /// An app icon loaded
+    fn wake(&mut self) {
+        self.hook.damage_window();
+    }
+
     fn settings_changed(&mut self, _settings: &settings::Settings) {
         self.hook.damage_treeview();
     }

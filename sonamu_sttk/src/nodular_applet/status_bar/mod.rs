@@ -6,7 +6,6 @@ mod calendar;
 mod controls;
 mod desktop;
 mod hub;
-mod icons;
 mod launcher;
 mod notification_list;
 mod notifications;
@@ -16,12 +15,12 @@ mod system;
 mod tray;
 mod widgets;
 
+use crate::icons::Icons;
 use crate::ui::{
     self, BTN_LEFT, BTN_MIDDLE, BTN_RIGHT, POPUP_PAD, char_width, columns, text_width,
 };
 use chrono::{Local, NaiveDate};
 use controls::Controls;
-use icons::Icons;
 use launcher::Launcher;
 use notifications::{CloseReason, Notifications};
 use sonamu_common::{

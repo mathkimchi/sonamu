@@ -1,6 +1,6 @@
 //! Apps from `.desktop` files (`applications/` in the data dirs), how to start them, and matching them to a query
 
-use super::icons::data_dirs;
+use crate::icons::data_dirs;
 use std::{collections::HashSet, fs, path::Path};
 
 #[derive(Debug, Clone)]

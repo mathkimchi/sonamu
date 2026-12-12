@@ -1,12 +1,11 @@
 //! The bell: its popup (the list, Do not disturb, clear all) and the notifications popping up under the bar
 
 use super::{
-    Lines, Spans, columns, cut,
-    icons::Icons,
-    justified,
+    Lines, Spans, columns, cut, justified,
     notifications::{Notification, Store},
     widgets::{Button, Cell, ScrollList, label_color},
 };
+use crate::icons::Icons;
 use sonamu_common::settings::{Palette, Settings};
 use sonamu_ui::ui_element::UITree;
 

@@ -1,5 +1,6 @@
 use crate::{
     command_hub::repl::{self, Repl},
+    icons,
     man_page::ManPageApplet,
     nodular_applet::{
         AppletSpawner, NodeRequest, NodularAppletInitializer,
@@ -679,6 +680,7 @@ impl RootNodeApplet {
         });
         let echo_waker = Arc::clone(&repl_waker);
         sonamu_script::on_message(move || echo_waker());
+        redraw_on_icon_loads(event_loop);
         register_own_spawners(&mut applet_spawner_registry);
         for (name, spawner) in &applet_spawner_registry {
             command::declare(name, spawner.commands());
@@ -1930,7 +1932,20 @@ fn notice(settings: &Settings, text: &str, size: DisplayContainerSize) -> UITree
     )
 }
 
-/// The view's rows, in their colors (`NodeTree::treeview_colors`)
+/// Redraws the root when an app icon loads (its treeview's)
+fn redraw_on_icon_loads(event_loop: &LoopHandle<'static, RootNodeApplet>) {
+    let (wake, woken) = calloop::channel::channel();
+    event_loop
+        .insert_source(woken, |event, &mut (), root: &mut RootNodeApplet| {
+            if let calloop::channel::Event::Msg(()) = event {
+                root.surface.damage();
+            }
+        })
+        .unwrap();
+    icons::listen(move || wake.send(()).is_ok());
+}
+
+/// The view's rows, in their colors (`NodeTree::treeview_colors`), with links and app icons marked
 fn view_tree_rows(
     tree: &NodeTree,
     view_path: Option<&WorldTreePath>,
@@ -1940,9 +1955,11 @@ fn view_tree_rows(
     let mut rows = uncolored_rows(tree, view_path, screen, up);
     let colors: HashMap<_, _> = tree.treeview_colors().into_iter().collect();
     let links: HashSet<_> = tree.treeview_links().into_iter().collect();
+    let mut app_icons: HashMap<_, _> = tree.treeview_app_icons().into_iter().collect();
     for row in &mut rows {
         row.color = colors.get(&row.path).copied();
         row.link = links.contains(&row.path);
+        row.app_icon = app_icons.remove(&row.path);
     }
     rows
 }

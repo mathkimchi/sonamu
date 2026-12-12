@@ -98,6 +98,9 @@ pub struct Treeview {
     pub colors: Vec<(WorldTreePath, Color)>,
     /// Paths of `tree` that are links to stored projects, underlined (#112)
     pub links: Vec<WorldTreePath>,
+    /// Paths of `tree` that are wl clients with no icon of their own, with their app ids: drawn with the app's
+    /// icon in place of the generic one once it's loaded (#181)
+    pub app_icons: Vec<(WorldTreePath, String)>,
 }
 impl Treeview {
     /// Focus inside the root, not traversing, not saved
@@ -118,6 +121,7 @@ impl Treeview {
             zoom_focus: None,
             colors: Vec::new(),
             links: Vec::new(),
+            app_icons: Vec::new(),
         }
     }
 }
