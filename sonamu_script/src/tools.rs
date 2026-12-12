@@ -5,7 +5,7 @@
 use crate::{Output, complete_signed, describe, eval, help};
 use serde_json::{Value as Json, json};
 use sonamu_command::{self as command, Value};
-use std::fmt::Write as _;
+use std::{fmt::Write as _, sync::mpsc, time::Duration};
 
 struct Tool {
     name: &'static str,
@@ -280,7 +280,7 @@ fn run(name: &str, args: &Json, cancelled: &dyn Fn() -> bool) -> Result<String, 
                 candidates.join("\n")
             }
         }
-        "run_lua" => run_lua(text("code")?),
+        "run_lua" => run_lua(text("code")?, cancelled),
         "open" | "traverse" => result(command::call(None, name, positional, cancelled)?),
         _ => {
             let focus = command::focus(cancelled)?;
@@ -304,25 +304,29 @@ fn result(value: Value) -> String {
     }
 }
 
-/// Runs `code` on the script thread, waiting: its prints and return values, or its error
-fn run_lua(code: &str) -> String {
-    let (_handle, outputs) = eval(code.to_owned(), || {});
+/// Runs `code` on the script thread, waiting (until `cancelled`): its prints and return values, or its error
+fn run_lua(code: &str, cancelled: &dyn Fn() -> bool) -> String {
+    let (handle, outputs) = eval(code.to_owned(), || {});
     let mut text = String::new();
-    for output in outputs {
-        match output {
-            Output::Print(line) => {
+    loop {
+        match outputs.recv_timeout(Duration::from_millis(50)) {
+            Ok(Output::Print(line)) => {
                 text.push_str(&line);
                 text.push('\n');
             }
-            Output::Done(Ok(values)) => {
+            Ok(Output::Done(Ok(values))) => {
                 let values: Vec<String> = values.iter().map(ToString::to_string).collect();
                 text.push_str(&values.join(", "));
                 break;
             }
-            Output::Done(Err(err)) => {
+            Ok(Output::Done(Err(err))) => {
                 let _ = write!(text, "error: {err}");
                 break;
             }
+            // also while it waits for its turn
+            Err(mpsc::RecvTimeoutError::Timeout) if cancelled() => handle.cancel(),
+            Err(mpsc::RecvTimeoutError::Timeout) => {}
+            Err(mpsc::RecvTimeoutError::Disconnected) => break,
         }
     }
     if text.is_empty() {

@@ -15,6 +15,7 @@ use sonamu_common::{
 };
 use std::{
     cell::{Cell, RefCell},
+    collections::VecDeque,
     fmt::Write as _,
     sync::{
         Arc, LazyLock, Mutex, PoisonError,
@@ -50,7 +51,7 @@ pub struct Message {
 /// Kept; older ones are dropped
 const MAX_MESSAGES: usize = 200;
 /// The messages, and how many there were ever (so the root can tell a new last one)
-static MESSAGES: Mutex<(Vec<Message>, u64)> = Mutex::new((Vec::new(), 0));
+static MESSAGES: Mutex<(VecDeque<Message>, u64)> = Mutex::new((VecDeque::new(), 0));
 /// Called after each message
 static ON_MESSAGE: std::sync::OnceLock<Box<dyn Fn() + Send + Sync>> = std::sync::OnceLock::new();
 
@@ -62,16 +63,16 @@ pub fn on_message(notify: impl Fn() + Send + Sync + 'static) {
 /// The last message, and how many there were ever
 pub fn last_message() -> (Option<Message>, u64) {
     let messages = MESSAGES.lock().unwrap_or_else(PoisonError::into_inner);
-    (messages.0.last().cloned(), messages.1)
+    (messages.0.back().cloned(), messages.1)
 }
 
 fn message(text: String, error: bool) {
     eprintln!("Luau: {text}");
     {
         let mut messages = MESSAGES.lock().unwrap_or_else(PoisonError::into_inner);
-        messages.0.push(Message { text, error });
+        messages.0.push_back(Message { text, error });
         if messages.0.len() > MAX_MESSAGES {
-            messages.0.remove(0);
+            messages.0.pop_front();
         }
         messages.1 += 1;
     }
@@ -1009,7 +1010,11 @@ declare sonamu: {
     reload_settings: () -> (),
     traverse: (kind: string, n: number?) -> (),
     complete: (text: string) -> {string},
-    config: CONFIG,
+    config: ",
+    );
+    out.push_str(&luau_type(&settings_file::defaults()));
+    out.push_str(
+        ",
     bar_layout: (left: {string}, right: {string}) -> (),
     reset: () -> (),
     messages: () -> string,
@@ -1020,7 +1025,7 @@ declare function help(name: string?): string
 declare function require(path: string): any
 ",
     );
-    out.replace("CONFIG", &luau_type(&settings_file::defaults()))
+    out
 }
 
 /// The Luau type of a default setting (`any` where it may be anything, eg `null`)
