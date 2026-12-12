@@ -292,11 +292,27 @@ pub fn config_relative(path: &Path, dir: &Path) -> PathBuf {
 #[derive(Debug, Clone, PartialEq, Deserialize, JsonSchema)]
 pub struct Keybind {
     /// Any of `ctrl`, `alt`, `shift`, `logo`
-    #[serde(default)]
+    #[serde(default, deserialize_with = "known_mods")]
     pub mods: Vec<String>,
     pub key: Key,
     #[serde(flatten)]
     pub action: Action,
+}
+
+/// The modifiers a keybind can name (in any case), in the order `Keybind::matches` takes them held
+const MODS: [&str; 4] = ["ctrl", "alt", "shift", "logo"];
+
+/// Modifier names, all of `MODS`: another name (eg `super`) would be left out of the match, binding the bare key
+fn known_mods<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<Vec<String>, D::Error> {
+    let mods = Vec::<String>::deserialize(deserializer)?;
+    let known = |name: &String| MODS.iter().any(|known| name.eq_ignore_ascii_case(known));
+    match mods.iter().find(|name| !known(name)) {
+        Some(unknown) => Err(serde::de::Error::custom(format!(
+            "unknown modifier `{unknown}` (not one of {})",
+            MODS.join(", ")
+        ))),
+        None => Ok(mods),
+    }
 }
 
 /// What a keybind does
@@ -361,17 +377,10 @@ impl NamedKey {
 }
 
 impl Keybind {
-    pub fn matches(
-        &self,
-        symbol: Option<KeySymbol>,
-        raw_keycode: u32,
-        [ctrl, alt, shift, logo]: [bool; 4],
-    ) -> bool {
+    /// `held`: whether ctrl, alt, shift and logo are
+    pub fn matches(&self, symbol: Option<KeySymbol>, raw_keycode: u32, held: [bool; 4]) -> bool {
         let has = |name: &str| self.mods.iter().any(|m| m.eq_ignore_ascii_case(name));
-        has("ctrl") == ctrl
-            && has("alt") == alt
-            && has("shift") == shift
-            && has("logo") == logo
+        MODS.iter().zip(held).all(|(name, held)| has(name) == held)
             && match self.key {
                 Key::Code(code) => code == raw_keycode,
                 Key::Char(c) => {
@@ -392,16 +401,16 @@ impl Keybind {
         if matches!(raw_keycode, 29 | 42 | 54 | 56 | 97 | 100 | 125 | 126) {
             return None;
         }
-        let mods = [
-            ("ctrl", modifiers.ctrl),
-            ("alt", modifiers.alt),
-            ("shift", modifiers.shift),
-            ("logo", modifiers.logo),
-        ]
-        .into_iter()
-        .filter(|&(_, held)| held)
-        .map(|(name, _)| name.to_owned())
-        .collect();
+        let held = [
+            modifiers.ctrl,
+            modifiers.alt,
+            modifiers.shift,
+            modifiers.logo,
+        ];
+        let mods = (MODS.iter().zip(held))
+            .filter(|&(_, held)| held)
+            .map(|(name, _)| (*name).to_owned())
+            .collect();
         let key = match symbol {
             Some(symbol) if let Some(named) = NamedKey::of(symbol) => Key::Named(named),
             Some(KeySymbol::Char(c)) => Key::Char(c.to_lowercase().next().unwrap_or(c)),
