@@ -61,6 +61,19 @@
             wayland
           ];
 
+          # Display manager session (`assets/session`); NixOS: `services.displayManager.sessionPackages`
+          postInstall = ''
+            install -Dm755 assets/session/sonamu-session -t $out/bin
+            install -Dm644 assets/session/sonamu.desktop -t $out/share/wayland-sessions
+            install -Dm644 assets/session/sonamu.service assets/session/sonamu-shutdown.target \
+              -t $out/share/systemd/user
+            substituteInPlace $out/share/systemd/user/sonamu.service \
+              --replace-fail /usr/bin/sonamu_sde $out/bin/sonamu_sde
+            substituteInPlace $out/bin/sonamu-session \
+              --replace-fail "exec sonamu_sde" "exec $out/bin/sonamu_sde"
+          '';
+          passthru.providedSessions = [ "sonamu" ];
+
           meta.mainProgram = "sonamu_sde";
         };
 
