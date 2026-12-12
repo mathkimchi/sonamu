@@ -1772,4 +1772,56 @@ mod tests {
         *OPEN.lock().unwrap() = None;
         assert!(initializer.is_none());
     }
+
+    fn at(editor: &Editor, path: &str) -> Option<(usize, usize)> {
+        editor
+            .sections
+            .iter()
+            .enumerate()
+            .find_map(|(section, fields)| {
+                let field = fields
+                    .fields
+                    .iter()
+                    .position(|field| field.path.join(".") == path)?;
+                Some((section, field))
+            })
+    }
+
+    /// Another wallpaper kind moves the fields after it: they are found by path, the old kind's are gone
+    #[test]
+    fn fields_are_followed_by_path() {
+        let (mut editor, _) = editor("moved");
+        let dir = std::env::temp_dir().join(format!("sonamu-rows-moved-{}", std::process::id()));
+        std::fs::write(
+            dir.join("settings.json"),
+            r#"{"wallpaper": {"shader": {"path": "x.glsl"}}}"#,
+        )
+        .unwrap();
+        editor.reload();
+        let before = editor.sections.clone();
+        let fps = at(&editor, "wallpaper.shader.fps").unwrap();
+        let font = at(&editor, "font_size").unwrap();
+        let after_wallpaper = before[fps.0].fields[fps.1 + 1].path.join(".");
+        let next = at(&editor, &after_wallpaper).unwrap();
+        std::fs::remove_file(dir.join("settings.json")).unwrap();
+        editor.reload();
+        assert_eq!(moved(&before, &editor.sections, fps), None);
+        assert_eq!(
+            moved(&before, &editor.sections, font),
+            at(&editor, "font_size")
+        );
+        let now = at(&editor, &after_wallpaper);
+        assert_eq!(moved(&before, &editor.sections, next), now);
+        assert_ne!(now, Some(next));
+        assert_eq!(moved(&before, &editor.sections, (99, 0)), None);
+    }
+
+    #[test]
+    fn numbers_as_shown() {
+        assert_eq!(format_number(3.0), "3");
+        assert_eq!(format_number(0.25), "0.25");
+        assert_eq!(format_number(0.5), "0.5");
+        assert_eq!(format_number(0.001), "0");
+        assert_eq!(format_number(1.001), "1");
+    }
 }
