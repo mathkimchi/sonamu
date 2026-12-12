@@ -79,9 +79,8 @@ impl Launcher {
         if matches.is_empty() {
             items.push(lines.text(1, 0, vec![("No apps".to_string(), palette.inactive)]));
         }
-        for index in self.list.visible(matches.len(), SHOWN) {
+        for (line, index) in (1..).zip(self.list.visible(matches.len(), SHOWN)) {
             let app = matches[index];
-            let line = 1 + index - self.list.visible(matches.len(), SHOWN).start;
             let on = index == self.selected;
             let name = super::cut(&app.name, COLUMNS - NAME_COLUMN);
             items.extend(Button::row(line, COLUMNS).draw(

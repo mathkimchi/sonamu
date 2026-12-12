@@ -147,6 +147,7 @@ fn icon_file(path: &Path) -> Option<(String, u32)> {
     // a size in the path, eg `48x48/apps` or `apps/48`
     let size = path
         .ancestors()
+        .skip(1)
         .filter_map(|dir| dir.file_name()?.to_str())
         .find_map(|dir| {
             dir.split('x')
@@ -225,7 +226,14 @@ fn load(path: &Path) -> Option<Image> {
             .collect();
         Image::new(SIZE, SIZE, rgba)
     } else {
-        let image = image::load_from_memory(&data).ok()?.into_rgba8();
+        let image = image::load_from_memory(&data).ok()?;
+        // drawn small, and kept: not a whole photo (eg a notification's `image-path`)
+        let image = if image.width().max(image.height()) > 2 * SIZE {
+            image.thumbnail(2 * SIZE, 2 * SIZE)
+        } else {
+            image
+        };
+        let image = image.into_rgba8();
         Image::new(image.width(), image.height(), image.into_raw())
     }
 }

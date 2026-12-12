@@ -87,20 +87,11 @@ fn split_exec(exec: &str) -> Vec<String> {
     let mut word = String::new();
     let mut quoted = false;
     let mut chars = exec.chars();
-    let mut has_word = false;
     while let Some(c) = chars.next() {
         match c {
-            '"' => {
-                quoted = !quoted;
-                has_word = true;
-            }
+            '"' => quoted = !quoted,
             '\\' => word.extend(chars.next()),
-            ' ' | '\t' if !quoted => {
-                if has_word || !word.is_empty() {
-                    words.push(std::mem::take(&mut word));
-                }
-                has_word = false;
-            }
+            ' ' | '\t' if !quoted => words.push(std::mem::take(&mut word)),
             // %f, %u, %i, %c, ...: nothing to pass
             '%' => {
                 if chars.next() == Some('%') {
@@ -110,9 +101,8 @@ fn split_exec(exec: &str) -> Vec<String> {
             c => word.push(c),
         }
     }
-    if has_word || !word.is_empty() {
-        words.push(word);
-    }
+    words.push(word);
+    // also what a dropped field code leaves
     words.retain(|word| !word.is_empty());
     words
 }

@@ -301,25 +301,33 @@ fn networks() -> Vec<Network> {
     ) else {
         return Vec::new();
     };
-    let mut networks: Vec<Network> = out
-        .lines()
-        .filter_map(|line| {
-            // the SSID last: it may hold `:` (escaped as `\:`)
-            let mut fields = line.splitn(3, ':');
-            let active = fields.next()? == "yes";
-            let signal = fields.next()?.parse().ok()?;
-            let ssid = fields.next()?.replace("\\:", ":");
-            (!ssid.is_empty()).then_some(Network {
-                ssid,
-                signal,
-                active,
-            })
-        })
-        .collect();
+    let mut networks: Vec<Network> = out.lines().filter_map(network).collect();
     networks.sort_by(|a, b| b.active.cmp(&a.active).then(b.signal.cmp(&a.signal)));
     let mut seen = std::collections::HashSet::new();
     networks.retain(|network| seen.insert(network.ssid.clone()));
     networks
+}
+
+/// A line of `nmcli -t -f ACTIVE,SIGNAL,SSID`; `None` for a hidden network
+fn network(line: &str) -> Option<Network> {
+    // the SSID last: it may hold `:` (`:` and `\` are escaped with a `\`)
+    let mut fields = line.splitn(3, ':');
+    let active = fields.next()? == "yes";
+    let signal = fields.next()?.parse().ok()?;
+    let mut escaped = fields.next()?.chars();
+    let mut ssid = String::new();
+    while let Some(c) = escaped.next() {
+        ssid.push(if c == '\\' {
+            escaped.next().unwrap_or(c)
+        } else {
+            c
+        });
+    }
+    (!ssid.is_empty()).then_some(Network {
+        ssid,
+        signal,
+        active,
+    })
 }
 
 /// Paired devices, connected first
