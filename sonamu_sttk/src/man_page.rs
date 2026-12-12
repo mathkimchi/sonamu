@@ -437,6 +437,14 @@ mod tests {
     }
 
     #[test]
+    fn word_wrap_counts_chars() {
+        assert_eq!(super::word_wrap("", 10), [""]);
+        assert_eq!(super::word_wrap("→→ →→", 5), ["→→ →→"]);
+        assert_eq!(super::word_wrap("ab\ncd ef", 5), ["ab cd", "ef"]);
+        assert_eq!(super::word_wrap("abcdefg", 3), ["abc", "def", "g"]);
+    }
+
+    #[test]
     fn sections_follow_keybind_groups() {
         let titles: Vec<_> = super::keybind_sections(&Settings::default())
             .into_iter()
