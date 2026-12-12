@@ -14,7 +14,7 @@ use sonamu_common::{
     settings_file::{self, Source},
 };
 use std::{
-    cell::RefCell,
+    cell::{Cell, RefCell},
     fmt::Write as _,
     sync::{
         Arc, LazyLock, Mutex, PoisonError,
@@ -89,15 +89,7 @@ pub fn interrupt() {
 }
 
 enum Job {
-    Eval {
-        code: String,
-        output: mpsc::Sender<Output>,
-        /// Called after each output (eg wakes the hub's thread)
-        notify: Box<dyn Fn() + Send>,
-        cancelled: Arc<AtomicBool>,
-        /// Commands above it are refused
-        max: Effect,
-    },
+    Eval(String, Eval),
     Complete {
         text: String,
         /// With signatures (`signed_completions`)
@@ -220,13 +212,13 @@ pub fn eval_limited(
 ) -> (EvalHandle, mpsc::Receiver<Output>) {
     let (output, outputs) = mpsc::channel();
     let cancelled = Arc::new(AtomicBool::new(false));
-    send_job(Job::Eval {
-        code,
+    let eval = Eval {
         output,
         notify: Box::new(notify),
         cancelled: Arc::clone(&cancelled),
         max,
-    });
+    };
+    send_job(Job::Eval(code, eval));
     (EvalHandle(cancelled), outputs)
 }
 
@@ -261,16 +253,19 @@ fn complete_job(
 
 thread_local! {
     /// The eval running on the script thread
-    static CURRENT: RefCell<Option<Current>> = const { RefCell::new(None) };
+    static CURRENT: RefCell<Option<Eval>> = const { RefCell::new(None) };
+    /// `sonamu.reset()`: a fresh state after the running job
+    static RESET: Cell<bool> = const { Cell::new(false) };
 }
 
-struct Current {
+/// Where an eval's outputs go, and its limits
+struct Eval {
     output: mpsc::Sender<Output>,
+    /// Called after each output (eg wakes the hub's thread)
     notify: Box<dyn Fn() + Send>,
     cancelled: Arc<AtomicBool>,
+    /// Commands above it are refused
     max: Effect,
-    /// `sonamu.reset()`: a fresh state after this eval
-    reset: bool,
 }
 
 fn cancelled() -> bool {
@@ -342,67 +337,60 @@ fn run(jobs: &mpsc::Receiver<Job>) {
     let mut lua = new_lua().expect("the script state");
     for job in jobs {
         QUIT.store(false, Ordering::Relaxed);
-        if let Err(err) = add_type_tables(&lua) {
-            message(err.to_string(), true);
-        }
-        let (code, output, notify, cancelled, max) = match job {
-            Job::Call(call) => {
-                if let Err(err) = run_call(&lua, call) {
-                    message(err, true);
-                }
-                continue;
-            }
-            Job::Eval {
-                code,
-                output,
-                notify,
-                cancelled,
-                max,
-            } => (code, output, notify, cancelled, max),
-            Job::Complete {
-                text,
-                signed,
-                reply,
-                notify,
-            } => {
-                let complete = if signed {
-                    signed_completions
-                } else {
-                    completions
-                };
-                let _ = reply.send(complete(&lua, &text));
-                notify();
-                continue;
-            }
-        };
-        CURRENT.set(Some(Current {
-            output,
-            notify,
-            cancelled,
-            max,
-            reset: false,
-        }));
-        // a limited one can't change what bindings and hooks (unlimited) see
-        let result = if max < Effect::Spawn {
-            limited_environment(&lua)
-                .map_err(|err| err.to_string())
-                .and_then(|environment| {
-                    run_code(&lua, &code, require::EVAL_CHUNK, Some(&environment))
-                })
-        } else {
-            run_code(&lua, &code, require::EVAL_CHUNK, None)
-        };
-        send(Output::Done(result));
-        let reset = CURRENT.take().is_some_and(|current| current.reset);
-        if reset {
+        run_job(&lua, job);
+        if RESET.take() {
             BINDINGS
                 .lock()
                 .unwrap_or_else(PoisonError::into_inner)
                 .clear();
             lua = new_lua().expect("the script state");
-            if let Err(err) = run_call(&lua, Call::Init) {
+            run_job(&lua, Job::Call(Call::Init));
+        }
+    }
+}
+
+fn run_job(lua: &Lua, job: Job) {
+    if let Err(err) = add_type_tables(lua) {
+        message(err.to_string(), true);
+    }
+    match job {
+        Job::Call(call) => {
+            if let Err(err) = run_call(lua, call) {
                 message(err, true);
             }
+        }
+        Job::Complete {
+            text,
+            signed,
+            reply,
+            notify,
+        } => {
+            let complete = if signed {
+                signed_completions
+            } else {
+                completions
+            };
+            let _ = reply.send(complete(lua, &text));
+            notify();
+        }
+        Job::Eval(code, eval) => {
+            let max = eval.max;
+            CURRENT.set(Some(eval));
+            let result = if cancelled() {
+                // while it waited for its turn
+                Err("cancelled".to_string())
+            } else if max < Effect::Spawn {
+                // a limited one can't change what bindings and hooks (unlimited) see
+                limited_environment(lua)
+                    .map_err(|err| err.to_string())
+                    .and_then(|environment| {
+                        run_code(lua, &code, require::EVAL_CHUNK, Some(&environment))
+                    })
+            } else {
+                run_code(lua, &code, require::EVAL_CHUNK, None)
+            };
+            send(Output::Done(result));
+            CURRENT.set(None);
         }
     }
 }
@@ -413,10 +401,15 @@ fn run_call(lua: &Lua, call: Call) -> Result<(), String> {
             let Some(path) = config_dir().map(|dir| dir.join("init.luau")) else {
                 return Ok(());
             };
-            let Ok(code) = std::fs::read_to_string(&path) else {
-                return Ok(());
+            let code = match std::fs::read_to_string(&path) {
+                Ok(code) => code,
+                Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+                Err(err) => return Err(format!("{}: {err}", path.display())),
             };
-            run_code(lua, &code, &format!("@{}", path.display()), None).map(drop)
+            let result = run_code(lua, &code, &format!("@{}", path.display()), None);
+            // a reset would run it again, without end
+            RESET.set(false);
+            result.map(drop)
         }
         Call::Binding(id) => {
             let bindings: mlua::Table = lua
@@ -594,11 +587,7 @@ fn new_lua() -> mlua::Result<Lua> {
         "reset",
         lua.create_function(|_, ()| {
             allow(Effect::Destructive, "sonamu.reset")?;
-            CURRENT.with_borrow_mut(|current| {
-                if let Some(current) = current {
-                    current.reset = true;
-                }
-            });
+            RESET.set(true);
             Ok(())
         })?,
     )?;
