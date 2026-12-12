@@ -891,4 +891,33 @@ mod tests {
         assert!(host.on_project_screens(1, on(1)).is_none());
         assert!(host.on_project_screens(3, on(0)).is_none());
     }
+    /// The project's answer to a pluck goes to the view that asked, though another was used meanwhile; its other
+    /// requests go to the one used last
+    #[test]
+    fn answers_go_to_the_view_that_asked() {
+        let (_event_loop, mut host) = host();
+        let [first, second] = [1, 2].map(|view| attach(&mut host, view, 1));
+        let event = |view, event| ToHost::Event {
+            view,
+            event,
+            activate: true,
+        };
+        host.handle(event(1, StandardEvent::Pluck(None)));
+        host.handle(event(2, StandardEvent::FocusChanged(true)));
+        let got = |view: &mpsc::Receiver<ToView>| {
+            (view.try_iter())
+                .filter_map(|message| match message {
+                    ToView::Request(request) => Some(*request),
+                    _ => None,
+                })
+                .collect::<Vec<_>>()
+        };
+        Host::route(StandardRequest::Plucked(None).into(), &mut host);
+        Host::route(NodeRequest::FocusSelf, &mut host);
+        assert!(matches!(
+            got(&first)[..],
+            [NodeRequest::Standard(StandardRequest::Plucked(None))]
+        ));
+        assert!(matches!(got(&second)[..], [NodeRequest::FocusSelf]));
+    }
 }
