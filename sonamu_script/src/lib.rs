@@ -1626,6 +1626,24 @@ mod tests {
         );
     }
 
+    /// A table holding itself was endless recursion (a stack overflow: the process aborted)
+    #[test]
+    fn cyclic_and_deep_tables() {
+        let (_, result) = eval_all("local t = {}; t.t = t; return t");
+        assert!(result.unwrap()[0].to_string().contains("table: "));
+        let (_, result) = eval_all("local t = {}; t[1] = t; return t");
+        assert!(result.unwrap()[0].to_string().contains("table: "));
+        let deep = "local t = {}; local top = t; for _ = 1, 100000 do t[1] = {}; t = t[1] end";
+        assert!(eval_all(&format!("{deep}; return top")).1.is_ok());
+        let (_, result) = eval_all(&format!("{deep}; sonamu.open(top)"));
+        assert!(result.unwrap_err().contains("nested"));
+        assert_eq!(
+            eval_all("{{{1}}}").1.unwrap()[0].to_string(),
+            "{{{1}}}",
+            "nesting is fine"
+        );
+    }
+
     #[test]
     fn completion() {
         let complete_all = |text: &str| complete(text.to_string(), || {}).recv().unwrap();
