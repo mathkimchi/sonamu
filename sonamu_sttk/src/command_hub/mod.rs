@@ -1,4 +1,4 @@
-//! The command hub: a prompt (`repl`: Luau, `$` shell, `!` Luau) over its scrollback
+//! The command hub: a prompt (`repl`: Luau, `$` shell) over its scrollback
 
 mod agent;
 pub(crate) mod repl;
