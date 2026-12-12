@@ -53,6 +53,8 @@ pub struct TreeviewRow {
     pub link: bool,
     /// Has a close button (shown while hovered): not the root, nor a `‹` row
     closable: bool,
+    /// The `‹` row: the view root's parent
+    up: bool,
 }
 
 /// One row per node of the tree, and per element of each applet's inner tree, in DFS order.
@@ -79,6 +81,7 @@ pub fn treeview_rows(
                 color: None,
                 link: false,
                 closable: false,
+                up: true,
             },
         );
     }
@@ -116,6 +119,7 @@ fn push_rows(
             color: None,
             link: false,
             closable,
+            up: false,
         });
         push_rows(value, &full_path, row_depth, true, rows);
     }
@@ -343,7 +347,7 @@ struct Press {
     path: WorldTreePath,
     position: [f64; 2],
     dragging: bool,
-    /// On the row's `▾`/`▸` (a click collapses or expands it instead of focusing it), or a `‹` row's `‹`
+    /// On the row's `▾`/`▸` (a click collapses or expands it instead of focusing it)
     on_triangle: bool,
     /// On the row's close button, so a click closes it
     on_close: bool,
@@ -401,7 +405,7 @@ impl TreeviewPointer {
             && self.press.is_none()
         {
             let position = event.position.map(|coord| coord as f32);
-            let (target, items) = match row.filter(|row| !row.label.starts_with('‹')) {
+            let (target, items) = match row.filter(|row| !row.up) {
                 Some(row) => (row.path.clone(), node_items(row.closable, true)),
                 None => (general.clone(), new_items(false)),
             };
@@ -494,7 +498,7 @@ impl TreeviewPointer {
             .list
             .layout(rows.len() + usize::from(pinned.is_none()), &area);
         let index = in_treeview
-            .then(|| row_at(&layout, pinned, rows.len(), y))
+            .then(|| row_at(&layout, &area, pinned, rows.len(), y))
             .flatten();
         let row = index.filter(|&index| index < rows.len());
         let on_add = index == Some(rows.len());
@@ -765,11 +769,21 @@ fn list_area(count: usize, [width, height]: [f32; 2]) -> (TreeArea, Option<Rows>
     (area, Some(Rows::new(plus_top)))
 }
 
-/// The index of the row (`count`: the `+` row's, `pinned` or not) at `y`, from the list's `layout`
-fn row_at(layout: &Rows, pinned: Option<Rows>, count: usize, y: f64) -> Option<usize> {
+/// The index of the row (`count`: the `+` row's, `pinned` or not) at `y`, from the list's `layout` in `area`
+fn row_at(
+    layout: &Rows,
+    area: &TreeArea,
+    pinned: Option<Rows>,
+    count: usize,
+    y: f64,
+) -> Option<usize> {
     match pinned {
         Some(plus) if y >= f64::from(plus.top) => Some(count),
-        Some(_) => layout.row_at(y).filter(|&index| index < count),
+        // only the rows that fit whole are drawn: what is left above the `+` row is no row
+        Some(_) => {
+            let end = count.min(layout.scroll + layout.fitting(area.top + area.height));
+            layout.row_at(y).filter(|&index| index < end)
+        }
         None => layout.row_at(y),
     }
 }
@@ -851,6 +865,19 @@ fn has_triangle(row: &TreeviewRow) -> bool {
 mod tests {
     use super::*;
 
+    /// A top-level node's row
+    fn row(index: usize) -> TreeviewRow {
+        TreeviewRow {
+            path: WorldTreePath(vec![Step::Child(index)]),
+            depth: 0,
+            label: format!("row {index}"),
+            color: None,
+            link: false,
+            closable: true,
+            up: false,
+        }
+    }
+
     fn mouse(position: [f64; 2], kind: MouseEventKind) -> MouseEvent {
         MouseEvent {
             position,
@@ -862,16 +889,7 @@ mod tests {
     /// Dragging a node to a row below the shown ones: the wheel still scrolls
     #[test]
     fn scrolls_while_dragging() {
-        let rows: Vec<_> = (0..30)
-            .map(|index| TreeviewRow {
-                path: WorldTreePath(vec![Step::Child(index)]),
-                depth: 0,
-                label: format!("row {index}"),
-                color: None,
-                link: false,
-                closable: true,
-            })
-            .collect();
+        let rows: Vec<_> = (0..30).map(row).collect();
         let size = [200.0, TOP_PAD + 5.0 * row_height()];
         let mut pointer = TreeviewPointer::default();
         let general = WorldTreePath::root();
@@ -904,14 +922,7 @@ mod tests {
     /// The `+` row after the last one: a click adds a project selector at `general`, a right click lists the rest
     #[test]
     fn plus_row_adds() {
-        let rows = vec![TreeviewRow {
-            path: WorldTreePath(vec![Step::Child(0)]),
-            depth: 0,
-            label: "row".to_string(),
-            color: None,
-            link: false,
-            closable: true,
-        }];
+        let rows = vec![row(0)];
         let size = [200.0, TOP_PAD + 5.0 * row_height()];
         let general = WorldTreePath(vec![Step::Child(3)]);
         let on_plus = [20.0, f64::from(TOP_PAD + 1.5 * row_height())];
@@ -947,16 +958,7 @@ mod tests {
     /// More rows than fit: the `+` row is pinned at the bottom, still adding, however far the rows are scrolled
     #[test]
     fn plus_row_pinned() {
-        let rows: Vec<_> = (0..30)
-            .map(|index| TreeviewRow {
-                path: WorldTreePath(vec![Step::Child(index)]),
-                depth: 0,
-                label: format!("row {index}"),
-                color: None,
-                link: false,
-                closable: true,
-            })
-            .collect();
+        let rows: Vec<_> = (0..30).map(row).collect();
         let size = [200.0, TOP_PAD + 5.0 * row_height()];
         let general = WorldTreePath::root();
         let on_plus = [20.0, f64::from(size[1] - row_height() / 2.0)];
@@ -981,14 +983,7 @@ mod tests {
     /// Hovering the `+` row, and leaving it for the empty space below or outside the treeview, redraws
     #[test]
     fn plus_row_hover_redraws() {
-        let rows = vec![TreeviewRow {
-            path: WorldTreePath(vec![Step::Child(0)]),
-            depth: 0,
-            label: "row".to_string(),
-            color: None,
-            link: false,
-            closable: true,
-        }];
+        let rows = vec![row(0)];
         let size = [200.0, TOP_PAD + 5.0 * row_height()];
         let general = WorldTreePath::root();
         let mut pointer = TreeviewPointer::default();

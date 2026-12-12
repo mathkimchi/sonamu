@@ -128,6 +128,16 @@ fn shown(height: f32) -> usize {
     Rows::new(0.0).fitting(height).saturating_sub(FIXED)
 }
 
+/// The row drawn `drawn` rows down (an entry's is `FIXED` + its row among the `count` entries), with `shown`
+/// entries from `scroll`; `None` below them (eg on what is left under the last entry that fits whole)
+fn row_at(drawn: usize, scroll: usize, shown: usize, count: usize) -> Option<usize> {
+    if drawn < FIXED {
+        return Some(drawn);
+    }
+    let row = drawn + scroll;
+    (drawn < FIXED + shown && row < FIXED + count).then_some(row)
+}
+
 impl HistoryPointer {
     /// A key with the keyboard: Up/Down move the selection, Enter restores it, Delete removes it
     pub fn key(&mut self, symbol: Option<KeySymbol>, delete: bool) -> Option<HistoryAction> {
@@ -164,16 +174,10 @@ impl HistoryPointer {
     ) -> HistoryResponse {
         let [x, y] = event.position;
         let entries = rows(&history::entries());
-        let physical = inside.then(|| Rows::new(0.0).row_at(y)).flatten();
-        let row = physical
-            .map(|physical| {
-                if physical < FIXED {
-                    physical
-                } else {
-                    physical + self.scroll
-                }
-            })
-            .filter(|&row| row < FIXED + entries.len());
+        let row = inside
+            .then(|| Rows::new(0.0).row_at(y))
+            .flatten()
+            .and_then(|drawn| row_at(drawn, self.scroll, shown(height), entries.len()));
         let on_close = row.is_some_and(|row| row >= FIXED && x >= f64::from(width - close_width()));
         let mut damaged = std::mem::replace(&mut self.hovered, row) != row;
         damaged |= std::mem::replace(&mut self.hovered_close, on_close) != on_close;
