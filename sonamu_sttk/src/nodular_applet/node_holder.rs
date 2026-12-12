@@ -758,9 +758,8 @@ mod tests {
         }
     }
 
-    /// A program's window started beside a node goes right after it, even if siblings before it closed meanwhile
-    #[test]
-    fn program_sibling_follows_its_node() {
+    /// A holder of a container with three tabs
+    fn three_tabs() -> (calloop::EventLoop<'static, ()>, NodeHolder, [NodeId; 3]) {
         let event_loop = calloop::EventLoop::<()>::try_new().unwrap();
         let spawners = Arc::new(RwLock::new(BTreeMap::new()));
         let (spawn_client, attach_client) =
@@ -771,24 +770,66 @@ mod tests {
             ..SavedTree::default()
         };
         let tree = NodeTree::restore(saved, spawn_client, attach_client, world);
-        let mut holder = NodeHolder::new(tree, Box::new(|_| {}), false, spawners);
-        let root = holder.tree.root();
-        let &[a, b, c] = holder.tree.children(root) else {
+        let holder = NodeHolder::new(tree, Box::new(|_| {}), false, spawners);
+        let &[a, b, c] = holder.tree.children(holder.tree.root()) else {
             panic!("three tabs");
         };
-        holder.handle_node_request(b, NodeRequest::RunSibling("true".to_string()));
-        holder.tree.close(a);
+        (event_loop, holder, [a, b, c])
+    }
+
+    fn wl_surface(id: u64) -> NewWlSurface {
         let (wl_request_queue, _requests) = calloop::channel::channel();
         let (_events, wl_event_queue) = calloop::channel::channel();
-        holder.add_wl_surface(NewWlSurface {
-            surface_id: WlSurfaceId::from_u64(1),
+        NewWlSurface {
+            surface_id: WlSurfaceId::from_u64(id),
             wl_request_queue,
             wl_event_queue,
             pid: None,
             app_id: None,
-        });
-        let children = holder.tree.children(root);
+        }
+    }
+
+    /// A program's window started beside a node goes right after it, even if siblings before it closed meanwhile
+    #[test]
+    fn program_sibling_follows_its_node() {
+        let (_event_loop, mut holder, [a, b, c]) = three_tabs();
+        holder.handle_node_request(b, NodeRequest::RunSibling("true".to_string()));
+        holder.tree.close(a);
+        holder.add_wl_surface(wl_surface(1));
+        let children = holder.tree.children(holder.tree.root());
         assert_eq!((children[0], children[2]), (b, c));
+        holder.tree.check_invariants();
+    }
+
+    /// An applet asking for focus is passed up, but not once its node is gone (eg a wl window as its tile closes)
+    #[test]
+    fn gone_node_doesnt_focus_its_holder() {
+        let (_event_loop, mut holder, [a, b, _]) = three_tabs();
+        holder.tree.close(a);
+        assert!(
+            holder
+                .handle_node_request(a, NodeRequest::FocusSelf)
+                .is_none()
+        );
+        assert!(matches!(
+            holder.handle_node_request(b, NodeRequest::FocusSelf),
+            Some(NodeRequest::FocusSelf)
+        ));
+    }
+
+    /// The wl surface a main (eg a group) said is focused inside it is still known after its node is plucked and
+    /// placed: the main only tells changes
+    #[test]
+    fn inner_wl_focus_moves_with_its_node() {
+        let (_event_loop, mut holder, [a, _, c]) = three_tabs();
+        let surface = WlSurfaceId::from_u64(7);
+        holder.handle_node_request(a, StandardRequest::WlKeyboardFocus(Some(surface)).into());
+        holder.tree.focus(a, true);
+        assert_eq!(holder.tree.focused_wl_surface(), Some(surface));
+        let plucked = holder.tree.pluck(a).unwrap();
+        assert_eq!(holder.tree.focused_wl_surface(), None);
+        holder.tree.place(c, SpawnPosition::AppendChild, plucked);
+        assert_eq!(holder.tree.focused_wl_surface(), Some(surface));
         holder.tree.check_invariants();
     }
 }
