@@ -136,11 +136,17 @@ fn converse(
             json!({"role": "assistant", "content": content, "tool_calls": calls}),
         );
         for call in calls {
-            let arguments: Value =
-                serde_json::from_str(call["function"]["arguments"].as_str().unwrap_or_default())
-                    .unwrap_or_default();
+            if cancel.load(Ordering::Relaxed) {
+                return Err("cancelled".to_string());
+            }
             let name = call["function"]["name"].as_str().unwrap_or_default();
-            let result = run(name, &arguments);
+            // the model's text: not run (or asked about) unless it is JSON
+            let result = match serde_json::from_str(
+                call["function"]["arguments"].as_str().unwrap_or_default(),
+            ) {
+                Ok(arguments) => run(name, &arguments),
+                Err(err) => format!("Not run: its arguments aren't JSON ({err})."),
+            };
             add(
                 &mut messages,
                 json!({"role": "tool", "tool_call_id": call["id"], "content": result}),
@@ -170,7 +176,6 @@ fn stream(
         .send(body.to_string())
         .map_err(|err| format!("No agent at {url} ({err}). {OTHERS}"))?;
     let mut content = String::new();
-    // each streams in pieces, by `index`: `id` and `name` first, then `arguments`
     let mut calls: Vec<Value> = Vec::new();
     // server-sent events: `data: {chunk}` lines, then `data: [DONE]`
     for line in BufReader::new(response.into_body().into_reader()).lines() {
@@ -191,28 +196,44 @@ fn stream(
             on_text(text.to_string());
         }
         for piece in delta["tool_calls"].as_array().into_iter().flatten() {
-            let index = piece["index"].as_u64().unwrap_or_default() as usize;
-            if calls.len() <= index {
-                calls.resize_with(index + 1, || {
-                    json!({"type": "function", "id": "", "function": {"name": "", "arguments": ""}})
-                });
-            }
-            let call = &mut calls[index];
-            if let Some(id) = piece["id"].as_str() {
-                call["id"] = id.into();
-            }
-            for field in ["name", "arguments"] {
-                if let Some(text) = piece["function"][field].as_str() {
-                    let joined = format!(
-                        "{}{text}",
-                        call["function"][field].as_str().unwrap_or_default()
-                    );
-                    call["function"][field] = joined.into();
-                }
-            }
+            add_call_piece(&mut calls, piece)?;
         }
     }
     Ok((content, calls))
+}
+
+/// Adds a streamed `piece` of a tool call to `calls`, by its `index`: `id` and `name` first, then `arguments`. The
+/// server's: a call goes on, or the next one starts (never one further, which would allocate for every index before it)
+fn add_call_piece(calls: &mut Vec<Value>, piece: &Value) -> Result<(), String> {
+    let index = piece["index"].as_u64().unwrap_or_default();
+    let call = match usize::try_from(index) {
+        Ok(index) if index < calls.len() => &mut calls[index],
+        Ok(index) if index == calls.len() => {
+            calls.push(
+                json!({"type": "function", "id": "", "function": {"name": "", "arguments": ""}}),
+            );
+            &mut calls[index]
+        }
+        _ => {
+            return Err(format!(
+                "the agent's tool call {index} came before call {}",
+                calls.len()
+            ));
+        }
+    };
+    if let Some(id) = piece["id"].as_str() {
+        call["id"] = id.into();
+    }
+    for field in ["name", "arguments"] {
+        if let Some(text) = piece["function"][field].as_str() {
+            let joined = format!(
+                "{}{text}",
+                call["function"][field].as_str().unwrap_or_default()
+            );
+            call["function"][field] = joined.into();
+        }
+    }
+    Ok(())
 }
 
 #[cfg(test)]
