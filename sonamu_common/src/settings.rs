@@ -905,6 +905,9 @@ pub fn reload() {
 
 /// Returns the extra paths to watch, `None` on failure. Notifies how it went (#143), except a first load that worked.
 fn reload_from(dir: &Path, reloading: bool) -> Option<Vec<PathBuf>> {
+    // one at a time (the watcher's thread, `reload`'s callers), so the newest load is the one left everywhere
+    static LOADING: Mutex<()> = Mutex::new(());
+    let _loading = LOADING.lock().unwrap_or_else(PoisonError::into_inner);
     match load(dir) {
         Ok(Loaded { settings, watch }) => {
             // read by sonamu_ui itself (eg char grid sizes), which can't see the settings
