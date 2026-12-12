@@ -82,3 +82,27 @@ impl<T: Clone> TrackedEncapsulatedLock<T> {
         drop(old);
     }
 }
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A value whose clone panics while `true`
+    struct Fragile(bool);
+    impl Clone for Fragile {
+        fn clone(&self) -> Self {
+            assert!(!self.0, "fragile");
+            Self(self.0)
+        }
+    }
+
+    /// A reader that panicked holding the lock (in the value's `clone`) doesn't take the other threads down with it
+    #[test]
+    fn a_panicked_reader_leaves_the_lock_usable() {
+        let lock = TrackedEncapsulatedLock::new(Fragile(true));
+        let reader = lock.clone();
+        assert!(std::thread::spawn(move || reader.get()).join().is_err());
+        lock.set(Fragile(false));
+        assert!(lock.get_if_dirty().is_some());
+        assert!(lock.get_if_dirty().is_none());
+    }
+}

@@ -70,3 +70,24 @@ impl<T: TraversableTree> Iterator for DfsPathsIterator<'_, T> {
         Some(path)
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::utils::tree::recursive_tree::RecursiveTreeNode;
+
+    #[test]
+    fn dfs_visits_a_node_then_its_children() {
+        let leaf = RecursiveTreeNode::from_value;
+        let tree = RecursiveTreeNode::new(
+            1,
+            vec![
+                RecursiveTreeNode::new(2, vec![leaf(3), leaf(4)]),
+                RecursiveTreeNode::new(5, vec![leaf(6)]),
+            ],
+        );
+        let values: Vec<i32> = tree.iter_paths_dfs().map(|path| tree[&path]).collect();
+        assert_eq!(values, [1, 2, 3, 4, 5, 6]);
+        assert_eq!(leaf(1).iter_paths_dfs().count(), 1);
+    }
+}
