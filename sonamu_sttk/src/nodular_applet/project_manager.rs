@@ -317,6 +317,8 @@ impl ProjectManagerApplet {
             Ok(()) => {
                 project_link::forget_written(id);
                 self.metas.insert(id, meta);
+                // its row shows the name
+                self.update_rows();
             }
             Err(err) => self.message = Some(format!("Couldn't rename it: {err}")),
         }
