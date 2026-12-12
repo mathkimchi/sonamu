@@ -1,6 +1,10 @@
 //! This is where the hierarchy stuff is implemented.
 
-use calloop::{EventLoop, LoopHandle, LoopSignal, channel::Sender};
+use calloop::{
+    EventLoop, LoopHandle, LoopSignal,
+    channel::Sender,
+    timer::{TimeoutAction, Timer},
+};
 use sonamu_common::{
     command::{self, CommandResult, NodeCall, NodeUid, Signature, Value, World},
     sap::{
@@ -25,7 +29,12 @@ use std::{
     collections::BTreeMap,
     rc::Rc,
     sync::{Arc, RwLock},
+    time::Duration,
 };
+
+/// How long an animating applet (`AppletContext::animate`) waits for its last frame to be read before it looks
+/// again
+const ANIMATION_TICK: Duration = Duration::from_millis(16);
 
 pub mod group_applet;
 pub mod history;
@@ -345,6 +354,10 @@ pub struct AppletContext {
     next_embedded_id: Rc<Cell<u64>>,
     /// Its node's, once told (`StandardEvent::NodeUid`)
     uid: Rc<Cell<Option<NodeUid>>>,
+    /// The window is damaged for this batch's publish (`animate`); shared with its `AppletState`
+    frame: Rc<Cell<bool>>,
+    /// An `animate` tick is on its way
+    ticking: Rc<Cell<bool>>,
 }
 impl AppletContext {
     /// Runs an applet that this applet holds itself, in its inner tree.
@@ -421,6 +434,27 @@ impl AppletContext {
         let _ = self.damage_sender.send(StateKind::Treeview);
     }
 
+    /// From `StandardApplet::update`, each time while something animates: damages the window for this batch's
+    /// publish, so a frame goes out each time the one before was read (its ack runs `update` again). Unlike
+    /// `damage_window` it doesn't turn the loop again at once (which would spin it until the ack); `update` runs
+    /// again after `ANIMATION_TICK` at the latest, as a frame equal to the last isn't published and brings no ack.
+    pub fn animate(&self) {
+        self.frame.set(true);
+        if self.ticking.replace(true) {
+            return;
+        }
+        let ticking = Rc::clone(&self.ticking);
+        self.event_loop
+            .insert_source(
+                Timer::from_duration(ANIMATION_TICK),
+                move |_, &mut (), _| {
+                    ticking.set(false);
+                    TimeoutAction::Drop
+                },
+            )
+            .unwrap();
+    }
+
     /// For other threads, since the context stays on the applet's thread
     pub fn waker(&self) -> AppletWaker {
         AppletWaker(self.wake_sender.clone())
@@ -475,6 +509,8 @@ pub struct AppletState {
     loop_signal: LoopSignal,
     /// Shared with its `AppletContext`
     uid: Rc<Cell<Option<NodeUid>>>,
+    /// Shared with its `AppletContext` (`animate`)
+    frame: Rc<Cell<bool>>,
 }
 
 impl AppletState {
@@ -617,6 +653,7 @@ impl RawClientInitializer<NodeRequest> for AppletClient {
             .unwrap();
 
         let uid = Rc::default();
+        let frame = Rc::default();
         let context = AppletContext {
             request_sender: request_sender.clone(),
             damage_sender: damage_tx,
@@ -625,6 +662,8 @@ impl RawClientInitializer<NodeRequest> for AppletClient {
             event_loop: event_loop.handle(),
             next_embedded_id: Rc::default(),
             uid: Rc::clone(&uid),
+            frame: Rc::clone(&frame),
+            ticking: Rc::default(),
         };
         let holds_children = self.initializer.holds_children;
         let mut state = AppletState {
@@ -636,6 +675,7 @@ impl RawClientInitializer<NodeRequest> for AppletClient {
             request_sender,
             loop_signal: event_loop.get_signal(),
             uid,
+            frame,
         };
         state.settings_changed(&settings::get());
 
@@ -643,6 +683,9 @@ impl RawClientInitializer<NodeRequest> for AppletClient {
         event_loop
             .run(None, &mut state, |state| {
                 state.applet.update();
+                if state.frame.take() {
+                    state.surface.damage();
+                }
                 state.surface.flush_changed(
                     || state.applet.get_window_standard_applet(state.size),
                     &state.request_sender,

@@ -1823,7 +1823,7 @@ impl StandardApplet for GroupApplet {
         }
         self.holder.tree.update_layout();
         if self.holder.tree.zoom_animating() {
-            self.hook.damage_window();
+            self.hook.animate();
         }
         self.holder.update_wl_focus();
         self.update_sub_projects();
