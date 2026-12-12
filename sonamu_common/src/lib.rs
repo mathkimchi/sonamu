@@ -24,34 +24,56 @@ pub static HISTORY_KEYS: std::sync::atomic::AtomicBool = std::sync::atomic::Atom
 
 /// Applets recording a keybind (`Capture`s held): every key goes to the focused applet; settings, `keymap.set` and
 /// the root's bindings are skipped. A count, so a new capture can start before the old one drops
-pub static KEY_CAPTURE: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+static KEY_CAPTURE: std::sync::Mutex<KeyCapture> =
+    std::sync::Mutex::new(KeyCapture { held: 0, ended: 0 });
+
+struct KeyCapture {
+    /// `Capture`s started since the last `end_capture` and not dropped yet
+    held: usize,
+    /// How many times `end_capture` ended them all, to tell those `Capture`s from newer ones
+    ended: usize,
+}
+
+fn key_capture() -> std::sync::MutexGuard<'static, KeyCapture> {
+    KEY_CAPTURE
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
 
 /// Whether keys are being captured
 pub fn capturing() -> bool {
-    KEY_CAPTURE.load(std::sync::atomic::Ordering::Relaxed) > 0
+    key_capture().held > 0
 }
 
 /// Ends every capture, eg when focus leaves the applet capturing (its `Capture`s then do nothing)
 pub fn end_capture() {
-    KEY_CAPTURE.store(0, std::sync::atomic::Ordering::Relaxed);
+    let mut capture = key_capture();
+    capture.held = 0;
+    capture.ended += 1;
 }
 
 /// Holds `KEY_CAPTURE` on; dropping it (eg its applet closing) ends the capture
 #[must_use = "the capture ends when it's dropped"]
-pub struct Capture(());
+pub struct Capture {
+    /// `KeyCapture::ended` when it started
+    ended: usize,
+}
 impl Capture {
     pub fn start() -> Self {
-        KEY_CAPTURE.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        Self(())
+        let mut capture = key_capture();
+        capture.held += 1;
+        Self {
+            ended: capture.ended,
+        }
     }
 }
 impl Drop for Capture {
     fn drop(&mut self) {
-        let _ = KEY_CAPTURE.try_update(
-            std::sync::atomic::Ordering::Relaxed,
-            std::sync::atomic::Ordering::Relaxed,
-            |count| Some(count.saturating_sub(1)),
-        );
+        let mut capture = key_capture();
+        // one that `end_capture` ended isn't counted anymore
+        if capture.ended == self.ended {
+            capture.held -= 1;
+        }
     }
 }
 
