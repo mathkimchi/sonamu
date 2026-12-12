@@ -331,6 +331,13 @@ mod tests {
     }
 
     #[test]
+    fn zero_size_is_no_nan() {
+        let mut picker = ColorPicker::new(Color([0x10, 0x20, 0x30, 0xff]));
+        assert!(picker.press([0.0, 0.0], 0.0));
+        assert!(picker.hsv.iter().all(|part| part.is_finite()));
+    }
+
+    #[test]
     fn keeps_alpha() {
         let mut picker = ColorPicker::new(Color([0x10, 0x20, 0x30, 0x80]));
         picker.press([HEIGHT, 0.0], HEIGHT);

@@ -252,6 +252,15 @@ mod tests {
     }
 
     #[test]
+    fn element_is_one_line() {
+        let input = TextInput::new("a\nb".to_owned());
+        let UIElement::Text(spans) = input.element(true, &Palette::default()) else {
+            panic!("text");
+        };
+        assert!(spans.iter().all(|span| !span.text.contains('\n')));
+    }
+
+    #[test]
     fn enter_commits_escape_cancels() {
         let mut input = TextInput::new(String::new());
         assert_eq!(key(&mut input, KeySymbol::Enter), Edit::Commit);
