@@ -14,7 +14,7 @@ use smithay::{
     },
     utils::{Logical, Physical, Point, Rectangle, Size},
     wayland::{
-        compositor::{SurfaceAttributes, with_states},
+        compositor::with_states,
         shell::{
             wlr_layer::{
                 Anchor, ExclusiveZone, KeyboardInteractivity, Layer, LayerSurface,
@@ -63,6 +63,46 @@ fn exclusive_edge(state: &LayerSurfaceCachedState) -> Option<Anchor> {
         anchor == edge || anchor == edge | perpendicular
     })
     .map(|(edge, _)| edge)
+}
+
+/// Client-given lengths (sizes, margins, zones) are kept within this, so sums of them can't overflow
+const MAX_LEN: i32 = 1 << 24;
+
+/// The state with its lengths within `MAX_LEN`
+fn bounded(mut state: LayerSurfaceCachedState) -> LayerSurfaceCachedState {
+    let bound = |len: &mut i32| *len = (*len).clamp(-MAX_LEN, MAX_LEN);
+    let margin = &mut state.margin;
+    for len in [
+        &mut state.size.w,
+        &mut state.size.h,
+        &mut margin.top,
+        &mut margin.bottom,
+        &mut margin.left,
+        &mut margin.right,
+    ] {
+        bound(len);
+    }
+    state
+}
+
+/// `usable` less `zone` at its `edge` (a layer surface's exclusive zone and margin): it only shrinks, to nothing
+/// at most
+fn without_zone(
+    mut usable: Rectangle<i32, Logical>,
+    edge: Anchor,
+    zone: i32,
+) -> Rectangle<i32, Logical> {
+    let (loc, len) = if edge == Anchor::TOP || edge == Anchor::BOTTOM {
+        (&mut usable.loc.y, &mut usable.size.h)
+    } else {
+        (&mut usable.loc.x, &mut usable.size.w)
+    };
+    let taken = zone.clamp(0, (*len).max(0));
+    *len -= taken;
+    if edge == Anchor::TOP || edge == Anchor::LEFT {
+        *loc += taken;
+    }
+    usable
 }
 
 /// Where along one axis (`start`/`end` anchors) a surface goes in `bounds`, like wlroots
@@ -119,7 +159,7 @@ impl SmithayState {
             let mut usable = full;
             for layer in [Layer::Overlay, Layer::Top, Layer::Bottom, Layer::Background] {
                 for surface in &self.layer_surfaces {
-                    let state = surface.with_cached_state(|state| *state);
+                    let state = surface.with_cached_state(|state| bounded(*state));
                     if state.layer != layer || self.layer_screen(surface.wl_surface()) != index {
                         continue;
                     }
@@ -153,20 +193,17 @@ impl SmithayState {
                     if let ExclusiveZone::Exclusive(zone) = state.exclusive_zone
                         && let Some(edge) = exclusive_edge(&state)
                     {
-                        let zone = zone as i32;
-                        if edge == Anchor::TOP {
-                            let taken = (zone + margin.top).min(usable.size.h);
-                            usable.loc.y += taken;
-                            usable.size.h -= taken;
+                        let zone = zone.min(MAX_LEN.cast_unsigned()).cast_signed();
+                        let margin = if edge == Anchor::TOP {
+                            margin.top
                         } else if edge == Anchor::BOTTOM {
-                            usable.size.h -= (zone + margin.bottom).min(usable.size.h);
+                            margin.bottom
                         } else if edge == Anchor::LEFT {
-                            let taken = (zone + margin.left).min(usable.size.w);
-                            usable.loc.x += taken;
-                            usable.size.w -= taken;
+                            margin.left
                         } else {
-                            usable.size.w -= (zone + margin.right).min(usable.size.w);
-                        }
+                            margin.right
+                        };
+                        usable = without_zone(usable, edge, zone + margin);
                     }
 
                     placements.push(LayerPlacement {
@@ -244,32 +281,6 @@ impl SmithayState {
             .or_else(|| self.floating_rect(root))
     }
 
-    /// The topmost of `layers` under `point` that takes input there, and its origin
-    fn layer_hit(
-        layers: Vec<SurfaceLayer>,
-        point: Point<f64, Logical>,
-    ) -> Option<(WlSurface, Point<f64, Logical>)> {
-        layers
-            .into_iter()
-            .rev()
-            .find(|layer| {
-                let local = point - layer.location.to_f64();
-                Rectangle::new(layer.location, layer.view.dst)
-                    .to_f64()
-                    .contains(point)
-                    && with_states(&layer.surface, |states| {
-                        states
-                            .cached_state
-                            .get::<SurfaceAttributes>()
-                            .current()
-                            .input_region
-                            .as_ref()
-                            .is_none_or(|region| region.contains(local.to_i32_floor()))
-                    })
-            })
-            .map(|layer| (layer.surface, layer.location.to_f64()))
-    }
-
     /// The topmost floating toplevel or layer surface surface under `position` (window px), and its origin
     /// (output logical units). Background and bottom layers are only hit outside the root's content.
     fn layer_surface_under(&self, position: [f64; 2]) -> Option<(WlSurface, Point<f64, Logical>)> {
@@ -330,13 +341,13 @@ impl SmithayState {
 
     /// The screen of the layer surface or floating toplevel `root`
     pub(super) fn layer_or_floating_screen(&self, root: &WlSurface) -> [u32; 4] {
-        let index = self
-            .floating_screen(root)
-            .unwrap_or_else(|| self.layer_screen(root));
-        self.screens.get(index).copied().unwrap_or_default()
+        self.screen(
+            self.floating_screen(root)
+                .unwrap_or_else(|| self.layer_screen(root)),
+        )
     }
 
-    /// Whether a surface is a layer surface that has been placed
+    /// Whether a surface is a layer surface (placed or not)
     pub(super) fn is_layer_surface(&self, surface: &WlSurface) -> bool {
         self.layer_shell_state
             .layer_surfaces()
@@ -405,8 +416,8 @@ impl AppletRunner {
         self.needs_redraw = true;
     }
 
-    /// Gives the keyboard to the layer surface that should have it,
-    /// or back to Sonamu's focus if a layer surface has it and shouldn't
+    /// Gives the keyboard to the layer surface that should have it, or back to Sonamu's focus if something else
+    /// than a tile has it: a layer surface or floating toplevel that shouldn't, or one that's gone
     pub(super) fn refresh_keyboard_focus(&mut self) {
         if let Some(layer) = self.smithay_state.keyboard_layer() {
             self.focus_wl_keyboard_on(layer);
@@ -423,7 +434,7 @@ impl AppletRunner {
                     .find_popup(&focus)
                     .and_then(|popup| find_popup_root_surface(&popup).ok())
                     .unwrap_or(focus);
-                state.layer_rect(&root).is_some()
+                state.surface_id_of(&root).is_none()
             });
         if layer_focused {
             self.focus_wl_keyboard(self.smithay_state.wl_target);
@@ -451,6 +462,8 @@ impl AppletRunner {
             .to_logical(state.scale);
 
         let Some(focus) = focus else {
+            // the surface a button was held on is gone
+            state.layer_buttons_down = 0;
             // clicking elsewhere takes the keyboard back
             let lost_keyboard = pressed && state.layer_focus.take().is_some();
             let left = std::mem::take(&mut state.pointer_on_layer);
@@ -522,7 +535,7 @@ impl WlrLayerShellHandler for AppletRunner {
             .popup_manager
             .track_popup(PopupKind::from(popup))
         {
-            dbg!("Failed to track popup:", err);
+            eprintln!("Failed to track a popup: {err}");
         }
     }
 

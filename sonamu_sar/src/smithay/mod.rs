@@ -5,6 +5,8 @@ mod layer_shell;
 mod output_management;
 mod outputs;
 
+pub(crate) use outputs::area_contains;
+
 use crate::runner::AppletRunner;
 use calloop::{LoopHandle, PostAction};
 use slotmap::{SecondaryMap, SlotMap};
@@ -68,7 +70,6 @@ use smithay::{
         pointer_gestures::PointerGesturesState,
         presentation::{PresentationFeedbackCachedState, PresentationState, Refresh},
         relative_pointer::RelativePointerManagerState,
-        security_context::SecurityContext,
         selection::{
             SelectionHandler, SelectionTarget,
             data_device::{
@@ -115,14 +116,10 @@ use std::{collections::HashMap, os::fd::OwnedFd, sync::Arc, time::Duration};
 #[derive(Debug, Default)]
 pub struct ClientState {
     pub compositor_state: CompositorClientState,
-    pub security_context: Option<SecurityContext>,
 }
 impl ClientData for ClientState {
-    /// Notification that a client was initialized
-    fn initialized(&self, _client_id: smithay::reexports::wayland_server::backend::ClientId) {
-        dbg!("Client initialized");
-    }
-    /// Notification that a client is disconnected
+    fn initialized(&self, _client_id: smithay::reexports::wayland_server::backend::ClientId) {}
+
     fn disconnected(
         &self,
         client_id: smithay::reexports::wayland_server::backend::ClientId,
@@ -138,9 +135,6 @@ pub struct SmithayState {
     start_time: std::time::Instant,
     display_handle: DisplayHandle,
 
-    // _loop_signal: LoopSignal,
-
-    // smithay state
     compositor_state: CompositorState,
     xdg_shell_state: XdgShellState,
     layer_shell_state: WlrLayerShellState,
@@ -192,10 +186,10 @@ pub struct SmithayState {
     /// What wl clients set `WAYLAND_DISPLAY` to, to connect here
     pub(crate) socket_name: std::ffi::OsString,
 
-    // _main_client: Option<Client>,
-    // surface: Option<WlSurface>,
+    /// Tiled (or not yet mapped) toplevels' surfaces
     surfaces: SlotMap<WlSurfaceId, WlSurface>,
-    /// To the applets of registered surfaces (`NewWlSurface::wl_event_queue`)
+    /// To the applets of registered surfaces (`NewWlSurface::wl_event_queue`): those told to the root, once they
+    /// mapped (`register_toplevel`)
     wl_event_queues: SecondaryMap<WlSurfaceId, calloop::channel::Sender<WlSurfaceEvent>>,
     /// Layer surfaces that have committed (outside `surfaces` and the node tree)
     layer_surfaces: Vec<LayerSurface>,
@@ -207,8 +201,8 @@ pub struct SmithayState {
     layer_focus: Option<WlSurface>,
     /// Floating toplevels, topmost last
     floating: Vec<floating::Floating>,
-    /// The index of the floating toplevel being dragged
-    floating_drag: Option<usize>,
+    /// The floating toplevel being dragged
+    floating_drag: Option<WlSurface>,
     /// The tile that Sonamu focus asked the keyboard to be on
     pub(crate) wl_target: Option<WlSurfaceId>,
     /// The screens' areas (`[x, y, width, height]`, window px): the monitors', or the whole window
@@ -219,14 +213,6 @@ pub struct SmithayState {
     /// The pointer is on a layer surface, or a button pressed on one is still held
     pointer_on_layer: bool,
     layer_buttons_down: u32,
-    /// Toplevels not yet told to the root (or floated): they are once they map (`register_toplevel`)
-    unregistered: Vec<WlSurfaceId>,
-    // image: Arc<Mutex<Option<RgbaImage>>>,
-    // // I think it might be more efficient to share the seat
-    // // but this is easier for me to implement
-    // input_queue: mpsc::Receiver<UIEvent>,
-    // // Singularity stuff
-    // hook: Box<dyn NodularRunnerHook>,
     /// events from wl surface applets that need to be sent to their surface
     /// Key events work by first setting key seat's focus to the target surface
     /// Ignores things like timestamp, serial, ...
@@ -249,26 +235,15 @@ impl SmithayState {
 
     /// The screen the tile is on: the one with its center (else the first)
     fn screen_of_tile(&self, surface_id: WlSurfaceId) -> [u32; 4] {
-        self.screens
-            .get(self.screen_index_of_tile(surface_id))
-            .copied()
-            .unwrap_or_default()
+        self.screen(self.screen_index_of_tile(surface_id))
     }
 
     /// The index of `screen_of_tile`
     fn screen_index_of_tile(&self, surface_id: WlSurfaceId) -> usize {
-        let center = self.tile_areas.get(&surface_id).map(
-            |DisplayAreaPx([[left, top], [right, bottom]])| {
-                [(left + right) / 2, (top + bottom) / 2]
-            },
-        );
-        self.screens
-            .iter()
-            .position(|&[x, y, width, height]| {
-                center.is_some_and(|[center_x, center_y]| {
-                    let [x, y, right, bottom] = [x, y, x + width, y + height].map(u32::cast_signed);
-                    (x..right).contains(&center_x) && (y..bottom).contains(&center_y)
-                })
+        self.tile_areas
+            .get(&surface_id)
+            .and_then(|DisplayAreaPx([[left, top], [right, bottom]])| {
+                self.screen_at([(left + right) / 2, (top + bottom) / 2].map(f64::from))
             })
             .unwrap_or_default()
     }
@@ -360,7 +335,36 @@ impl SmithayState {
 
     pub fn flush_clients(&mut self) {
         if let Err(err) = self.display_handle.flush_clients() {
-            dbg!("Failed to flush clients:", err);
+            eprintln!("Failed to flush wl clients: {err}");
+        }
+    }
+
+    /// A toplevel that unmapped (committed no buffer) starts over: smithay forgot its state, and the client waits
+    /// for an initial configure again before it gives a buffer
+    fn configure_remapped(&self, surface: &WlSurface) {
+        let Some(toplevel) = self
+            .toplevel_of(surface)
+            .filter(|toplevel| !toplevel.is_initial_configure_sent())
+        else {
+            return;
+        };
+        match self.surface_id_of(surface) {
+            Some(surface_id) => {
+                let size = self.tile_areas.get(&surface_id).map_or(
+                    DEFAULT_TILE_SIZE.into(),
+                    |&DisplayAreaPx([[left, top], [right, bottom]])| {
+                        self.to_logical(DisplayContainerSize::new(
+                            right.abs_diff(left),
+                            bottom.abs_diff(top),
+                        ))
+                    },
+                );
+                configure_tile(&toplevel, size);
+            }
+            // floating: its own size
+            None => {
+                toplevel.send_configure();
+            }
         }
     }
 
@@ -394,11 +398,7 @@ impl SmithayState {
 
         // hidden toplevels may stop rendering (eg videos in an inactive node, #136)
         for toplevel in self.xdg_shell_state.toplevel_surfaces() {
-            let Some(surface_id) = self
-                .surfaces
-                .iter()
-                .find_map(|(id, surface)| (surface == toplevel.wl_surface()).then_some(id))
-            else {
+            let Some(surface_id) = self.surface_id_of(toplevel.wl_surface()) else {
                 continue;
             };
             let suspended = !self.tile_areas.contains_key(&surface_id);
@@ -425,23 +425,19 @@ impl SmithayState {
         };
 
         // the tile's screen, relative to the tile
-        let output_in_tile = self
-            .surfaces
-            .iter()
-            .find_map(|(surface_id, surface)| (*surface == root).then_some(surface_id))
-            .and_then(|surface_id| {
-                let DisplayAreaPx([[left, top], _]) = self.tile_areas.get(&surface_id)?;
-                let [x, y, width, height] = self.screen_of_tile(surface_id);
-                Some(Rectangle::new(
-                    Point::<f64, Physical>::from((
-                        f64::from(x) - f64::from(*left),
-                        f64::from(y) - f64::from(*top),
-                    ))
-                    .to_logical(self.scale)
-                    .to_i32_round(),
-                    self.screen_size([x, y, width, height]),
+        let output_in_tile = self.surface_id_of(&root).and_then(|surface_id| {
+            let DisplayAreaPx([[left, top], _]) = self.tile_areas.get(&surface_id)?;
+            let [x, y, width, height] = self.screen_of_tile(surface_id);
+            Some(Rectangle::new(
+                Point::<f64, Physical>::from((
+                    f64::from(x) - f64::from(*left),
+                    f64::from(y) - f64::from(*top),
                 ))
-            });
+                .to_logical(self.scale)
+                .to_i32_round(),
+                self.screen_size([x, y, width, height]),
+            ))
+        });
         let tile = || {
             self.xdg_shell_state
                 .toplevel_surfaces()
@@ -479,9 +475,12 @@ impl SmithayState {
             // the main one: the protocol's sync output
             output: self.outputs.first(),
             time: self.clock.now(),
-            refresh: self.refresh_millihertz.map_or(Refresh::Unknown, |refresh| {
-                Refresh::fixed(Duration::from_nanos(1_000_000_000_000 / u64::from(refresh)))
-            }),
+            refresh: match self.refresh_millihertz {
+                None | Some(0) => Refresh::Unknown,
+                Some(refresh) => {
+                    Refresh::fixed(Duration::from_nanos(1_000_000_000_000 / u64::from(refresh)))
+                }
+            },
             seq: self.presented_frames,
         };
 
@@ -514,7 +513,10 @@ impl SmithayState {
         self.screens
             .iter()
             .fold([0.0; 2], |[width, height], &[x, y, w, h]| {
-                [width.max((x + w) as f32), height.max((y + h) as f32)]
+                [
+                    width.max(x as f32 + w as f32),
+                    height.max(y as f32 + h as f32),
+                ]
             })
     }
 
@@ -673,26 +675,23 @@ impl SmithayState {
     /// A listening socket, automatically choosing the next available `wayland` socket name.
     /// `SONAMU_WAYLAND_DISPLAY` is set to it by `AppletRunner::run`
     fn listen(event_handle: &LoopHandle<'static, AppletRunner>) -> std::ffi::OsString {
-        // Creates a new listening socket, automatically choosing the next available `wayland` socket name.
         let listening_socket = ListeningSocketSource::new_auto().unwrap();
-
-        // Get the name of the listening socket.
-        // Clients will connect to this socket.
         let socket_name = listening_socket.socket_name().to_os_string();
 
         event_handle
             .insert_source(listening_socket, |client_stream, (), state| {
-                let _client = state
+                // `client_compositor_state` relies on every client having a `ClientState`: this is the only insert
+                if let Err(err) = state
                     .smithay_state
                     .display_handle
                     .insert_client(client_stream, Arc::new(ClientState::default()))
-                    .unwrap();
-
-                dbg!("Inserted new client!");
+                {
+                    eprintln!("Can't take a new wl client: {err}");
+                }
             })
             .unwrap();
 
-        dbg!(&socket_name);
+        eprintln!("Listening for wl clients on {}", socket_name.display());
 
         socket_name
     }
@@ -710,7 +709,6 @@ impl SmithayState {
                     calloop::Mode::Level,
                 ),
                 |_, display, state| {
-                    // profiling::scope!("dispatch_clients");
                     // Safety: we don't drop the display
                     let display = unsafe { display.get_mut() };
                     display.dispatch_clients(state).unwrap();
@@ -852,7 +850,6 @@ impl SmithayState {
             socket_name,
             surfaces: SlotMap::with_key(),
             wl_event_queues: SecondaryMap::new(),
-            unregistered: Vec::new(),
             layer_surfaces: Vec::new(),
             floating: Vec::new(),
             floating_drag: None,
@@ -888,7 +885,6 @@ impl SmithayState {
                     let Some(target_surface) =
                         state.smithay_state.surfaces.get(target_surface_id).cloned()
                     else {
-                        dbg!("Event sent to unknown surface");
                         return;
                     };
 
@@ -902,7 +898,6 @@ impl SmithayState {
                         WlSurfaceRequest::Resize(new_size) => {
                             let Some(toplevel) = state.smithay_state.toplevel_of(&target_surface)
                             else {
-                                dbg!("Resize sent to surface with no toplevel");
                                 return;
                             };
 
@@ -932,7 +927,7 @@ impl SmithayState {
                     // per-client buffers; this source isn't triggered by client
                     // socket activity like the display dispatch source is, so we
                     // have to flush explicitly or the bytes never hit the wire.
-                    state.smithay_state.display_handle.flush_clients().unwrap();
+                    state.smithay_state.flush_clients();
                 },
             )
             .unwrap();
@@ -1107,19 +1102,28 @@ impl SmithayState {
 
     /// The topmost surface of the toplevel under `point` (relative to the root) that takes input there,
     /// and that surface's offset from the root.
-    /// (eg Firefox's content subsurfaces have an empty input region, so its root gets the clicks)
     fn surface_under(
         root: &WlSurface,
         point: Point<f64, Logical>,
     ) -> Option<(WlSurface, Point<f64, Logical>)> {
-        Self::window_layers(root)
+        Self::layer_hit(Self::window_layers(root), point)
+    }
+
+    /// The topmost of `layers` under `point` (same coordinates as their locations) that takes input there,
+    /// and its origin.
+    /// (eg Firefox's content subsurfaces have an empty input region, so its root gets the clicks)
+    fn layer_hit(
+        layers: Vec<Layer>,
+        point: Point<f64, Logical>,
+    ) -> Option<(WlSurface, Point<f64, Logical>)> {
+        layers
             .into_iter()
             .rev()
             .find(|layer| {
-                let point = point - layer.location.to_f64();
+                let local = point - layer.location.to_f64();
                 Rectangle::from_size(layer.view.dst)
                     .to_f64()
-                    .contains(point)
+                    .contains(local)
                     && with_states(&layer.surface, |states| {
                         states
                             .cached_state
@@ -1127,7 +1131,7 @@ impl SmithayState {
                             .current()
                             .input_region
                             .as_ref()
-                            .is_none_or(|region| region.contains(point.to_i32_floor()))
+                            .is_none_or(|region| region.contains(local.to_i32_floor()))
                     })
             })
             .map(|layer| (layer.surface, layer.location.to_f64()))
@@ -1215,15 +1219,14 @@ impl SmithayState {
                             Format::Argb8888 | Format::Xrgb8888 => {
                                 wgpu::TextureFormat::Bgra8UnormSrgb
                             }
-                            unsupported => {
-                                // log::warn!("unsupported wl_shm format: {unsupported:?}");
-                                dbg!("unsupported wl_shm format:", unsupported);
-                                return None;
-                            }
+                            // not advertised (`ShmState::new`), so smithay refuses such buffers
+                            _ => return None,
                         };
 
                         let (texture, regions) =
-                            destination(device, format, [left, top], texture_size, reuse);
+                            destination(device, format, [left, top], texture_size, reuse)?;
+                        // smithay checked the buffer when it was made: `width * 4 <= stride`, and
+                        // `offset + stride * height` is in the pool (so fits an `i32`), which bounds the sums below
                         let stride = metadata.stride.cast_unsigned();
                         for ([x, y], origin, [width, height]) in regions {
                             queue.write_texture(
@@ -1272,14 +1275,11 @@ impl SmithayState {
                     [left, top],
                     texture_size,
                     reuse,
-                );
+                )?;
                 Some((texture, Some((imported, regions))))
             }
             // not advertised, so clients shouldn't send these; draw nothing instead of panicking
-            unsupported => {
-                dbg!("Unsupported buffer type:", unsupported);
-                None
-            }
+            _ => None,
         }
     }
 }
@@ -1291,14 +1291,20 @@ type Reuse = (wgpu::Texture, Vec<Rectangle<i32, BufferCoords>>);
 type Region = ([u32; 2], [u32; 2], [u32; 2]);
 
 /// The texture for the `size` crop at `crop` in the buffer, with the regions to fill: `reuse`'s and its damage
-/// (cut to the crop) if it fits, else a new one and all of it
+/// (cut to the crop) if it fits, else a new one and all of it.
+/// `None` if it is larger than the GPU's textures can be (a client's buffer can be any size; making the texture
+/// would be a wgpu validation panic)
 fn destination(
     device: &wgpu::Device,
     format: wgpu::TextureFormat,
     crop: [u32; 2],
     size: wgpu::Extent3d,
     reuse: Option<Reuse>,
-) -> (wgpu::Texture, Vec<Region>) {
+) -> Option<(wgpu::Texture, Vec<Region>)> {
+    let max = device.limits().max_texture_dimension_2d;
+    if size.width > max || size.height > max {
+        return None;
+    }
     let fits = |texture: &wgpu::Texture| {
         texture.size() == size
             && texture.format() == format
@@ -1321,7 +1327,7 @@ fn destination(
                 )
             })
             .collect();
-        return (texture, regions);
+        return Some((texture, regions));
     }
     let texture = device.create_texture(&wgpu::TextureDescriptor {
         size,
@@ -1335,7 +1341,7 @@ fn destination(
         label: Some("wayland_buffer_texture"),
         view_formats: &[],
     });
-    (texture, vec![(crop, [0, 0], [size.width, size.height])])
+    Some((texture, vec![(crop, [0, 0], [size.width, size.height])]))
 }
 
 /// A dmabuf's texture, to copy from by the renderer (`PendingCopy`), with the regions
@@ -1383,8 +1389,6 @@ struct Layer {
     in_root_tree: bool,
 }
 
-/// A surface's last imported texture, by the buffer, commit and crop it was imported for
-/// (a new buffer committed without damage doesn't change the commit counter)
 /// Its pixels' fourth byte isn't alpha, and may be anything (eg 0 from Xwayland: drawn see-through)
 fn is_xrgb(wl_buffer: &Buffer) -> bool {
     use smithay::backend::allocator::Fourcc;
@@ -1402,11 +1406,14 @@ fn is_xrgb(wl_buffer: &Buffer) -> bool {
     }
 }
 
+/// The buffer, commit and crop a texture was imported for
+/// (a new buffer committed without damage doesn't change the commit counter)
 type TextureKey = (
     smithay::reexports::wayland_server::protocol::wl_buffer::WlBuffer,
     CommitCounter,
     Rectangle<f64, BufferCoords>,
 );
+/// A surface's last imported texture
 #[derive(Default)]
 struct TextureCache(std::sync::Mutex<Option<(TextureKey, TextureElement)>>);
 
@@ -1485,13 +1492,17 @@ fn read_cursor_surface(surface: &WlSurface, scale: f64) -> Option<Cursor> {
             _ => return None,
         };
 
-        let width = usize::try_from(metadata.width).ok()?;
-        let height = usize::try_from(metadata.height).ok()?;
-        let mut rgba = Vec::with_capacity(width * height * 4);
-        for row in 0..height {
-            let start = usize::try_from(metadata.offset + metadata.stride * row as i32).ok()?;
+        // a cursor's size is a `u16`, so the sums below can't overflow whatever the buffer says
+        let width = u16::try_from(metadata.width).ok()?;
+        let height = u16::try_from(metadata.height).ok()?;
+        let row_len = usize::from(width) * 4;
+        let offset = usize::try_from(metadata.offset).ok()?;
+        let stride = usize::try_from(metadata.stride).ok()?;
+        let mut rgba = Vec::with_capacity(row_len * usize::from(height));
+        for row in 0..usize::from(height) {
+            let start = offset.checked_add(stride.checked_mul(row)?)?;
             // little-endian ARGB is B,G,R,A in bytes, and premultiplied
-            for &[b, g, r, a] in data.get(start..start + width * 4)?.as_chunks::<4>().0 {
+            for &[b, g, r, a] in data.get(start..start + row_len)?.as_chunks::<4>().0 {
                 let a = if has_alpha { a } else { u8::MAX };
                 let unpremultiply = |channel: u8| {
                     let value = (u16::from(channel) * 255)
@@ -1506,8 +1517,8 @@ fn read_cursor_surface(surface: &WlSurface, scale: f64) -> Option<Cursor> {
 
         Some(Cursor::Custom {
             rgba: rgba.into(),
-            width: u16::try_from(width).ok()?,
-            height: u16::try_from(height).ok()?,
+            width,
+            height,
             hotspot: [
                 u16::try_from(hotspot.x).ok()?,
                 u16::try_from(hotspot.y).ok()?,
@@ -1575,7 +1586,6 @@ fn send_frames_surface_tree(surface: &WlSurface, presentation: &Presentation) {
 }
 
 smithay::delegate_dispatch2!(AppletRunner);
-// smithay::delegate_dispatch2!(SmithayState);
 
 impl AppletRunner {
     /// Sends to whichever surface has keyboard focus
@@ -1617,10 +1627,9 @@ impl AppletRunner {
     /// a fixed size only then)
     fn register_toplevel(&mut self, surface: &WlSurface) {
         let state = &mut self.smithay_state;
-        let Some(index) = state
-            .unregistered
-            .iter()
-            .position(|&id| state.surfaces.get(id) == Some(surface))
+        let Some(surface_id) = state
+            .surface_id_of(surface)
+            .filter(|&id| !state.wl_event_queues.contains_key(id))
         else {
             return;
         };
@@ -1633,9 +1642,12 @@ impl AppletRunner {
         if !mapped {
             return;
         }
-        let surface_id = state.unregistered.remove(index);
         if let Some(toplevel) = state.toplevel_of(surface).filter(floating::floats) {
-            state.surfaces.remove(surface_id);
+            // it may have asked to be fullscreen before mapping
+            if state.fullscreen() == Some(surface_id) {
+                self.unset_fullscreen();
+            }
+            self.smithay_state.surfaces.remove(surface_id);
             self.float(toplevel);
             return;
         }
@@ -1766,12 +1778,15 @@ impl CompositorHandler for AppletRunner {
     }
 
     fn client_compositor_state<'a>(&self, client: &'a Client) -> &'a CompositorClientState {
-        &client.get_data::<ClientState>().unwrap().compositor_state
+        &client
+            .get_data::<ClientState>()
+            .expect("every client is inserted with a `ClientState` (`listen`)")
+            .compositor_state
     }
 
     fn commit(&mut self, surface: &WlSurface) {
-        // dbg!("Committed");
         on_commit_buffer_handler::<Self>(surface);
+        self.smithay_state.configure_remapped(surface);
         self.register_toplevel(surface);
         self.layer_surface_committed(surface);
 
@@ -1847,6 +1862,24 @@ const TILED: [xdg_toplevel::State; 4] = [
     xdg_toplevel::State::TiledBottom,
 ];
 
+/// A tile's size until its applet resizes it
+const DEFAULT_TILE_SIZE: (i32, i32) = (800, 600);
+
+/// The toplevel's (initial) configure as a tile of `size`
+fn configure_tile(toplevel: &ToplevelSurface, size: Size<i32, Logical>) {
+    toplevel.with_pending_state(|state| {
+        state.size = Some(size);
+        for tiled in TILED {
+            state.states.set(tiled);
+        }
+        // else clients may hide their fullscreen buttons
+        state
+            .capabilities
+            .set(xdg_toplevel::WmCapabilities::Fullscreen);
+    });
+    toplevel.send_configure();
+}
+
 /// Tells the toplevel it is fullscreen, or tiled, at `size`
 fn configure_fullscreen(toplevel: &ToplevelSurface, fullscreen: bool, size: Size<i32, Logical>) {
     toplevel.with_pending_state(|state| {
@@ -1873,39 +1906,21 @@ impl XdgShellHandler for AppletRunner {
     }
 
     fn new_toplevel(&mut self, surface: ToplevelSurface) {
-        dbg!("Handling new toplevel surface");
-        surface.with_pending_state(|state| {
-            state.size = Some((800, 600).into());
-            for tiled in TILED {
-                state.states.set(tiled);
-            }
-            // else clients may hide their fullscreen buttons
-            state
-                .capabilities
-                .set(xdg_toplevel::WmCapabilities::Fullscreen);
-        });
-        surface.send_configure();
+        configure_tile(&surface, DEFAULT_TILE_SIZE.into());
         // until its tile is laid out (`set_tile_areas`)
         self.smithay_state.enter_screen(surface.wl_surface(), 0);
 
         // keyboard focus is given once Sonamu focus reaches the new tile (`StandardRequest::WlKeyboardFocus`)
 
-        // add surface to list of surfaces; the root is told once it maps (`register_toplevel`)
-        let surface_id = self
-            .smithay_state
+        // the root is told once it maps (`register_toplevel`)
+        self.smithay_state
             .surfaces
             .insert(surface.wl_surface().clone());
-        self.smithay_state.unregistered.push(surface_id);
     }
 
     fn title_changed(&mut self, surface: ToplevelSurface) {
         let wl_surface = surface.wl_surface();
-        let Some(surface_id) = self
-            .smithay_state
-            .surfaces
-            .iter()
-            .find_map(|(id, registered)| (registered == wl_surface).then_some(id))
-        else {
+        let Some(surface_id) = self.smithay_state.surface_id_of(wl_surface) else {
             return;
         };
         let title = with_states(wl_surface, |states| {
@@ -1939,30 +1954,18 @@ impl XdgShellHandler for AppletRunner {
             return;
         }
         // Without this the slotmap keeps a dead `WlSurface` forever
-        let wl_surface = surface.wl_surface();
-        let Some(surface_id) = self
-            .smithay_state
-            .surfaces
-            .iter()
-            .find_map(|(id, registered)| (registered == wl_surface).then_some(id))
-        else {
+        let Some(surface_id) = self.smithay_state.surface_id_of(surface.wl_surface()) else {
             return;
         };
         self.smithay_state.surfaces.remove(surface_id);
         if self.smithay_state.fullscreen() == Some(surface_id) {
             self.smithay_state.fullscreen = None;
+            self.needs_redraw = true;
         }
-        let wl_event_queue = self.smithay_state.wl_event_queues.remove(surface_id);
-        // the root never heard of it
-        if let Some(index) = self
-            .smithay_state
-            .unregistered
-            .iter()
-            .position(|&id| id == surface_id)
-        {
-            self.smithay_state.unregistered.remove(index);
+        // else the root never heard of it
+        let Some(wl_event_queue) = self.smithay_state.wl_event_queues.remove(surface_id) else {
             return;
-        }
+        };
 
         // its tile may be plucked, out of the root's tree
         if let Some(plucked) = &mut self.plucked
@@ -1972,10 +1975,8 @@ impl XdgShellHandler for AppletRunner {
                 self.plucked = None;
             }
         } else {
-            // the owning applet closes its tab
-            if let Some(queue) = wl_event_queue {
-                let _ = queue.send(WlSurfaceEvent::Destroyed);
-            }
+            // the owning applet closes its tab (it may be gone)
+            let _ = wl_event_queue.send(WlSurfaceEvent::Destroyed);
         }
 
         self.needs_redraw = true;
@@ -1990,7 +1991,7 @@ impl XdgShellHandler for AppletRunner {
             .popup_manager
             .track_popup(PopupKind::from(surface))
         {
-            dbg!("Failed to track popup:", err);
+            eprintln!("Failed to track a popup: {err}");
         }
     }
 
@@ -2391,13 +2392,10 @@ impl AppletRunner {
     }
 
     /// Whether `position` (window px) is on the fullscreen toplevel's screen
-    pub(crate) fn on_fullscreen_screen(&self, [pointer_x, pointer_y]: [f64; 2]) -> bool {
+    pub(crate) fn on_fullscreen_screen(&self, position: [f64; 2]) -> bool {
         self.smithay_state
             .fullscreen_screen()
-            .is_some_and(|[x, y, width, height]| {
-                let [x, y, width, height] = [x, y, width, height].map(f64::from);
-                (x..x + width).contains(&pointer_x) && (y..y + height).contains(&pointer_y)
-            })
+            .is_some_and(|screen| area_contains(screen, position))
     }
 
     /// Moves the pointer to `location` (focused on `focus` and its origin, same coordinates), then sends the event
@@ -2563,22 +2561,14 @@ impl XdgActivationHandler for AppletRunner {
         if token_data.timestamp.elapsed().as_secs() >= 10 {
             return;
         }
-        let Some(surface_id) = self
-            .smithay_state
-            .surfaces
-            .iter()
-            .find_map(|(surface_id, registered)| (*registered == surface).then_some(surface_id))
-        else {
+        let Some(surface_id) = self.smithay_state.surface_id_of(&surface) else {
             return;
         };
 
         self.smithay_state
             .send_wl_event(surface_id, WlSurfaceEvent::Focus);
-        self.smithay_state.seat.get_keyboard().unwrap().set_focus(
-            self,
-            Some(surface),
-            SERIAL_COUNTER.next_serial(),
-        );
+        // unless a layer surface has the keyboard
+        self.focus_wl_keyboard_on(surface);
     }
 }
 

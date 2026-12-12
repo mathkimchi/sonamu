@@ -1,7 +1,7 @@
 //! Floating toplevels (#148), like niri: dialogs (with a parent) and fixed-size ones (eg password prompts).
 //! Not in the node tree: centered over a screen, drawn and given input like overlay layer surfaces.
 
-use super::{Layer, SmithayState, TILED, window_geometry};
+use super::{Layer, SmithayState, TILED, window_geometry, xdg_toplevel};
 use crate::runner::AppletRunner;
 use smithay::{
     desktop::utils::bbox_from_surface_tree,
@@ -45,12 +45,7 @@ impl SmithayState {
             .floating
             .iter()
             .find(|floating| floating.toplevel.wl_surface() == root)?;
-        let [x, y, width, height] = self
-            .screens
-            .get(screen)
-            .or(self.screens.first())
-            .copied()
-            .unwrap_or_default();
+        let [x, y, width, height] = self.screen(screen);
         let size = window_geometry(root)
             .unwrap_or_else(|| bbox_from_surface_tree(root, (0, 0)))
             .size;
@@ -96,11 +91,10 @@ impl SmithayState {
     pub fn floating_elements(&self, device: &wgpu::Device, queue: &wgpu::Queue) -> Vec<UITree> {
         let size = self.screens_extent();
         self.floating_roots()
-            .enumerate()
-            .map(|(index, root)| {
+            .map(|root| {
                 let layers = self.floating_layers(root);
                 // being dragged: over the whole output, so wherever the pointer goes
-                let cursor = if self.floating_drag == Some(index) {
+                let cursor = if self.floating_drag.as_ref() == Some(root) {
                     Some(Cursor::Named(CursorIcon::Grabbing))
                 } else {
                     self.wl_cursor(&layers)
@@ -123,12 +117,13 @@ impl AppletRunner {
         let state = &mut self.smithay_state;
         let screen = state.screen_at(self.pointer_position).unwrap_or_default();
         state.enter_screen(toplevel.wl_surface(), screen);
-        // its own size, not a tile's
+        // its own size, not a tile's; and it's shown (`set_tile_areas` suspends what has no tile)
         toplevel.with_pending_state(|state| {
             state.size = None;
             for tiled in TILED {
                 state.states.unset(tiled);
             }
+            state.states.unset(xdg_toplevel::State::Suspended);
         });
         toplevel.send_configure();
         let root = toplevel.wl_surface().clone();
@@ -153,10 +148,11 @@ impl AppletRunner {
             return false;
         };
         state.floating.remove(index);
-        if state.floating_drag == Some(index) {
+        let root = Some(toplevel.wl_surface());
+        if state.floating_drag.as_ref() == root {
             state.floating_drag = None;
         }
-        if state.layer_focus.as_ref() == Some(toplevel.wl_surface()) {
+        if state.layer_focus.as_ref() == root {
             state.layer_focus = None;
         }
         // the keyboard goes back to Sonamu's focus (or a layer surface)
@@ -172,12 +168,19 @@ impl AppletRunner {
         last_position: [f64; 2],
     ) -> bool {
         let state = &mut self.smithay_state;
-        if let Some(index) = state.floating_drag {
+        // the dragged one is found each time: others come and go under it
+        if let Some(dragged) = state.floating_drag.clone() {
             match event.kind {
                 MouseEventKind::Motion => {
                     let [x, y] = [0, 1].map(|axis| event.position[axis] - last_position[axis]);
-                    state.floating[index].offset +=
-                        Point::<f64, Physical>::from((x, y)).to_logical(state.scale);
+                    let moved = Point::<f64, Physical>::from((x, y)).to_logical(state.scale);
+                    if let Some(floating) = state
+                        .floating
+                        .iter_mut()
+                        .find(|floating| *floating.toplevel.wl_surface() == dragged)
+                    {
+                        floating.offset += moved;
+                    }
                     self.needs_redraw = true;
                 }
                 MouseEventKind::Button {
@@ -213,7 +216,7 @@ impl AppletRunner {
         let floating = state.floating.remove(index);
         let root = floating.toplevel.wl_surface().clone();
         state.floating.push(floating);
-        state.floating_drag = Some(state.floating.len() - 1);
+        state.floating_drag = Some(root.clone());
         state.layer_focus = Some(root.clone());
         self.focus_wl_keyboard_on(root);
         self.needs_redraw = true;

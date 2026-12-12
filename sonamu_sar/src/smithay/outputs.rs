@@ -157,11 +157,19 @@ impl SmithayState {
     }
 
     /// The index of the screen under `position` (window px)
-    pub(crate) fn screen_at(&self, [px, py]: [f64; 2]) -> Option<usize> {
-        self.screens.iter().position(|&[x, y, width, height]| {
-            (f64::from(x)..f64::from(x + width)).contains(&px)
-                && (f64::from(y)..f64::from(y + height)).contains(&py)
-        })
+    pub(crate) fn screen_at(&self, position: [f64; 2]) -> Option<usize> {
+        self.screens
+            .iter()
+            .position(|&screen| area_contains(screen, position))
+    }
+
+    /// The screen at `index`; the main one if it's gone, nothing without screens
+    pub(super) fn screen(&self, index: usize) -> [u32; 4] {
+        self.screens
+            .get(index)
+            .or(self.screens.first())
+            .copied()
+            .unwrap_or_default()
     }
 
     /// Puts the surface on the screen's output only
@@ -204,6 +212,12 @@ impl SmithayState {
         }
         self.enter_screen(surface, self.layer_screen(surface));
     }
+}
+
+/// Whether `position` is in the area (`[x, y, width, height]`, the same px)
+pub(crate) fn area_contains([x, y, width, height]: [u32; 4], [px, py]: [f64; 2]) -> bool {
+    let [x, y, width, height] = [x, y, width, height].map(f64::from);
+    (x..x + width).contains(&px) && (y..y + height).contains(&py)
 }
 
 fn layer_output(surface: &WlSurface) -> Option<String> {
