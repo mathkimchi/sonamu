@@ -186,6 +186,9 @@ struct Host {
     views: Vec<View>,
     /// The view used last; `None` iff there are no views
     active: Option<ViewId>,
+    /// The view whose pluck or place the project hasn't answered yet (its holder asks one at a time): the answer
+    /// is for its node, whichever view is used meanwhile
+    asked: Option<ViewId>,
     /// The project's last `ScreenViews`
     sent: Option<(Vec<Option<DisplayContainerSize>>, usize)>,
     /// Damage the project published that no view read yet (surface, treeview)
@@ -238,6 +241,7 @@ fn run_host(
         project: Some(project),
         views: Vec::new(),
         active: None,
+        asked: None,
         sent: None,
         unread: [false; 2],
         links,
@@ -263,7 +267,8 @@ impl Host {
         }
     }
 
-    /// A request from the project: damage for every view, the rest for the one used last
+    /// A request from the project: damage for every view, an answer for the view that asked, the rest for the one
+    /// used last
     fn route(request: NodeRequest, host: &mut Self) {
         if let NodeRequest::Standard(StandardRequest::Damage(kind)) = request {
             host.unread[kind as usize] = true;
@@ -276,7 +281,13 @@ impl Host {
             }
             return;
         }
-        let view = host.active.and_then(|id| host.view(id));
+        let asked = match request {
+            NodeRequest::Standard(StandardRequest::Plucked(_) | StandardRequest::Placed(_)) => {
+                host.asked.take()
+            }
+            _ => None,
+        };
+        let view = asked.or(host.active).and_then(|id| host.view(id));
         if let Some(view) = view.or_else(|| host.views.first()) {
             view.send(ToView::Request(Box::new(request)));
         }
@@ -354,6 +365,9 @@ impl Host {
                     self.active = Some(view);
                     self.send_views();
                     self.tell_uid();
+                }
+                if matches!(event, StandardEvent::Pluck(_) | StandardEvent::Place(..)) {
+                    self.asked = Some(view);
                 }
                 if let Some(event) = self.on_project_screens(view, event) {
                     self.send(event);
@@ -821,6 +835,7 @@ mod tests {
             project: None,
             views: Vec::new(),
             active: None,
+            asked: None,
             sent: None,
             unread: [false; 2],
             links: Arc::default(),
