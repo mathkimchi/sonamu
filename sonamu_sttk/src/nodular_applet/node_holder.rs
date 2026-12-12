@@ -194,27 +194,12 @@ impl NodeHolder {
     /// except that its applet is asked to close rather than closed (eg a wl client may refuse).
     /// Returns what the holder's own node should do instead, like `handle_node_request`.
     pub fn handle_ui_event(&mut self, event: StandardEvent) -> Option<NodeRequest> {
-        let ui_event = match &event {
-            StandardEvent::UIEvent(ui_event) => Some(*ui_event),
-            _ => None,
-        };
         self.tree.handle_event(event);
         self.do_zoom_action();
         self.tree.wake_focused();
         let (id, request) = self.tree.take_keybind_request()?;
         if matches!(request, NodeRequest::Close) {
             self.request_close(id, false);
-            return None;
-        }
-        // a new child of a node holding its children: the keybind is done inside it, at its root
-        if matches!(request, NodeRequest::AddChild(_) | NodeRequest::Run(_))
-            && self.tree.holds_children(id)
-            && let Some(ui_event) = ui_event
-        {
-            self.tree.focus(id, true);
-            self.tree
-                .send_event(id, StandardEvent::Focus(WorldTreePath::root()));
-            self.tree.send_event(id, StandardEvent::UIEvent(ui_event));
             return None;
         }
         self.handle_node_request(id, request)
@@ -321,7 +306,8 @@ impl NodeHolder {
     /// (it may take it or give it back with `NodeRequest::Open`), otherwise under the focused node
     pub fn open(&mut self, open: OpenApplet) {
         let id = self.tree.focused_node();
-        if self.tree.is_inner(id) || self.tree.holds_children(id) {
+        // the focused node's main, if it has one
+        if self.tree.is_inner(id) {
             match self.tree.try_send_event(id, StandardEvent::Open(open)) {
                 Ok(()) => {}
                 // its main has ended (eg it panicked)
@@ -429,7 +415,8 @@ impl NodeHolder {
             return;
         }
         let id = self.tree.focused_node();
-        if self.tree.is_inner(id) || self.tree.holds_children(id) {
+        // the focused node's main, if it has one
+        if self.tree.is_inner(id) {
             match self
                 .tree
                 .try_send_event(id, StandardEvent::WlSurfaceRegistered(surface))
