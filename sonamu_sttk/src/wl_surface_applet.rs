@@ -19,10 +19,6 @@ use sonamu_ui::{
 };
 use std::time::Duration;
 
-/// Shows a wl surface (a wl client's toplevel) and forwards input to it.
-///
-/// The tree's holder tracks which node shows which surface,
-/// and closes the node once the surface is destroyed.
 /// What `command` takes; declared by the root, since wl tiles have no spawner
 pub const COMMANDS: [Signature; 2] = [
     Signature {
@@ -41,6 +37,10 @@ pub const COMMANDS: [Signature; 2] = [
     },
 ];
 
+/// Shows a wl surface (a wl client's toplevel) and forwards input to it.
+///
+/// The tree's holder tracks which node shows which surface; the tile asks its node to close once the surface is
+/// destroyed.
 pub struct WlSurfaceApplet {
     surface_id: WlSurfaceId,
     wl_request_queue: calloop::channel::Sender<(WlSurfaceId, WlSurfaceRequest)>,

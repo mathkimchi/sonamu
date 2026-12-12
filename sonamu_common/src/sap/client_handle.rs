@@ -136,8 +136,6 @@ impl ClientHandle {
     fn get_and_ack<T: Clone>(&self, state: &SharedState<T>) -> T {
         // this order matters; you should generally do the action first then send notification that you did it
         let value = state.get();
-        // TODO: just realized that I need to send this after the ui display confirms it too
-        // TODO: make surface damage ack a UI Event so UI display can send it too
         self.send_event(StandardEvent::DamageAck(state.kind()));
         value
     }

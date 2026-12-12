@@ -279,7 +279,6 @@ impl NodeHolder {
     /// Adds the applet under the node or after it, focused inside.
     /// A program's window goes there when it arrives.
     fn spawn(&mut self, id: NodeId, applet: NewApplet, sibling: bool) {
-        let (parent, position) = self.tree.spawn_target(id, sibling);
         let initializer = match applet {
             NewApplet::Terminal | NewApplet::Browser => {
                 let program = if applet == NewApplet::Terminal {
@@ -292,25 +291,25 @@ impl NodeHolder {
                 }
                 return;
             }
-            NewApplet::Group => GroupApplet::empty(self.directory.clone()),
-            NewApplet::Projects => {
-                let Some(initializer) = self.initializer(project_manager::SPAWNER, &[]) else {
-                    return;
-                };
-                initializer
-            }
+            NewApplet::Group => Some(GroupApplet::empty(self.directory.clone())),
+            NewApplet::Projects => self.initializer(project_manager::SPAWNER, &[]),
             NewApplet::FileManager => {
                 let directory = self
                     .directory
                     .as_ref()
                     .map(|directory| directory.to_string_lossy().into_owned());
                 let args: Vec<&str> = directory.as_deref().into_iter().collect();
-                let Some(initializer) = self.initializer("file_manager", &args) else {
-                    return;
-                };
-                initializer
+                self.initializer("file_manager", &args)
             }
         };
+        if let Some(initializer) = initializer {
+            self.add_focused(id, sibling, initializer);
+        }
+    }
+
+    /// Runs the applet as the node's last child or (`sibling`) right after it, focused inside
+    fn add_focused(&mut self, id: NodeId, sibling: bool, initializer: NodularAppletInitializer) {
+        let (parent, position) = self.tree.spawn_target(id, sibling);
         if let Some(new) = self.tree.add_child_at(parent, position, initializer) {
             self.tree.focus(new, true);
         }
@@ -340,12 +339,8 @@ impl NodeHolder {
     /// As the node's last child or (`sibling`) right after it, focused inside
     fn open_at(&mut self, id: NodeId, sibling: bool, OpenApplet { applet, args }: &OpenApplet) {
         let args: Vec<&str> = args.iter().map(String::as_str).collect();
-        let Some(initializer) = self.initializer(applet, &args) else {
-            return;
-        };
-        let (parent, position) = self.tree.spawn_target(id, sibling);
-        if let Some(new) = self.tree.add_child_at(parent, position, initializer) {
-            self.tree.focus(new, true);
+        if let Some(initializer) = self.initializer(applet, &args) {
+            self.add_focused(id, sibling, initializer);
         }
     }
 
@@ -393,10 +388,7 @@ impl NodeHolder {
             position = SpawnPosition::InsertChild { child_index };
         }
         // onto a node holding its children: inside it
-        if position == SpawnPosition::AppendChild
-            && let (id, true) = self.tree.closest_node_at(&node_path)
-            && self.tree.holds_children(id)
-        {
+        if position == SpawnPosition::AppendChild && exact && self.tree.holds_children(id) {
             inner.get_or_insert_with(WorldTreePath::root);
         }
 
@@ -530,16 +522,7 @@ impl NodeHolder {
                 ]))
             }
             "root" => Ok(Value::Node(self.tree.uid(self.tree.root()))),
-            "spawn" => {
-                let program = command::string_arg(args, 0)?;
-                let program_args = command::strings_arg(args, 1)?;
-                let program_args: Vec<&str> = program_args.iter().map(String::as_str).collect();
-                if self.run_with(program, &program_args) {
-                    Ok(Value::Nil)
-                } else {
-                    Err(format!("couldn't start {program}"))
-                }
-            }
+            "spawn" => self.spawn_command(args).map(|()| Value::Nil),
             "open" => {
                 let applet = command::string_arg(args, 0)?.to_string();
                 let args = command::strings_arg(args, 1)?;
@@ -556,6 +539,18 @@ impl NodeHolder {
                 Ok(Value::Nil)
             }
             _ => Err(command::unknown(name)),
+        }
+    }
+
+    /// The `spawn` command: starts the program (and its args) in the tree's directory
+    fn spawn_command(&self, args: &[Value]) -> Result<(), String> {
+        let program = command::string_arg(args, 0)?;
+        let program_args = command::strings_arg(args, 1)?;
+        let program_args: Vec<&str> = program_args.iter().map(String::as_str).collect();
+        if self.run_with(program, &program_args) {
+            Ok(())
+        } else {
+            Err(format!("couldn't start {program}"))
         }
     }
 
@@ -604,16 +599,7 @@ impl NodeHolder {
                 .and_then(|offset| request(self, NodeRequest::SwapSibling(offset as isize))),
             "toggle_half" => request(self, NodeRequest::ToggleHalf),
             // in this tree's directory (unlike the root tree's `spawn`, for keybinds in groups)
-            "spawn" => (|| {
-                let program = command::string_arg(args, 0)?;
-                let program_args = command::strings_arg(args, 1)?;
-                let program_args: Vec<&str> = program_args.iter().map(String::as_str).collect();
-                if self.run_with(program, &program_args) {
-                    Ok((Value::Nil, None))
-                } else {
-                    Err(format!("couldn't start {program}"))
-                }
-            })(),
+            "spawn" => self.spawn_command(args).map(|()| (Value::Nil, None)),
             // its window goes right after the node (in its parent's tree's directory)
             "spawn_sibling" => command::string_arg(args, 0)
                 .and_then(|program| request(self, NodeRequest::RunSibling(program.to_owned()))),

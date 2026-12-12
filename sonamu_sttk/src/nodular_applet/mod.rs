@@ -41,25 +41,6 @@ pub mod swipe;
 pub(crate) mod traversal;
 pub(crate) mod treeview;
 
-// pub struct RootApplet<Applet: BasicApplet> {
-//     inner: Applet,
-//     children: NodeApplet<Box<dyn BasicApplet>>,
-// }
-// impl<Applet: BasicApplet> BasicApplet for RootApplet<Applet> {
-//     type InitializingData = Applet::InitializingData;
-
-//     fn initialize(
-//         initializing_data: Self::InitializingData,
-//         hook: Box<dyn sonamu_sar::applet::RunnerHook>,
-//     ) -> Self {
-//         todo!()
-//     }
-
-//     fn handle_ui_event(&mut self, ui_event: sonamu_ui::ui_event::UIEvent) {
-//         todo!()
-//     }
-// }
-
 /// An applet; runs on its own thread as a client of the node holding it.
 pub trait StandardApplet {
     fn handle_standard_event(&mut self, standard_event: StandardEvent);
