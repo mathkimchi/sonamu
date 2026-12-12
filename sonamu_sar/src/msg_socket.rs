@@ -8,10 +8,10 @@ use sonamu_common::{
     sap::packets::{OpenApplet, StandardEvent},
 };
 use std::{
-    io::{Read, Write},
+    io::{ErrorKind, Read, Write},
     os::unix::net::{UnixListener, UnixStream},
     path::PathBuf,
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 /// Removes its file when dropped (with the event loop)
@@ -20,7 +20,7 @@ pub(crate) struct MsgSocket {
     path: PathBuf,
 }
 impl MsgSocket {
-    /// How long a sender may take to send its message, since reading it blocks the loop
+    /// How long a sender may take to send its whole message, since reading it blocks the loop
     const READ_TIMEOUT: Duration = Duration::from_millis(100);
 
     /// Replaces a stale file left by a runner that didn't exit cleanly
@@ -149,11 +149,26 @@ fn to_json(value: &Value) -> serde_json::Value {
     }
 }
 
+/// The connection's one message: all it sends until it shuts its writing half, within `READ_TIMEOUT`
 fn read_message(stream: &mut UnixStream) -> std::io::Result<Message> {
     stream.set_nonblocking(false)?;
-    stream.set_read_timeout(Some(MsgSocket::READ_TIMEOUT))?;
+    let deadline = Instant::now() + MsgSocket::READ_TIMEOUT;
     let mut bytes = Vec::new();
-    stream.read_to_end(&mut bytes)?;
+    let mut chunk = [0; 4096];
+    loop {
+        // a read's timeout is its own, so each gets what's left of the message's
+        let left = deadline.saturating_duration_since(Instant::now());
+        if left.is_zero() {
+            return Err(ErrorKind::TimedOut.into());
+        }
+        stream.set_read_timeout(Some(left))?;
+        match stream.read(&mut chunk) {
+            Ok(0) => break,
+            Ok(read) => bytes.extend_from_slice(&chunk[..read]),
+            Err(err) if err.kind() == ErrorKind::Interrupted => {}
+            Err(err) => return Err(err),
+        }
+    }
     Message::decode(&bytes).ok_or_else(|| std::io::Error::other("unknown message"))
 }
 
