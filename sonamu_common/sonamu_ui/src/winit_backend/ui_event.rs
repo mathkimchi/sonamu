@@ -95,7 +95,6 @@ pub struct KeyModifiers {
     pub shift: bool,
     pub caps_lock: bool,
     pub logo: bool,
-    // pub num_lock: bool,
 }
 #[derive(Debug, Clone, Copy)]
 pub enum KeySymbol {
@@ -129,11 +128,6 @@ impl KeyTrait for KeySymbol {
     }
 
     fn to_char(&self) -> Option<char> {
-        // if self.raw_code == 28 {
-        //     // FIXME: I added this bc I thought ENTER had no char, but it is actually `\r` already.
-        //     return Some('\n');
-        // }
-        // self.logical_key.to_text().and_then(|s| s.chars().nth(0))
         match self {
             Self::Enter => Some('\n'),
             Self::Backspace => Some('\u{8}'),
@@ -150,43 +144,26 @@ impl KeyModifiers {
         shift: false,
         caps_lock: false,
         logo: false,
-        // num_lock: false,
     };
 
     pub const CTRL: Self = Self {
         ctrl: true,
-        alt: false,
-        shift: false,
-        caps_lock: false,
-        logo: false,
-        // num_lock: false,
+        ..Self::NONE
     };
 
     pub const ALT: Self = Self {
-        ctrl: false,
         alt: true,
-        shift: false,
-        caps_lock: false,
-        logo: false,
-        // num_lock: false,
+        ..Self::NONE
     };
 
     pub const SHIFT: Self = Self {
-        ctrl: false,
-        alt: false,
         shift: true,
-        caps_lock: false,
-        logo: false,
-        // num_lock: false,
+        ..Self::NONE
     };
 
     pub const LOGO: Self = Self {
-        ctrl: false,
-        alt: false,
-        shift: false,
-        caps_lock: false,
         logo: true,
-        // num_lock: false,
+        ..Self::NONE
     };
 
     pub const CTRL_SHIFT: Self = Self::both(Self::CTRL, Self::SHIFT);
@@ -200,7 +177,6 @@ impl KeyModifiers {
             shift: self.shift | rhs.shift,
             caps_lock: self.caps_lock | rhs.caps_lock,
             logo: self.logo | rhs.logo,
-            // num_lock: self.num_lock | rhs.num_lock,
         }
     }
 }
@@ -213,7 +189,6 @@ impl From<winit::event::Modifiers> for KeyModifiers {
             // TODO
             caps_lock: false,
             logo: value.state().meta_key(),
-            // num_lock,
         }
     }
 }
@@ -234,7 +209,6 @@ impl std::ops::BitAnd for KeyModifiers {
             shift: self.shift & rhs.shift,
             caps_lock: self.caps_lock & rhs.caps_lock,
             logo: self.logo & rhs.logo,
-            // num_lock: self.num_lock & rhs.num_lock,
         }
     }
 }
