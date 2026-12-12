@@ -594,6 +594,13 @@ pub struct NotificationSettings {
     #[schemars(range(min = 0, max = 60))]
     pub timeout: f32,
 }
+impl NotificationSettings {
+    /// `timeout` (clamped to its range, as loading doesn't)
+    #[must_use]
+    pub fn timeout(&self) -> Duration {
+        Duration::from_secs_f32(self.timeout.clamp(0.0, 60.0))
+    }
+}
 
 /// The zoom-out view (#145); pinches scale it
 #[derive(Debug, Clone, PartialEq, Deserialize, JsonSchema)]

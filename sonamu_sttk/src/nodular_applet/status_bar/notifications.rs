@@ -207,12 +207,7 @@ impl Server {
             == Some(2);
         let timeout = match expire_timeout {
             // the setting's
-            -1 => Some(Duration::from_secs_f32(
-                sonamu_common::settings::get()
-                    .notifications
-                    .timeout
-                    .max(0.0),
-            )),
+            -1 => Some(sonamu_common::settings::get().notifications.timeout()),
             0 => None,
             ms => Some(Duration::from_millis(u64::from(ms.unsigned_abs()))),
         };
@@ -224,11 +219,14 @@ impl Server {
             app_icon
         };
         let mut store = self.store.lock().unwrap();
-        let id = if replaces_id == 0 {
+        // ids start at 1. One that isn't listed (dismissed, or another server's from before this one) isn't
+        // taken: a later new one would get the same id
+        let replaced = store.list.iter().position(|n| n.id == replaces_id);
+        let id = if replaced.is_some() {
+            replaces_id
+        } else {
             store.next_id += 1;
             store.next_id
-        } else {
-            replaces_id
         };
         let notification = Notification {
             id,
@@ -250,8 +248,8 @@ impl Server {
                 timeout.map(|timeout| Instant::now() + timeout)
             },
         };
-        match store.list.iter_mut().find(|n| n.id == id) {
-            Some(old) => *old = notification,
+        match replaced {
+            Some(index) => store.list[index] = notification,
             None => store.list.push(notification),
         }
         drop(store);
