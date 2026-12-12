@@ -1134,6 +1134,24 @@ mod tests {
         assert_eq!(groups, ["Global", "Windows", "Tree", "Traversal", "Swipe"]);
     }
 
+    /// A modifier `matches` doesn't know would be ignored, leaving the key bound with fewer modifiers
+    #[test]
+    fn unknown_modifiers_fail() {
+        let with_mods = |mods: &str| {
+            parse(&format!(
+                r#"{{"keybinds": {{"G": [{{"mods": {mods}, "key": "t", "shell": "true"}}]}}}}"#
+            ))
+        };
+        assert!(with_mods(r#"["super"]"#).is_err());
+        assert!(with_mods(r#"["logo", "control"]"#).is_err());
+        let loaded = with_mods(r#"["Logo", "SHIFT"]"#).unwrap();
+        let keybind = loaded.settings.all_keybinds().next().unwrap();
+        let t = Some(KeySymbol::Char('t'));
+        assert!(keybind.matches(t, 20, [false, false, true, true]));
+        assert!(!keybind.matches(t, 20, [false, false, false, true]));
+        assert!(!keybind.matches(t, 20, [false, false, false, false]));
+    }
+
     #[test]
     fn flat_keybinds_fail() {
         assert!(parse(r#"{"keybinds": [{"key": "x", "shell": "true"}]}"#).is_err());
