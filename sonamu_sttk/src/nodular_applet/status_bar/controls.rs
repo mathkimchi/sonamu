@@ -397,3 +397,19 @@ fn sinks() -> Vec<Sink> {
     }
     sinks
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn network_lines_are_unescaped() {
+        let ssid = |line| network(line).map(|network| network.ssid);
+        assert_eq!(ssid("yes:70:home"), Some("home".to_string()));
+        assert_eq!(ssid(r"no:40:a\:b\\c:d"), Some(r"a:b\c:d".to_string()));
+        // hidden, or not a network's line
+        assert_eq!(ssid("no:40:"), None);
+        assert_eq!(ssid("no:strong:home"), None);
+        assert_eq!(ssid(""), None);
+    }
+}

@@ -141,6 +141,12 @@ mod tests {
             split_exec(r#""/opt/My App/app" --flag=%% -x"#),
             ["/opt/My App/app", "--flag=%", "-x"]
         );
+        assert_eq!(
+            split_exec(r#"sh  -c "" 'a b' \"c %F"#),
+            ["sh", "-c", "'a", "b'", "\"c"]
+        );
+        assert_eq!(split_exec("%U"), [""; 0]);
+        assert_eq!(split_exec(""), [""; 0]);
     }
 
     #[test]

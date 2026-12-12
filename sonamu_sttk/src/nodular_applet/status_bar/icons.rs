@@ -237,3 +237,19 @@ fn load(path: &Path) -> Option<Image> {
         Image::new(image.width(), image.height(), image.into_raw())
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_icons_size_is_its_directorys() {
+        let score = |path: &str| icon_file(Path::new(path)).map(|(_, score)| score);
+        assert_eq!(score("/icons/hicolor/48x48/apps/app.png"), Some(2));
+        assert_eq!(score("/icons/hicolor/16x16/apps/app.png"), Some(34));
+        // not its name's
+        assert_eq!(score("/pixmaps/32x.png"), Some(100));
+        assert_eq!(score("/icons/hicolor/scalable/apps/app.svg"), Some(1));
+        assert_eq!(score("/icons/hicolor/index.theme"), None);
+    }
+}
