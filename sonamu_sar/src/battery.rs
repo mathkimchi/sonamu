@@ -1,5 +1,5 @@
 //! Low battery warnings (#135): a desktop notification at 20%, then a critical one at 10%, while discharging.
-//! Also whether it's on battery (`on_battery`), for `battery_wallpaper`.
+//! Also whether it's on battery (`on_battery`), for `battery_wallpaper`. Only the system's batteries count.
 
 use sonamu_common::notification::Replacing;
 use std::{
@@ -32,8 +32,12 @@ pub fn watch() {
             // the lowest threshold warned about since it last charged
             let mut warned = None;
             loop {
-                if let Some((capacity, discharging)) = read() {
-                    ON_BATTERY.store(discharging, Ordering::Relaxed);
+                let batteries = read(Path::new("/sys/class/power_supply"));
+                ON_BATTERY.store(
+                    batteries.is_some_and(|(_, discharging)| discharging),
+                    Ordering::Relaxed,
+                );
+                if let Some((capacity, discharging)) = batteries {
                     let warning = warning(capacity, discharging, warned);
                     if let Some(threshold) = warning.filter(|&threshold| Some(threshold) != warned)
                     {
@@ -65,7 +69,7 @@ fn warning(capacity: u8, discharging: bool, warned: Option<u8>) -> Option<u8> {
 }
 
 fn notify(capacity: u8, threshold: u8) {
-    let critical = threshold == THRESHOLDS[THRESHOLDS.len() - 1];
+    let critical = THRESHOLDS.last() == Some(&threshold);
     NOTIFICATION.send(
         format!("Battery low: {capacity}%"),
         if critical {
@@ -78,18 +82,21 @@ fn notify(capacity: u8, threshold: u8) {
     );
 }
 
-/// The batteries' average charge (percent), and whether any is discharging; `None` without a battery
-fn read() -> Option<(u8, bool)> {
+/// The batteries' (in `power_supplies`, sysfs') average charge (percent), and whether any is discharging; `None`
+/// without a battery
+fn read(power_supplies: &Path) -> Option<(u8, bool)> {
     let read = |path: &Path, name: &str| {
         fs::read_to_string(path.join(name))
             .map(|value| value.trim().to_string())
             .ok()
     };
-    let batteries: Vec<(u32, bool)> = fs::read_dir("/sys/class/power_supply")
+    let batteries: Vec<(u8, bool)> = fs::read_dir(power_supplies)
         .ok()?
         .filter_map(Result::ok)
         .map(|entry| entry.path())
         .filter(|path| read(path, "type").as_deref() == Some("Battery"))
+        // not a peripheral's (eg a wireless mouse's, always discharging)
+        .filter(|path| read(path, "scope").as_deref() != Some("Device"))
         .filter_map(|path| {
             let capacity = read(&path, "capacity")?.parse().ok()?;
             Some((
@@ -101,9 +108,12 @@ fn read() -> Option<(u8, bool)> {
     let count = u32::try_from(batteries.len())
         .ok()
         .filter(|&count| count > 0)?;
-    let average = batteries.iter().map(|&(capacity, _)| capacity).sum::<u32>() / count;
+    let total: u32 = batteries
+        .iter()
+        .map(|&(capacity, _)| u32::from(capacity))
+        .sum();
     Some((
-        u8::try_from(average).ok()?,
+        u8::try_from(total / count).ok()?,
         batteries.iter().any(|&(_, discharging)| discharging),
     ))
 }
