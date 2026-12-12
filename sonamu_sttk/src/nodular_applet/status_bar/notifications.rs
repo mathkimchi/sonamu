@@ -267,3 +267,45 @@ impl Server {
         ("Sonamu", "Sonamu", env!("CARGO_PKG_VERSION"), "1.2")
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn replacing_one_not_listed_makes_a_new_one() {
+        let (signals, _receiver) = mpsc::channel();
+        let server = Server {
+            store: Arc::default(),
+            changed: Arc::new(|| {}),
+            signals,
+        };
+        let notify = |replaces: u32| {
+            let text = String::new;
+            server.notify(
+                text(),
+                replaces,
+                text(),
+                text(),
+                text(),
+                Vec::new(),
+                HashMap::new(),
+                -1,
+            )
+        };
+        // eg an id from the server before this one
+        let stale = notify(2);
+        let ids = [stale, notify(0), notify(0)];
+        assert_eq!(ids, [1, 2, 3]);
+        assert_eq!(notify(2), 2);
+        let listed: Vec<u32> = server
+            .store
+            .lock()
+            .unwrap()
+            .list
+            .iter()
+            .map(|n| n.id)
+            .collect();
+        assert_eq!(listed, ids);
+    }
+}
