@@ -321,7 +321,12 @@ impl NodeHolder {
     pub fn open(&mut self, open: OpenApplet) {
         let id = self.tree.focused_node();
         if self.tree.is_inner(id) || self.tree.holds_children(id) {
-            self.tree.send_event(id, StandardEvent::Open(open));
+            match self.tree.try_send_event(id, StandardEvent::Open(open)) {
+                Ok(()) => {}
+                // its main has ended (eg it panicked)
+                Err(StandardEvent::Open(open)) => self.open_under(id, &open),
+                Err(_) => unreachable!("the event is given back as is"),
+            }
         } else {
             self.open_under(id, &open);
         }
@@ -431,8 +436,17 @@ impl NodeHolder {
         }
         let id = self.tree.focused_node();
         if self.tree.is_inner(id) || self.tree.holds_children(id) {
-            self.tree
-                .send_event(id, StandardEvent::WlSurfaceRegistered(surface));
+            match self
+                .tree
+                .try_send_event(id, StandardEvent::WlSurfaceRegistered(surface))
+            {
+                Ok(()) => {}
+                // its main has ended (eg it panicked): the window would never be shown
+                Err(StandardEvent::WlSurfaceRegistered(surface)) => {
+                    self.tree.add_wl_surface(id, surface);
+                }
+                Err(_) => unreachable!("the event is given back as is"),
+            }
         } else {
             self.tree.add_wl_surface(id, surface);
         }
@@ -627,6 +641,34 @@ impl NodeHolder {
         })
     }
 
+    /// The node's applet answered the pluck passed in to it (`start_pluck`)
+    fn plucked(&mut self, id: NodeId, plucked: Option<DetachedTree>) {
+        if self.pending != Some(Pending::Pluck(id)) {
+            log::warn!("Unexpected `Plucked` from {id:?}; dropping it");
+            return;
+        }
+        self.pending = None;
+        match plucked {
+            Some(plucked) => self.send(StandardRequest::Plucked(Some(plucked))),
+            // nothing inside, so the node itself
+            None => self.to_pluck = Some(id),
+        }
+    }
+
+    /// The node's applet answered the place passed in to it (`start_place`)
+    fn placed(&mut self, id: NodeId, given_back: Option<DetachedTree>) {
+        if self.pending != Some(Pending::Place(id)) {
+            log::warn!("Unexpected `Placed` from {id:?}; dropping it");
+            return;
+        }
+        self.pending = None;
+        // the applet couldn't, so it becomes the node's child
+        if let Some(tree) = given_back {
+            self.tree.place(id, SpawnPosition::AppendChild, tree);
+        }
+        self.send(StandardRequest::Placed(None));
+    }
+
     /// From the node's main. Returns what the holder's own node should do instead.
     pub fn handle_node_request(&mut self, id: NodeId, request: NodeRequest) -> Option<NodeRequest> {
         match request {
@@ -638,28 +680,10 @@ impl NodeHolder {
                 self.tree.set_inner_wl_focus(id, surface_id);
             }
             NodeRequest::Standard(StandardRequest::Plucked(plucked)) => {
-                if self.pending != Some(Pending::Pluck(id)) {
-                    log::warn!("Unexpected `Plucked` from {id:?}; dropping it");
-                    return None;
-                }
-                self.pending = None;
-                match plucked {
-                    Some(plucked) => self.send(StandardRequest::Plucked(Some(plucked))),
-                    // nothing inside, so the node itself
-                    None => self.to_pluck = Some(id),
-                }
+                self.plucked(id, plucked);
             }
             NodeRequest::Standard(StandardRequest::Placed(given_back)) => {
-                if self.pending != Some(Pending::Place(id)) {
-                    log::warn!("Unexpected `Placed` from {id:?}; dropping it");
-                    return None;
-                }
-                self.pending = None;
-                // the applet couldn't, so it becomes the node's child
-                if let Some(tree) = given_back {
-                    self.tree.place(id, SpawnPosition::AppendChild, tree);
-                }
-                self.send(StandardRequest::Placed(None));
+                self.placed(id, given_back);
             }
             NodeRequest::Standard(StandardRequest::GetSettings) => self.tree.send_event(
                 id,
@@ -723,6 +747,15 @@ impl NodeHolder {
             }
             NodeRequest::OpenSibling(open) if self.group && id == self.tree.root() => {
                 return Some(NodeRequest::OpenSibling(open));
+            }
+            // given back by a node that closed meanwhile: where a new one goes now
+            NodeRequest::Open(open) | NodeRequest::OpenSibling(open)
+                if !self.tree.contains_node(id) =>
+            {
+                self.open(open);
+            }
+            NodeRequest::AddWlSurface(surface) if !self.tree.contains_node(id) => {
+                self.add_wl_surface(surface);
             }
             NodeRequest::OpenSibling(open) => self.open_at(id, true, &open),
             NodeRequest::AddWlSurface(surface) => self.tree.add_wl_surface(id, surface),

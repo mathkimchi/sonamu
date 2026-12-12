@@ -695,8 +695,12 @@ impl NodeTree {
                     .then_some(id)
             });
             if let Some(id) = inside {
-                self.send_event(id, StandardEvent::WlSurfaceRegistered(surface));
-                return Ok(());
+                return match self.try_send_event(id, StandardEvent::WlSurfaceRegistered(surface)) {
+                    Ok(()) => Ok(()),
+                    // its main has ended (eg it panicked) with a tile still awaiting inside
+                    Err(StandardEvent::WlSurfaceRegistered(surface)) => Err(Box::new(surface)),
+                    Err(_) => unreachable!("the event is given back as is"),
+                };
             }
         }
         Err(Box::new(surface))
