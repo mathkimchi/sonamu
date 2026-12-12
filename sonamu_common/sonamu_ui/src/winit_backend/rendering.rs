@@ -1133,7 +1133,8 @@ impl UIDisplay {
             gpu_timer.collect(device, profile);
         }
         do_pending(device, queue, content);
-        instances.prepare(device, content.elements.len());
+        // and the black rect clearing a partial redraw
+        instances.prepare(device, content.elements.len() + 1);
         let size = [texture.width(), texture.height()];
         let origin_px = origin;
         let origin = origin.map(|coord| coord as f32);
