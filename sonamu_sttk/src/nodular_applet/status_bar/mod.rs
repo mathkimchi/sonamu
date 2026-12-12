@@ -47,10 +47,12 @@ pub fn height() -> u32 {
     ui::row_height().ceil().to_px()
 }
 
-/// `text` cut to `max` columns, with `…` if cut
+/// `text` on one line (control characters, eg a line break in a notification's title, become spaces), cut to `max`
+/// columns, with `…` if cut
 fn cut(text: &str, max: usize) -> String {
-    if columns(text) <= max {
-        return text.to_string();
+    let text = text.replace(char::is_control, " ");
+    if columns(&text) <= max {
+        return text;
     }
     let mut out = String::new();
     for c in text.chars() {
@@ -616,16 +618,23 @@ impl StatusBar {
     }
 
     /// The notification popping up at `[x, y]`, and the line and column there
-    fn notification_at(&self, [x, y]: [f64; 2], width: f32) -> Option<(u32, Option<Cell>)> {
+    fn notification_at(&self, position: [f64; 2], width: f32) -> Option<(u32, Option<Cell>)> {
         self.popup_notification_areas(width)
             .into_iter()
             .find_map(|(id, area)| {
-                let [ax, ay, aw, ah] = area.map(f64::from);
-                ((ax..ax + aw).contains(&x) && (ay..ay + ah).contains(&y)).then(|| {
-                    let scale = f64::from(notification_scale(width));
-                    (id, Lines::new().at([(x - ax) / scale, (y - ay) / scale]))
-                })
+                let local = within(area, notification_scale(width), position)?;
+                Some((id, Lines::new().at(local)))
             })
+    }
+
+    /// `position` in the open popup, in its own unscaled coords
+    fn in_popup(&self, placed: &[Placed], position: [f64; 2], width: f32) -> Option<[f64; 2]> {
+        let popup = self.popup?;
+        within(
+            self.popup_area(popup, placed, width),
+            self.popup_scale(popup, width),
+            position,
+        )
     }
 
     fn popup_items(&self, settings: &Settings, popup: Popup) -> Vec<UITree> {
@@ -732,20 +741,16 @@ impl StatusBar {
     ) -> BarResponse {
         let placed = self.layout(state, palette, width);
         let [x, y] = event.position;
-        let hovered = (y < f64::from(height()))
+        let hovered = on_bar(y)
             .then(|| segment_at(&placed, x).map(|(segment, _)| segment))
             .flatten();
         let hover_changed = hovered != self.hovered;
         self.hovered = hovered;
         let mut response = self.mouse(state, &placed, event, width);
         // after: the popup may have changed
-        let cell = self.popup.and_then(|popup| {
-            let [ax, ay, aw, ah] = self.popup_area(popup, &placed, width).map(f64::from);
-            let scale = f64::from(self.popup_scale(popup, width));
-            ((ax..ax + aw).contains(&x) && (ay..ay + ah).contains(&y))
-                .then(|| Lines::new().at([(x - ax) / scale, (y - ay) / scale]))
-                .flatten()
-        });
+        let cell = self
+            .in_popup(&placed, [x, y], width)
+            .and_then(|local| Lines::new().at(local));
         let notification = self
             .notification_at([x, y], width)
             .and_then(|(id, cell)| Some((id, cell?)));
@@ -765,7 +770,7 @@ impl StatusBar {
         width: f32,
     ) -> BarResponse {
         let [x, y] = event.position;
-        let on_bar = y < f64::from(height());
+        let on_bar = on_bar(y);
         if let MouseEventKind::Scroll { delta, v120, .. } = event.kind {
             return self.scroll(placed, [x, y], width, delta, v120);
         }
@@ -777,19 +782,9 @@ impl StatusBar {
             _ => None,
         };
         let pressed = button == Some(BTN_LEFT);
-        let inside = |[ax, ay, aw, ah]: [f32; 4]| {
-            let [ax, ay, aw, ah] = [ax, ay, aw, ah].map(f64::from);
-            (ax..ax + aw).contains(&x) && (ay..ay + ah).contains(&y)
-        };
         let was = self.popup;
         if let Some(popup) = self.popup {
-            let area = self.popup_area(popup, placed, width);
-            if inside(area) {
-                let scale = f64::from(self.popup_scale(popup, width));
-                let local = [
-                    (x - f64::from(area[0])) / scale,
-                    (y - f64::from(area[1])) / scale,
-                ];
+            if let Some(local) = self.in_popup(placed, [x, y], width) {
                 let damaged = pressed && self.click_popup(popup, local);
                 return BarResponse {
                     consumed: true,
@@ -872,13 +867,8 @@ impl StatusBar {
         delta: [f64; 2],
         v120: Option<[i32; 2]>,
     ) -> BarResponse {
-        let popup_area = self
-            .popup
-            .map(|popup| self.popup_area(popup, placed, width).map(f64::from));
-        let in_popup = popup_area.is_some_and(|[px, py, pw, ph]| {
-            (px..px + pw).contains(&x) && (py..py + ph).contains(&y)
-        });
-        let on_bar = y < f64::from(height());
+        let in_popup = self.in_popup(placed, [x, y], width).is_some();
+        let on_bar = on_bar(y);
         if !on_bar && !in_popup {
             return BarResponse::default();
         }
@@ -987,26 +977,24 @@ impl StatusBar {
         })
     }
 
-    /// A click `x` px into the tray: left activates, middle secondary-activates, right opens the menu
+    /// A click `x` px into the tray: left activates (opens the menu of one that is only a menu), middle
+    /// secondary-activates, right opens the menu
     #[expect(clippy::cast_sign_loss, reason = "an icon's index")]
     fn click_tray(&mut self, button: u32, x: f64) {
         let index = (x.max(0.0) / f64::from(3.0 * char_width())) as usize;
         let Some(item) = self.tray_items().into_iter().nth(index) else {
             return;
         };
-        match button {
-            BTN_LEFT if item.item_is_menu => {
-                self.tray.activate(&item);
-                self.set_popup(Some(Popup::TrayMenu(ScrollList::default())));
-            }
-            BTN_LEFT => self.tray.activate(&item),
-            BTN_MIDDLE => self.tray.secondary_activate(&item),
-            BTN_RIGHT => {
-                self.set_popup(None);
-                self.tray.open_menu(&item);
-                self.set_popup(Some(Popup::TrayMenu(ScrollList::default())));
-            }
-            _ => {}
+        let for_menu = button == BTN_RIGHT || (button == BTN_LEFT && item.item_is_menu);
+        if for_menu && item.menu.is_some() {
+            // first: closing forgets the menu read before (another item's)
+            self.set_popup(None);
+            self.tray.open_menu(&item);
+            self.set_popup(Some(Popup::TrayMenu(ScrollList::default())));
+        } else if button == BTN_LEFT {
+            self.tray.activate(&item);
+        } else if button == BTN_MIDDLE {
+            self.tray.secondary_activate(&item);
         }
     }
 
@@ -1108,12 +1096,7 @@ impl StatusBar {
             hub::Click::ToggleWifi => controls.toggle_wifi(),
             hub::Click::ConnectWifi(ssid) => controls.connect_wifi(ssid),
             hub::Click::ToggleBluetooth => controls.toggle_bluetooth(),
-            hub::Click::ToggleDevice(index) => {
-                let device = controls.state.lock().unwrap().devices.get(index).cloned();
-                if let Some(device) = device {
-                    controls.toggle_device(&device);
-                }
-            }
+            hub::Click::ToggleDevice(device) => controls.toggle_device(&device),
             hub::Click::ToggleMute => controls.toggle_mute(),
             hub::Click::Volume(level) => controls.set_volume(level),
             hub::Click::Output(id) => controls.set_default_sink(id),
@@ -1139,7 +1122,6 @@ impl StatusBar {
         }
     }
 
-    /// Sets the segments by name, `left` and `right` each left to right (`sonamu.bar_layout`)
     /// A monitor's brightness changed (`StandardEvent::Brightness`): the slider is the main screen's (`main`)
     pub fn brightness_changed(&self, screen: String, level: f32, main: bool, osd: bool) {
         let mut state = self.controls.state.lock().unwrap();
@@ -1152,6 +1134,7 @@ impl StatusBar {
         }
     }
 
+    /// Sets the segments by name, `left` and `right` each left to right (`sonamu.bar_layout`)
     pub fn set_layout(&mut self, left: &[String], right: &[String]) -> Result<(), String> {
         let named = |names: &[String]| -> Result<Vec<Segment>, String> {
             names.iter().map(|name| Segment::named(name)).collect()
@@ -1222,6 +1205,19 @@ impl StatusBar {
         self.shown = shown;
         changed
     }
+}
+
+/// Whether `y` (in a screen's coords) is on its bar's row; not above the screen (eg a press on the screen above)
+fn on_bar(y: f64) -> bool {
+    (0.0..f64::from(height())).contains(&y)
+}
+
+/// `position` in a popup at `area` (`[x, y, width, height]`, drawn `scale`d), in its own unscaled coords; `None`
+/// outside it
+fn within([ax, ay, aw, ah]: [f32; 4], scale: f32, [x, y]: [f64; 2]) -> Option<[f64; 2]> {
+    let [ax, ay, aw, ah, scale] = [ax, ay, aw, ah, scale].map(f64::from);
+    ((ax..ax + aw).contains(&x) && (ay..ay + ah).contains(&y))
+        .then(|| [(x - ax) / scale, (y - ay) / scale])
 }
 
 /// The segment at `x` on the bar, and its `[left, width]`; half the gap around each is its too

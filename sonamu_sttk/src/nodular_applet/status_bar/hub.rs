@@ -3,7 +3,7 @@
 
 use super::{
     Lines, Spans,
-    controls::{Osd, State, Volume},
+    controls::{Device, Osd, State, Volume},
     cut, justified,
     system::Power,
     widgets::{Button, Cell, ScrollList, label_color},
@@ -117,7 +117,7 @@ pub enum Click {
     ToggleWifi,
     ConnectWifi(String),
     ToggleBluetooth,
-    ToggleDevice(usize),
+    ToggleDevice(Device),
     ToggleMute,
     Volume(f32),
     Output(String),
@@ -320,7 +320,7 @@ fn line_parts(
             let device = &state.devices[index];
             let right = if device.connected { "connected" } else { "" };
             let text = justified(COLUMNS, &format!("   {}", device.name), right);
-            row(text, device.connected, Click::ToggleDevice(index))
+            row(text, device.connected, Click::ToggleDevice(device.clone()))
         }
         Line::Volume => volume_parts(state, open, palette),
         Line::Output(id) => {

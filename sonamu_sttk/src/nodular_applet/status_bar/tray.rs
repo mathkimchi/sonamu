@@ -92,14 +92,11 @@ impl Tray {
         }
     }
 
-    /// Left click: its menu if it's only a menu, else `Activate`
+    /// Left click
     pub fn activate(&self, item: &Item) {
-        let command = if item.item_is_menu && item.menu.is_some() {
-            Command::OpenMenu(item.service.clone(), item.menu.clone().unwrap_or_default())
-        } else {
-            Command::Activate(item.service.clone(), item.path.clone())
-        };
-        let _ = self.commands.send(command);
+        let _ = self
+            .commands
+            .send(Command::Activate(item.service.clone(), item.path.clone()));
     }
 
     /// Middle click
@@ -110,7 +107,7 @@ impl Tray {
         ));
     }
 
-    /// Right click: reads its menu (shown once read)
+    /// Reads its menu, if it has one (shown once read)
     pub fn open_menu(&self, item: &Item) {
         if let Some(menu) = &item.menu {
             let _ = self
