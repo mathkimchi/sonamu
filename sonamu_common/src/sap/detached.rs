@@ -63,8 +63,8 @@ impl std::fmt::Debug for DetachedClient {
 /// The treeview label of a node with no main (eg a container)
 pub const EMPTY_LABEL: &str = "(empty)";
 
-/// A plucked part of a tree: a client with its children
-#[derive(Debug)]
+/// A plucked part of a tree: a client with its children, and what its node knew of the client
+#[derive(Debug, Default)]
 pub struct DetachedTree {
     /// `None` for containers
     pub main: Option<DetachedClient>,
@@ -74,20 +74,19 @@ pub struct DetachedTree {
     pub hibernated: Option<SavedApplet>,
     /// `main` stands in for a restored wl client that is starting, until its toplevel comes
     pub awaiting: Option<AwaitedWl>,
+    /// The wl surface focus is on inside `main` (eg a group), as it last told its node
+    /// (`StandardRequest::WlKeyboardFocus`, only sent when it changes)
+    pub inner_wl_focus: Option<WlSurfaceId>,
     /// Kept by the node in its new world (`None`: a new one)
     pub uid: Option<NodeUid>,
     pub children: Vec<Self>,
 }
 impl DetachedTree {
     /// A tree of just this client
-    pub const fn leaf(main: DetachedClient) -> Self {
+    pub fn leaf(main: DetachedClient) -> Self {
         Self {
             main: Some(main),
-            wl_surface: None,
-            hibernated: None,
-            awaiting: None,
-            uid: None,
-            children: Vec::new(),
+            ..Self::default()
         }
     }
 

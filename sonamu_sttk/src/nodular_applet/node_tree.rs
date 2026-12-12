@@ -546,6 +546,7 @@ impl NodeTree {
         let id = self.nodes.insert_with_key(|id| Node {
             hibernated: tree.hibernated,
             awaiting: tree.awaiting,
+            inner_wl_focus: tree.inner_wl_focus,
             uid: tree.uid.unwrap_or_default(),
             ..Node::new(tree.main.map(|main| attach_client(id, main)), parent)
         });
@@ -743,6 +744,7 @@ impl NodeTree {
             wl_surface,
             hibernated: node.hibernated,
             awaiting: node.awaiting,
+            inner_wl_focus: node.inner_wl_focus,
             uid: Some(node.uid),
             children: node
                 .children
@@ -2003,12 +2005,9 @@ impl NodeTree {
             .map(|child| self.detach_subtree(child))
             .collect();
         let contents = DetachedTree {
-            main: None,
             uid: inner.id,
             children,
-            wl_surface: None,
-            hibernated: None,
-            awaiting: None,
+            ..DetachedTree::default()
         };
         let id = self.insert_node_with_uid(
             Some(parent),

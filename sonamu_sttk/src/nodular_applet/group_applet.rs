@@ -402,15 +402,8 @@ impl GroupApplet {
     /// Makes a group with nothing in it, in `directory`
     pub fn empty(directory: Option<PathBuf>) -> NodularAppletInitializer {
         NodularAppletInitializer::holding_children(move |hook| {
-            let contents = DetachedTree {
-                main: None,
-                wl_surface: None,
-                hibernated: None,
-                awaiting: None,
-                uid: None,
-                children: Vec::new(),
-            };
             let mut group = Self::with_tree(hook, |spawn_client, attach_client, world| {
+                let contents = DetachedTree::default();
                 NodeTree::from_detached(contents, spawn_client, attach_client, world)
             });
             group.holder.directory = directory;
@@ -420,12 +413,8 @@ impl GroupApplet {
 
     fn new(subtree: DetachedTree, hook: AppletContext) -> Self {
         let contents = DetachedTree {
-            main: None,
-            wl_surface: None,
-            hibernated: None,
-            awaiting: None,
-            uid: None,
             children: vec![subtree],
+            ..DetachedTree::default()
         };
         Self::with_tree(hook, |spawn_client, attach_client, world| {
             NodeTree::from_detached(contents, spawn_client, attach_client, world)
