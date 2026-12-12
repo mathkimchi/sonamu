@@ -1044,12 +1044,7 @@ impl NodeTree {
     /// Adds the tree as the parent's child at `position` (the root's if the parent is gone) and focuses it
     pub fn place(&mut self, parent: NodeId, position: SpawnPosition, tree: DetachedTree) -> NodeId {
         // eg it closed while its applet was being asked to place
-        let parent = if self.nodes.contains_key(parent) {
-            parent
-        } else {
-            self.root
-        };
-        let (parent, position) = self.child_target(parent, position);
+        let (parent, position) = self.child_target(self.live_or_root(parent), position);
         let id = self.attach_subtree(Some(parent), tree);
         let children = &mut self.nodes[parent].children;
         match position {
@@ -1058,9 +1053,7 @@ impl NodeTree {
             }
             _ => children.push(id),
         }
-        self.focus_node(id);
-        self.nodes[id].focus = FocusIndex::Here;
-        self.damaged = true;
+        self.focus(id, true);
         id
     }
 
@@ -1087,8 +1080,7 @@ impl NodeTree {
         let Some(id) = self.node_at(&node_path) else {
             return;
         };
-        self.focus_node(id);
-        self.nodes[id].focus = FocusIndex::Here;
+        self.focus(id, true);
         // so the path inside goes to the woken applet
         self.wake_focused();
         match inner {
@@ -1359,11 +1351,9 @@ impl NodeTree {
 
     /// Widens the view root if focus left it. Run after each batch of changes.
     pub fn update_view_root(&mut self) {
-        let old = self.view_root;
-        // pluck and close move it themselves; just in case
-        if !self.nodes.contains_key(self.view_root) {
-            self.view_root = self.root;
-        }
+        // every edit keeps it a node; just in case
+        let old = self.live_or_root(self.view_root);
+        self.view_root = old;
         let focused = self.focused_node();
         // eg traversing to the parent past it
         while !self.contains(self.view_root, focused)
@@ -1383,9 +1373,16 @@ impl NodeTree {
         }
         self.screens
             .get(screen)
-            .map(|screen| screen.view_root)
-            .filter(|&id| self.nodes.contains_key(id))
-            .unwrap_or(self.root)
+            .map_or(self.root, |screen| self.live_or_root(screen.view_root))
+    }
+
+    /// The node, or the root if it is gone (eg what a screen was left showing)
+    fn live_or_root(&self, id: NodeId) -> NodeId {
+        if self.nodes.contains_key(id) {
+            id
+        } else {
+            self.root
+        }
     }
 
     /// The screen's view root's path in the node tree
@@ -1469,8 +1466,7 @@ impl NodeTree {
         if !self.contains(self.view_root, id) {
             self.view_root = self.root;
         }
-        self.focus_node(id);
-        self.nodes[id].focus = FocusIndex::Here;
+        self.focus(id, true);
         self.wake_focused();
         if inner.is_empty() {
             self.selected(id);
@@ -1569,9 +1565,7 @@ impl NodeTree {
         self.pointer_grab = None;
         // the other screen's, so it isn't taken as zooming (#167)
         self.was_zoomed = None;
-        self.view_root = Some(view_root)
-            .filter(|&id| self.nodes.contains_key(id))
-            .unwrap_or(self.root);
+        self.view_root = self.live_or_root(view_root);
         if self.contains(self.view_root, id) {
             self.focus(id, inner && self.has_main(id));
             self.wake_focused();
@@ -1592,9 +1586,7 @@ impl NodeTree {
         }
         self.screens
             .get(screen)
-            .map(|shown| shown.focus.0)
-            .filter(|&id| self.nodes.contains_key(id))
-            .unwrap_or(self.root)
+            .map_or(self.root, |shown| self.live_or_root(shown.focus.0))
     }
 
     pub fn screen_size(&self, screen: usize) -> Option<DisplayContainerSize> {
@@ -2207,8 +2199,7 @@ impl NodeTree {
                     .get(pane.node)
                     .is_some_and(|node| node.main.is_some())
             {
-                self.focus_node(pane.node);
-                self.nodes[pane.node].focus = FocusIndex::Here;
+                self.focus(pane.node, true);
             }
         }
         mouse_event.position[0] -= f64::from(pane.rect[0]) + f64::from(pane.border);
@@ -2315,9 +2306,7 @@ impl NodeTree {
             }
             // its nodes may have gone meanwhile
             let screen = &self.screens[index];
-            let view_root = Some(screen.view_root)
-                .filter(|&id| self.nodes.contains_key(id))
-                .unwrap_or(self.root);
+            let view_root = self.live_or_root(screen.view_root);
             let focus = Some(screen.focus.0)
                 .filter(|&id| self.contains(view_root, id))
                 .unwrap_or(view_root);
