@@ -405,3 +405,54 @@ fn read(path: &Path, name: &str) -> Option<String> {
         .map(|value| value.trim().to_string())
         .ok()
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A power supply `name` in `dir` with these sysfs files
+    fn supply(dir: &Path, name: &str, files: &[(&str, &str)]) {
+        let path = dir.join(name);
+        fs::create_dir_all(&path).unwrap();
+        for (file, value) in files {
+            fs::write(path.join(file), format!("{value}\n")).unwrap();
+        }
+    }
+
+    #[test]
+    fn a_peripherals_battery_is_not_the_systems() {
+        let dir = std::env::temp_dir().join(format!("sonamu-bar-battery-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        supply(&dir, "AC", &[("type", "Mains")]);
+        let mouse = [("type", "Battery"), ("scope", "Device"), ("capacity", "5")];
+        supply(&dir, "hidpp_battery_0", &mouse);
+        assert!(battery(&dir).is_none());
+        let system = [
+            ("type", "Battery"),
+            ("capacity", "74"),
+            ("status", "Discharging"),
+            ("energy_now", "30000000"),
+            ("energy_full", "60000000"),
+            ("power_now", "10000000"),
+        ];
+        supply(&dir, "BAT0", &system);
+        let battery = battery(&dir).unwrap();
+        assert_eq!(battery.percent, 74);
+        assert_eq!(battery.watts, Some(-10.0));
+        assert_eq!(battery.time_left, Some(Duration::from_hours(3)));
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn memory_used_takes_any_meminfo() {
+        let meminfo = "MemTotal:  1000 kB\nMemFree: 1 kB\nMemAvailable:  250 kB\n";
+        assert_eq!(mem_used(meminfo), Some(75.0));
+        // more available than there is (seen in containers), or none at all
+        assert_eq!(
+            mem_used("MemTotal: 10 kB\nMemAvailable: 20 kB\n"),
+            Some(0.0)
+        );
+        assert_eq!(mem_used("MemTotal: 0 kB\nMemAvailable: 0 kB\n"), None);
+        assert_eq!(mem_used(""), None);
+    }
+}
