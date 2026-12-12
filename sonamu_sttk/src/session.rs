@@ -34,21 +34,24 @@ pub fn session_path() -> Option<PathBuf> {
     if let Some(path) = std::env::var_os("SONAMU_SESSION") {
         return (!path.is_empty()).then(|| path.into());
     }
-    let state = std::env::var_os("XDG_STATE_HOME")
-        .filter(|dir| !dir.is_empty())
-        .map(PathBuf::from)
-        .or_else(|| {
-            std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".local/state"))
-        })?;
-    Some(state.join("sonamu/session.json"))
+    Some(xdg_dir("XDG_STATE_HOME", ".local/state")?.join("sonamu/session.json"))
 }
 
-/// `None` if there is none. One that can't be read is moved aside (`.bad`), so the next save doesn't overwrite it.
+/// `$<var>`, else `~/<default>`; only absolute ones (the XDG spec ignores relative ones; an empty `$HOME` made one)
+pub(crate) fn xdg_dir(var: &str, default: &str) -> Option<PathBuf> {
+    std::env::var_os(var)
+        .map(PathBuf::from)
+        .filter(|dir| dir.is_absolute())
+        .or_else(|| std::env::var_os("HOME").map(|home| PathBuf::from(home).join(default)))
+        .filter(|dir| dir.is_absolute())
+}
+
+/// `load_json`
 pub fn load(path: &Path) -> Option<Session> {
     load_json(path)
 }
 
-/// Through a temporary file, so a crash mid-write keeps the old one
+/// `write_json`
 pub fn write(path: &Path, session: &Session) -> io::Result<()> {
     write_json(path, session)
 }
@@ -139,8 +142,6 @@ fn holds_children(saved: &SavedApplet) -> bool {
         if GroupApplet::is_spawner(name) || name == project_link::SPAWNER)
 }
 
-/// Stands in for an applet that isn't running (restored or deactivated), saved as it was, until it is woken.
-/// Labeled by a group's name, else the file it shows (its last arg), else its spawner's name.
 /// Shows `label` in place of the saved applet, which it saves (eg a link to a project open elsewhere)
 pub fn placeholder(saved: SavedApplet, label: String) -> NodularAppletInitializer {
     let mut initializer = RestoringApplet::initializer(saved, label);
@@ -148,6 +149,8 @@ pub fn placeholder(saved: SavedApplet, label: String) -> NodularAppletInitialize
     initializer
 }
 
+/// Stands in for an applet that isn't running (restored or deactivated), saved as it was, until it is woken;
+/// labeled `saved_label`
 pub fn hibernate(saved: SavedApplet) -> NodularAppletInitializer {
     let label = format!("{} (inactive)", saved_label(&saved));
     RestoringApplet::initializer(saved, label)

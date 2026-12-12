@@ -1,4 +1,4 @@
-//! Projects on disk, one folder each (#112, see `.claude/SESSIONS.md`). Not used yet.
+//! Projects on disk, one folder each (#112, see `.claude/SESSIONS.md`)
 
 use crate::session::{load_json, write_json};
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
@@ -24,13 +24,7 @@ pub fn projects_path() -> Option<PathBuf> {
     if let Some(path) = std::env::var_os("SONAMU_PROJECTS") {
         return (!path.is_empty()).then(|| path.into());
     }
-    let data = std::env::var_os("XDG_DATA_HOME")
-        .filter(|dir| !dir.is_empty())
-        .map(PathBuf::from)
-        .or_else(|| {
-            std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".local/share"))
-        })?;
-    Some(data.join("sonamu/projects"))
+    Some(crate::session::xdg_dir("XDG_DATA_HOME", ".local/share")?.join("sonamu/projects"))
 }
 
 /// Random, written as 16 lowercase hex digits (also its folder's name)
@@ -122,13 +116,15 @@ impl ProjectTree {
         let Some(parent) = target_parent else {
             return false;
         };
-        let moved = self.remove(id, false).unwrap();
-        let parent = self.find_mut(parent).unwrap();
+        let moved = self.remove(id, false).expect("found, and not the root");
+        let parent = self
+            .find_mut(parent)
+            .expect("`to` or its parent, neither in what moved");
         let index = match place {
             Place::Inside => parent.children.len(),
             Place::Before | Place::After => {
                 let index = parent.children.iter().position(|child| child.id == to);
-                index.unwrap() + usize::from(place == Place::After)
+                index.expect("`to` is its child") + usize::from(place == Place::After)
             }
         };
         parent.children.insert(index, moved);
