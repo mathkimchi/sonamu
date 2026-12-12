@@ -3,10 +3,13 @@ use winit::platform::scancode::PhysicalKeyExtScancode;
 use crate::{
     display_units::DisplayContainerSize,
     ui_element::{Cursor, CursorIcon},
-    ui_event::{KeyModifiers, KeySymbol, MouseEvent, MouseEventKind, UIEvent},
+    ui_event::{
+        BTN_LEFT, BTN_MIDDLE, BTN_RIGHT, KeyModifiers, KeySymbol, MouseEvent, MouseEventKind,
+        UIEvent,
+    },
     winit_backend::{
         DisplayInfo, DisplayNotification, DisplayRequest, ImeEvent, PointerGrab, UIDisplay,
-        WgpuData, WinitData,
+        WgpuData, WinitData, rendering::Skipped,
     },
 };
 use smithay::reexports::winit;
@@ -32,12 +35,12 @@ impl winit::application::ApplicationHandler for UIDisplay {
 
         // the surface size is in physical px, which isn't 800x600 when scaled
         let size = window.surface_size();
-        self.event_queue
+        let _ = self
+            .event_queue
             .send(UIEvent::WindowResized(DisplayContainerSize::new(
                 size.width,
                 size.height,
-            )))
-            .unwrap();
+            )));
         self.send_display_info(&*window);
         #[expect(
             deprecated,
@@ -107,9 +110,9 @@ impl winit::application::ApplicationHandler for UIDisplay {
         event: winit::event::DeviceEvent,
     ) {
         if let winit::event::DeviceEvent::PointerMotion { delta: (dx, dy) } = event {
-            self.display_notification_queue
-                .send(DisplayNotification::RelativeMotion([dx, dy]))
-                .unwrap();
+            let _ = self
+                .display_notification_queue
+                .send(DisplayNotification::RelativeMotion([dx, dy]));
         }
     }
 
@@ -140,7 +143,7 @@ impl winit::application::ApplicationHandler for UIDisplay {
                 },
         } = state;
 
-        // Other redraws are requested through `user_event` when content changes
+        // Other redraws are requested through `proxy_wake_up` when content changes
         match event {
             // wgpu panics on a zero-sized surface (eg minimized on some platforms)
             winit::event::WindowEvent::SurfaceResized(size)
@@ -152,12 +155,12 @@ impl winit::application::ApplicationHandler for UIDisplay {
                     surface.configure(device, surface_config);
                 }
 
-                self.event_queue
+                let _ = self
+                    .event_queue
                     .send(UIEvent::WindowResized(DisplayContainerSize::new(
                         size.width,
                         size.height,
-                    )))
-                    .unwrap();
+                    )));
 
                 window.request_redraw();
             }
@@ -173,9 +176,9 @@ impl winit::application::ApplicationHandler for UIDisplay {
                     winit::event::Ime::Commit(text) => ImeEvent::Commit(text),
                     _ => return,
                 };
-                self.display_notification_queue
-                    .send(DisplayNotification::Ime(ime))
-                    .unwrap();
+                let _ = self
+                    .display_notification_queue
+                    .send(DisplayNotification::Ime(ime));
             }
             winit::event::WindowEvent::CloseRequested => {
                 self.is_running
@@ -188,14 +191,12 @@ impl winit::application::ApplicationHandler for UIDisplay {
             }
             winit::event::WindowEvent::KeyboardInput { event, .. } => {
                 // log::debug!("{event:?}");
-                self.event_queue
-                    .send(UIEvent::Key {
-                        symbol: KeySymbol::try_from(event.clone()).ok(),
-                        modifiers: self.key_modifiers,
-                        raw_keycode: event.physical_key.to_scancode().unwrap_or(0),
-                        pressed: event.state.is_pressed(),
-                    })
-                    .unwrap();
+                let _ = self.event_queue.send(UIEvent::Key {
+                    symbol: KeySymbol::try_from(event.clone()).ok(),
+                    modifiers: self.key_modifiers,
+                    raw_keycode: event.physical_key.to_scancode().unwrap_or(0),
+                    pressed: event.state.is_pressed(),
+                });
             }
             winit::event::WindowEvent::PointerMoved { position, .. } => {
                 self.cursor_position = [position.x, position.y];
@@ -223,33 +224,43 @@ impl winit::application::ApplicationHandler for UIDisplay {
 }
 impl UIDisplay {
     fn redraw(&mut self, event_loop: &dyn ActiveEventLoop) {
-        // a capture draws even if nothing changed
-        let content = if self.capture {
+        // a capture draws even if nothing changed, and so does content whose frame was skipped
+        let content = if self.capture || self.undrawn {
             Some(self.ui_content.get().0)
         } else {
             self.ui_content.get_if_dirty()
         };
-        if let Some(content) = content {
-            if let Some(winit_data) = &mut self.winit_data
-                // a skipped frame is captured on the next draw
-                && let Ok(captured) =
-                    Self::draw(&mut winit_data.wgpu_data, &content, self.capture, [0, 0])
-                && std::mem::take(&mut self.capture)
-            {
-                self.display_notification_queue
-                    .send(DisplayNotification::Captured(
-                        captured.into_iter().collect(),
-                    ))
-                    .unwrap();
+        let Some(content) = content else {
+            return;
+        };
+        if let Some(winit_data) = &mut self.winit_data {
+            match Self::draw(&mut winit_data.wgpu_data, &content, self.capture, [0, 0]) {
+                Ok(captured) => {
+                    self.undrawn = false;
+                    if std::mem::take(&mut self.capture) {
+                        let _ =
+                            self.display_notification_queue
+                                .send(DisplayNotification::Captured(
+                                    captured.into_iter().collect(),
+                                ));
+                    }
+                }
+                // a skipped frame is drawn (and captured) on the next redraw
+                Err(skipped) => {
+                    self.undrawn = true;
+                    if let Skipped::Reconfigured = skipped {
+                        winit_data.window.request_redraw();
+                    }
+                }
             }
-            self.display_notification_queue
-                .send(DisplayNotification::Presented)
-                .unwrap();
-
-            // what's under the pointer may have changed
-            self.drawn_cursors = content.cursors;
-            self.update_cursor(event_loop);
         }
+        let _ = self
+            .display_notification_queue
+            .send(DisplayNotification::Presented);
+
+        // what's under the pointer may have changed
+        self.drawn_cursors = content.cursors;
+        self.update_cursor(event_loop);
     }
 
     /// Sends the window's scale and refresh rate, if they changed
@@ -264,9 +275,9 @@ impl UIDisplay {
         };
         if self.display_info != Some(info) {
             self.display_info = Some(info);
-            self.display_notification_queue
-                .send(DisplayNotification::Info(info))
-                .unwrap();
+            let _ = self
+                .display_notification_queue
+                .send(DisplayNotification::Info(info));
         }
     }
 
@@ -320,13 +331,11 @@ impl UIDisplay {
         cursor_position: [f64; 2],
         kind: MouseEventKind,
     ) {
-        event_queue
-            .send(UIEvent::Mouse(MouseEvent {
-                position: cursor_position,
-                kind,
-                time_msec: None,
-            }))
-            .unwrap();
+        let _ = event_queue.send(UIEvent::Mouse(MouseEvent {
+            position: cursor_position,
+            kind,
+            time_msec: None,
+        }));
     }
 }
 
@@ -336,9 +345,9 @@ fn button_kind(
 ) -> Option<MouseEventKind> {
     // REVIEW: (claude) evdev codes from linux/input-event-codes.h
     let button = match button.mouse_button() {
-        Some(winit::event::MouseButton::Left) => 0x110,
-        Some(winit::event::MouseButton::Right) => 0x111,
-        Some(winit::event::MouseButton::Middle) => 0x112,
+        Some(winit::event::MouseButton::Left) => BTN_LEFT,
+        Some(winit::event::MouseButton::Right) => BTN_RIGHT,
+        Some(winit::event::MouseButton::Middle) => BTN_MIDDLE,
         Some(winit::event::MouseButton::Forward) => 0x115,
         Some(winit::event::MouseButton::Back) => 0x116,
         _ => return None,

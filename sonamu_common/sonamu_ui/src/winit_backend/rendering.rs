@@ -692,8 +692,13 @@ pub(super) fn visible_area(
     (size.width > 0 && size.height > 0).then_some(visible)
 }
 
-/// `UIDisplay::draw` didn't draw this time (eg the surface needed reconfiguring)
-pub(super) struct Skipped;
+/// `UIDisplay::draw` didn't draw this time
+pub(super) enum Skipped {
+    /// The surface was configured again, so drawing again now can work
+    Reconfigured,
+    /// Eg the window is hidden: a later redraw may draw
+    Later,
+}
 
 /// A drawn frame being copied into a buffer
 struct FrameCopy {
@@ -852,7 +857,7 @@ impl UIDisplay {
         origin: [u32; 2],
     ) -> Result<Option<CapturedFrame>, Skipped> {
         let Some(surface) = &wgpu_data.surface else {
-            return Err(Skipped);
+            return Err(Skipped::Later);
         };
         let acquire = profile::start();
         let output = match surface.get_current_texture() {
@@ -864,16 +869,15 @@ impl UIDisplay {
                 output
             }
             wgpu::CurrentSurfaceTexture::Timeout | wgpu::CurrentSurfaceTexture::Occluded => {
-                // skip this frame and try again later
-                return Err(Skipped);
+                return Err(Skipped::Later);
             }
             wgpu::CurrentSurfaceTexture::Outdated | wgpu::CurrentSurfaceTexture::Lost => {
                 surface.configure(&wgpu_data.device, &wgpu_data.surface_config);
-                return Err(Skipped);
+                return Err(Skipped::Reconfigured);
             }
             wgpu::CurrentSurfaceTexture::Validation => {
                 log::error!("wgpu surface validation error while acquiring frame");
-                return Err(Skipped);
+                return Err(Skipped::Later);
             }
         };
         wgpu_data.profile.add_since("acquire", acquire);

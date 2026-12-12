@@ -78,8 +78,9 @@ impl WgpuData {
         let surface_config = SurfaceConfiguration {
             usage,
             format: swapchain_format,
-            width: physical_size.width,
-            height: physical_size.height,
+            // wgpu panics on a zero-sized surface
+            width: physical_size.width.max(1),
+            height: physical_size.height.max(1),
             present_mode: PresentMode::Fifo,
             alpha_mode,
             view_formats: vec![],
@@ -274,6 +275,7 @@ pub struct DisplayInfo {
 /// I'm thinking I have the UISharedData standardized, and then it has a run function that depends on each backend
 pub struct UIDisplay {
     is_running: Arc<AtomicBool>,
+    /// Sends to it and `display_notification_queue` may fail: the runner may be gone while shutting down
     event_queue: Sender<UIEvent>,
     display_notification_queue: Sender<DisplayNotification>,
     /// Last sent, so it is only sent when changed
@@ -291,6 +293,8 @@ pub struct UIDisplay {
     applied_cursor: Option<Cursor>,
     /// The next draw is sent back (`DisplayRequest::Capture`)
     capture: bool,
+    /// The content last taken wasn't drawn (its frame was skipped), so the next redraw draws it
+    undrawn: bool,
 
     device: wgpu::Device,
     queue: wgpu::Queue,
@@ -344,6 +348,7 @@ impl UIDisplay {
             drawn_cursors: CursorAreas::default(),
             applied_cursor: None,
             capture: false,
+            undrawn: false,
             winit_data: None,
             device,
             queue,
