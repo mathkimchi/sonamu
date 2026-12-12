@@ -5,7 +5,7 @@ use super::{CapturedFrame, UIDisplay};
 use crate::profile::{self, GpuTimer, Profile};
 use crate::{
     display_units::DisplayAreaPx,
-    ui_element::{Clip, Image, PrimitiveScene, RoundRect, UIPrimitiveElement},
+    ui_element::{Clip, Image, PrimitiveScene, RoundRect, SceneElement, UIPrimitiveElement},
     winit_backend::WgpuData,
 };
 use std::{collections::HashMap, iter, ops::Range, sync::mpsc};
@@ -426,6 +426,18 @@ impl WgpuData {
     pub(super) fn forget_undrawn(&mut self) {
         self.image_cache.forget_undrawn();
     }
+
+    /// Keeps the images `scene` shows on `shown` as if drawn (a monitor left showing them, not drawn again)
+    pub(super) fn keep_shown(&mut self, scene: &PrimitiveScene, shown: DisplayAreaPx) {
+        for (element, area, clip) in &scene.elements {
+            if let UIPrimitiveElement::Image(image) = element
+                && visible_area(*area, *clip, shown).is_some()
+                && let Some((_, drawn)) = self.image_cache.textures.get_mut(&image.id())
+            {
+                *drawn = true;
+            }
+        }
+    }
 }
 
 #[derive(Default)]
@@ -692,6 +704,17 @@ pub(super) fn visible_area(
     (size.width > 0 && size.height > 0).then_some(visible)
 }
 
+/// What shows on `shown` differs between the scenes `old` and `new`: elements, where, or in what order
+pub(super) fn changed_on(old: &PrimitiveScene, new: &PrimitiveScene, shown: DisplayAreaPx) -> bool {
+    fn on(scene: &PrimitiveScene, shown: DisplayAreaPx) -> impl Iterator<Item = &SceneElement> {
+        scene
+            .elements
+            .iter()
+            .filter(move |(_, area, clip)| visible_area(*area, *clip, shown).is_some())
+    }
+    !on(old, shown).eq(on(new, shown))
+}
+
 /// `UIDisplay::draw` didn't draw this time
 pub(super) enum Skipped {
     /// The surface was configured again, so drawing again now can work
@@ -789,7 +812,7 @@ impl FrameCopy {
 
 /// The scene's textures' `GpuWork` not yet done (`TextureElement::pending`). Submitted on its own before the
 /// frame, since making mipmaps (while drawing) reads them.
-fn do_pending(device: &Device, queue: &wgpu::Queue, content: &PrimitiveScene) {
+pub(super) fn do_pending(device: &Device, queue: &wgpu::Queue, content: &PrimitiveScene) {
     let start = profile::start();
     let works: Vec<_> = content
         .elements

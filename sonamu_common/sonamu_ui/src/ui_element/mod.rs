@@ -15,7 +15,7 @@ pub use char_grid::*;
 mod style;
 pub use style::*;
 
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub struct RoundRect {
     pub corner_radius: f32,
     /// Eats into content
@@ -244,8 +244,9 @@ impl From<TextureView> for TextureElement {
     }
 }
 
-/// On their own, a UI Primitive fills up the whole space
-#[derive(Debug, Clone)]
+/// On their own, a UI Primitive fills up the whole space.
+/// Equal ones draw the same pixels (textures and images by identity: a new commit is a new view).
+#[derive(Debug, Clone, PartialEq)]
 pub enum UIPrimitiveElement {
     RoundRect(RoundRect),
     /// And how much it is scaled (`UIElement::Scaled`)
@@ -256,9 +257,12 @@ pub enum UIPrimitiveElement {
     Image(Image),
 }
 
+/// A primitive, where, and what it's cut to
+pub type SceneElement = (UIPrimitiveElement, DisplayAreaPx, Option<Clip>);
+
 #[derive(Debug, Clone)]
 pub struct PrimitiveScene {
-    pub elements: Vec<(UIPrimitiveElement, DisplayAreaPx, Option<Clip>)>,
+    pub elements: Vec<SceneElement>,
     pub cursors: CursorAreas,
     /// Where each subsurface was laid out, so whoever provides them knows
     pub subsurface_areas: Vec<(u64, DisplayAreaPx)>,

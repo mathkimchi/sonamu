@@ -7,7 +7,7 @@ use crate::{
     display_units::{DisplayAreaPx, DisplayContainerSize, ToPx},
     dmabuf,
     touchpad_tap::{self, TapFilter},
-    ui_element::{Clip, Cursor, CursorIcon, PrimitiveScene, RoundRect, UIPrimitiveElement},
+    ui_element::{Cursor, CursorIcon, PrimitiveScene, RoundRect, SceneElement, UIPrimitiveElement},
     ui_event::{
         KeyModifiers, KeySymbol, MouseEvent, MouseEventKind, PinchPhase, SwipePhase, UIEvent,
     },
@@ -15,6 +15,7 @@ use crate::{
         CapturedFrame, DisplayInfo, DisplayNotification, DisplayProxy, DisplayRequest, Gpu,
         PointerGrab, ScreenArea, UIDisplay, WgpuData,
         layout::{self, Monitor, MonitorInfo, Placement},
+        rendering,
     },
 };
 use calloop::{
@@ -168,6 +169,11 @@ struct DrmOutput {
     drew: bool,
 }
 impl DrmOutput {
+    /// The scene px it shows
+    fn shown(&self) -> DisplayAreaPx {
+        rendering::shown_area(self.origin.map(|coord| coord as f32), self.monitor.size)
+    }
+
     /// It shows part of one of `screens` (`[x, y, width, height]`, scene px)
     fn shows_any(&self, screens: &[[u32; 4]]) -> bool {
         let [left, top] = self.origin;
@@ -250,6 +256,10 @@ struct DrmDisplay {
     cursor_theme: xcursor::CursorTheme,
     /// The last drawn cursor, `None` if it had no image
     cursor_image: Option<(Cursor, Option<CursorImage>)>,
+    /// The cursor element last drawn over the scene (`None`: hidden): monitors it leaves or enters are drawn again
+    cursor_drawn: Option<SceneElement>,
+    /// Sends `Presented` a refresh later, while new content changed no monitor (so no frame is queued to pace clients)
+    present_timer: Option<RegistrationToken>,
     keyboard: xkb::State,
     /// The key being repeated (xkb keycode) and its timer
     repeat: Option<(Keycode, RegistrationToken)>,
@@ -417,6 +427,8 @@ impl DrmDisplay {
                 &std::env::var("XCURSOR_THEME").unwrap_or_else(|_| "default".to_string()),
             ),
             cursor_image: None,
+            cursor_drawn: None,
+            present_timer: None,
             keyboard: xkb::State::new(&keymap),
             repeat: None,
             swipe: None,
@@ -470,6 +482,7 @@ impl DrmDisplay {
                     output.textures.clear();
                     // its vblank won't come
                     output.pending = false;
+                    output.dirty = true;
                 }
                 // monitors may have been plugged in meanwhile
                 self.update_outputs();
@@ -659,10 +672,10 @@ impl DrmDisplay {
                 }
             }
             DisplayRequest::SoftwareBrightness { connector, level } => {
-                self.software_brightness.insert(connector, level);
                 for output in &mut self.outputs {
-                    output.dirty = true;
+                    output.dirty |= output.monitor.connector == connector;
                 }
+                self.software_brightness.insert(connector, level);
                 self.needs_draw = true;
             }
             DisplayRequest::Redraw => self.needs_draw = true,
@@ -671,6 +684,10 @@ impl DrmDisplay {
                     if !self.capture.contains(&screen) {
                         self.capture.push(screen);
                     }
+                }
+                // drawn again even if unchanged, to be copied out
+                for output in &mut self.outputs {
+                    output.dirty |= output.shows_any(&self.capture);
                 }
                 self.needs_draw = true;
             }
@@ -683,11 +700,14 @@ impl DrmDisplay {
         }
     }
 
-    /// Takes the new content, and draws it on every monitor (or after its vblank, if it is showing the last frame)
+    /// Takes the new content, and draws it on the monitors where it changed (after its vblank, if one is
+    /// showing the last frame)
     fn draw(&mut self) {
         if let Some(scene) = self.ui_content.get_if_dirty() {
-            self.scene = scene;
+            let old = std::mem::replace(&mut self.scene, scene);
             self.unpresented = true;
+            // now, even if no monitor draws it: it may fill a texture shown nowhere yet, holding the client's buffer
+            rendering::do_pending(&self.renderer.device, &self.renderer.queue, &self.scene);
             // forget the images not drawn since the last time, once every monitor drew: one that waited
             // for its vblank meanwhile hasn't drawn its own, which would be uploaded again
             if self.outputs.iter().all(|output| output.drew) {
@@ -696,17 +716,42 @@ impl DrmDisplay {
                     output.drew = false;
                 }
             }
-        }
-        for output in &mut self.outputs {
-            output.dirty = true;
+            // one not dirty shows `old` (and the cursor drawn), which looks the same there
+            for output in &mut self.outputs {
+                let shown = output.shown();
+                if !output.dirty && rendering::changed_on(&old, &self.scene, shown) {
+                    output.dirty = true;
+                } else if !output.dirty {
+                    self.renderer.keep_shown(&self.scene, shown);
+                    output.drew = true;
+                }
+            }
         }
         self.draw_outputs();
     }
 
     /// Draws the changed monitors that aren't waiting for a vblank
     fn draw_outputs(&mut self) {
+        let cursor = self.cursor_element();
+        if cursor != self.cursor_drawn {
+            for output in &mut self.outputs {
+                let shown = output.shown();
+                output.dirty |= [&cursor, &self.cursor_drawn]
+                    .into_iter()
+                    .flatten()
+                    .any(|(_, area, clip)| rendering::visible_area(*area, *clip, shown).is_some());
+            }
+            self.cursor_drawn.clone_from(&cursor);
+        }
         // on another VT; everything is drawn again when back
         if !self.drm_device.is_active() {
+            return;
+        }
+        if !self.outputs.iter().any(|output| output.dirty) {
+            // no frame will be shown for the new content, so clients are paced by a timer instead
+            if self.unpresented && self.present_timer.is_none() {
+                self.present_later();
+            }
             return;
         }
         if !self
@@ -718,7 +763,7 @@ impl DrmDisplay {
         }
         // drawn over the scene for this draw only (cloning the scene each draw was costly)
         let scene_len = self.scene.elements.len();
-        if let Some(cursor) = self.cursor_element() {
+        if let Some(cursor) = cursor {
             self.scene.elements.push(cursor);
         }
         // software brightness: black over the monitor, cursor and all
@@ -757,11 +802,37 @@ impl DrmDisplay {
         }
         self.scene.elements.truncate(scene_len);
         self.send_captured();
+        self.presented();
+    }
+
+    /// Tells the runner the new content shows, if not told yet
+    fn presented(&mut self) {
+        if let Some(token) = self.present_timer.take() {
+            self.loop_handle.remove(token);
+        }
         if std::mem::take(&mut self.unpresented) {
             let _ = self
                 .display_notification_queue
                 .send(DisplayNotification::Presented);
         }
+    }
+
+    /// `presented` after a refresh of the main monitor
+    fn present_later(&mut self) {
+        let refresh = self
+            .outputs
+            .first()
+            .map_or(0, |output| refresh_millihertz(&output.mode));
+        let interval = Duration::from_micros(1_000_000_000 / u64::from(refresh.max(1_000)));
+        let token = self
+            .loop_handle
+            .insert_source(Timer::from_duration(interval), |_, &mut (), display| {
+                display.present_timer = None;
+                display.presented();
+                TimeoutAction::Drop
+            })
+            .unwrap();
+        self.present_timer = Some(token);
     }
 
     /// Sends the capture once every monitor showing its screens drew for it
@@ -796,7 +867,7 @@ impl DrmDisplay {
     }
 
     /// The cursor to draw over the scene (a software cursor), unless hidden
-    fn cursor_element(&mut self) -> Option<(UIPrimitiveElement, DisplayAreaPx, Option<Clip>)> {
+    fn cursor_element(&mut self) -> Option<SceneElement> {
         let cursor = self
             .scene
             .cursors
