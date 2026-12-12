@@ -499,3 +499,23 @@ pub fn menu_click(
     (clickable && super::widgets::Button::row(line, MENU_COLUMNS).contains(cell))
         .then_some(entry.id)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_pixmap_of_the_wrong_size_is_left_out() {
+        // 32768 * 32768 * 4 wraps to 0 in an `i32`
+        assert!(pixmap(vec![(32768, 32768, Vec::new())]).is_none());
+        assert!(pixmap(vec![(30000, 30000, vec![0; 4])]).is_none());
+        assert!(pixmap(vec![(-1, -1, vec![0; 4])]).is_none());
+        assert!(pixmap(vec![(0, 0, Vec::new())]).is_none());
+        // the valid one is taken, ARGB to RGBA
+        let image = pixmap(vec![(30000, 30000, vec![0; 4]), (1, 1, vec![1, 2, 3, 4])]);
+        assert_eq!(
+            image.map(|image| image.rgba().to_vec()),
+            Some(vec![2, 3, 4, 1])
+        );
+    }
+}
