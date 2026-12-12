@@ -1676,6 +1676,18 @@ mod tests {
         assert_eq!(complete_all("context.focus():ti"), ["title"]);
         assert_eq!(complete_all("context.focus()"), [":"]);
         assert_eq!(complete_all("string.le"), ["len"]);
+        assert_eq!(complete_all("print(context.fo"), ["focus"], "in a call");
+        assert_eq!(complete_all("print(context.focus():ti"), ["title"]);
+        assert_eq!(complete_all("print(1)"), Vec::<String>::new());
+        assert_eq!(complete_all("x) con"), ["context"]);
+        // only Sonamu's own functions are run
+        let named_alike = "completion_table = {focus = function() completion_ran = true end}";
+        assert!(eval_all(named_alike).1.is_ok());
+        assert_eq!(
+            complete_all("completion_table.focus()"),
+            Vec::<String>::new()
+        );
+        assert_eq!(eval_all("completion_ran").1, Ok(vec![Value::Nil]));
         assert_eq!(
             complete_all("context.focus():title():"),
             Vec::<String>::new()
@@ -1798,6 +1810,13 @@ mod tests {
         );
         emit("focus", vec![Value::Number(3.0)]);
         assert_eq!(eval_all("got").1, Ok(vec![Value::Number(3.0)]));
+
+        // a hook adding one (here itself) doesn't run it within the same event: that wouldn't end
+        let again = "local function again() again_count = (again_count or 0) + 1 \
+                     events.on('again_test', again) end events.on('again_test', again)";
+        assert!(eval_all(again).1.is_ok());
+        emit("again_test", vec![]);
+        assert_eq!(eval_all("again_count").1, Ok(vec![Value::Number(1.0)]));
 
         // no one waits on them: messages
         assert!(
