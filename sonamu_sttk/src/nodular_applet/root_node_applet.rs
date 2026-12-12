@@ -2319,7 +2319,11 @@ mod tests {
     use calloop::EventLoop;
     use sonamu_common::sap::{packets::NodeAction, session::SavedApplet};
     use sonamu_ui::ui_element::PrimitiveScene;
-    use std::sync::PoisonError;
+    use std::{
+        cell::RefCell,
+        rc::{Rc, Weak},
+        sync::{PoisonError, RwLockReadGuard},
+    };
 
     /// Super+Shift+P (by default) is the root's: the project manager at the top level, not as a sibling
     #[test]
@@ -2370,6 +2374,9 @@ mod tests {
             &mut root,
             StandardEvent::Focus(paths[1].clone()),
         );
+        // the group moves its focus on its own thread
+        pump(&mut event_loop, &mut root, 100);
+        let before = root.holder.tree.get_focus_path();
         let capture = sonamu_common::Capture::start();
         send(&mut event_loop, &mut root, StandardEvent::UIEvent(key));
         assert!(sonamu_common::capturing(), "same focus keeps it");
@@ -2378,6 +2385,10 @@ mod tests {
             &mut root,
             StandardEvent::Focus(paths[2].clone()),
         );
+        let end = Instant::now() + Duration::from_secs(5);
+        while root.holder.tree.get_focus_path() == before && Instant::now() < end {
+            pump(&mut event_loop, &mut root, 3);
+        }
         send(&mut event_loop, &mut root, StandardEvent::UIEvent(key));
         assert!(!sonamu_common::capturing(), "focus moved");
         drop(capture);
@@ -2518,7 +2529,18 @@ mod tests {
         registry: BTreeMap<String, AppletSpawner>,
         saving: Saving,
     ) -> Started {
-        let capture = CAPTURE.read().unwrap_or_else(PoisonError::into_inner);
+        // one hold a thread: a test's second root asking again would wait behind a waiting capture test, which
+        // waits for the first
+        thread_local! {
+            static HELD: RefCell<Weak<RwLockReadGuard<'static, ()>>> = const { RefCell::new(Weak::new()) };
+        }
+        let capture = HELD.with_borrow_mut(|held| {
+            held.upgrade().unwrap_or_else(|| {
+                let hold = Rc::new(CAPTURE.read().unwrap_or_else(PoisonError::into_inner));
+                *held = Rc::downgrade(&hold);
+                hold
+            })
+        });
         start_holding(children, registry, saving, Box::new(capture))
     }
 
