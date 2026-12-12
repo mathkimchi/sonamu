@@ -275,14 +275,9 @@ impl ImageInstance {
         clip: Option<Clip>,
         opaque: bool,
     ) {
-        let [x, y] = drawing_shared_data.origin;
         let instance = Self {
-            // this currently takes in top left
-            origin: [area.0[0][0] as f32 - x, area.0[0][1] as f32 - y],
-            size: [
-                (area.0[1][0] - area.0[0][0]) as f32,
-                (area.0[1][1] - area.0[0][1]) as f32,
-            ],
+            origin: drawing_shared_data.shift(area),
+            size: [area.size().width as f32, area.size().height as f32],
             clip: ClipInstance::new(clip, drawing_shared_data.origin),
             opaque: f32::from(u8::from(opaque)),
         };
@@ -414,8 +409,6 @@ pub(super) struct DrawingSharedData<'a> {
     profile: &'a mut Profile,
     device: &'a Device,
     queue: &'a wgpu::Queue,
-    // surface: &'a wgpu::Surface<'static>,
-    _surface_config: &'a SurfaceConfiguration,
     /// The surface's top left in scene px, for showing part of a larger scene (eg one monitor of several)
     origin: [f32; 2],
     /// Bound in `render_pass`, if one of ours
@@ -437,8 +430,8 @@ impl WgpuData {
 
 #[derive(Default)]
 pub(super) struct ImageCache {
-    /// By image id; the bool is whether this frame drew it
-    textures: HashMap<u64, (TextureView, bool)>,
+    /// By image id: its texture (`None`: it can't be one, so isn't drawn) and whether this frame drew it
+    textures: HashMap<u64, (Option<TextureView>, bool)>,
 }
 /// `rgba` with its colors times its alpha, as the pipelines blend (borrowed if opaque)
 fn premultiplied(rgba: &[u8]) -> std::borrow::Cow<'_, [u8]> {
@@ -460,45 +453,57 @@ fn premultiplied(rgba: &[u8]) -> std::borrow::Cow<'_, [u8]> {
     rgba.into()
 }
 
+/// `image` as a texture with mipmaps; `None` if it is empty or larger than the GPU's textures can be
+fn upload(device: &Device, queue: &wgpu::Queue, image: &Image) -> Option<TextureView> {
+    let [width, height] = image.size();
+    let max = device.limits().max_texture_dimension_2d;
+    if width == 0 || height == 0 {
+        return None;
+    }
+    if width > max || height > max {
+        log::warn!("A {width}x{height} image isn't drawn: the GPU takes up to {max} px a side");
+        return None;
+    }
+    let size = wgpu::Extent3d {
+        width,
+        height,
+        depth_or_array_layers: 1,
+    };
+    let texture = device.create_texture(&wgpu::TextureDescriptor {
+        size,
+        mip_level_count: crate::mipmaps::level_count(size),
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format: wgpu::TextureFormat::Rgba8UnormSrgb,
+        usage: wgpu::TextureUsages::TEXTURE_BINDING
+            | wgpu::TextureUsages::COPY_DST
+            | crate::mipmaps::USAGE,
+        label: Some("image_texture"),
+        view_formats: &[],
+    });
+    queue.write_texture(
+        texture.as_image_copy(),
+        &premultiplied(image.rgba()),
+        wgpu::TexelCopyBufferLayout {
+            offset: 0,
+            bytes_per_row: Some(4 * width),
+            rows_per_image: Some(height),
+        },
+        size,
+    );
+    crate::mipmaps::generate(device, queue, &texture);
+    Some(texture.create_view(&wgpu::TextureViewDescriptor::default()))
+}
+
 impl ImageCache {
-    fn get(&mut self, device: &Device, queue: &wgpu::Queue, image: &Image) -> &TextureView {
-        let (view, drawn) = self.textures.entry(image.id()).or_insert_with(|| {
-            let [width, height] = image.size();
-            let size = wgpu::Extent3d {
-                width,
-                height,
-                depth_or_array_layers: 1,
-            };
-            let texture = device.create_texture(&wgpu::TextureDescriptor {
-                size,
-                mip_level_count: crate::mipmaps::level_count(size),
-                sample_count: 1,
-                dimension: wgpu::TextureDimension::D2,
-                format: wgpu::TextureFormat::Rgba8UnormSrgb,
-                usage: wgpu::TextureUsages::TEXTURE_BINDING
-                    | wgpu::TextureUsages::COPY_DST
-                    | crate::mipmaps::USAGE,
-                label: Some("image_texture"),
-                view_formats: &[],
-            });
-            queue.write_texture(
-                texture.as_image_copy(),
-                &premultiplied(image.rgba()),
-                wgpu::TexelCopyBufferLayout {
-                    offset: 0,
-                    bytes_per_row: Some(4 * width),
-                    rows_per_image: Some(height),
-                },
-                size,
-            );
-            crate::mipmaps::generate(device, queue, &texture);
-            (
-                texture.create_view(&wgpu::TextureViewDescriptor::default()),
-                false,
-            )
-        });
+    /// The image's texture, uploaded the first time (an image that can't be one is tried once, not every frame)
+    fn get(&mut self, device: &Device, queue: &wgpu::Queue, image: &Image) -> Option<&TextureView> {
+        let (view, drawn) = self
+            .textures
+            .entry(image.id())
+            .or_insert_with(|| (upload(device, queue, image), false));
         *drawn = true;
-        view
+        view.as_ref()
     }
 
     fn forget_undrawn(&mut self) {
@@ -546,26 +551,12 @@ impl DrawingSharedData<'_> {
             ],
             corner_radius: round_rect.corner_radius,
             border_dist: round_rect.border_width,
-            // main_color: inner_color.0.map(|c| f32::from(c) / f32::from(u8::MAX)),
             main_color: round_rect.main_color,
             border_color: round_rect.border_color,
             clip: ClipInstance::new(clip, self.origin),
         };
         self.instances.bind(&mut self.render_pass, instance);
-        // render_pass
-        //     .set_index_buffer(index_buffer.slice(..), wgpu::IndexFormat::Uint32);
-        // render_pass.draw_indexed(0..(INDICES.len() as u32), 0, 0..1);
         self.render_pass.draw(0..Vertex::VERTICES.len() as _, 0..1); // 1 bc we only draw 1 rect at a time (which I am not happy about)
-
-        // let mut pb = raqote::PathBuilder::new();
-        // pb.rect(
-        //     area.0.x.pixels(dt.width()) as f32,
-        //     area.0.y.pixels(dt.height()) as f32,
-        //     area.size().width.pixels(dt.width()) as f32,
-        //     area.size().height.pixels(dt.height()) as f32,
-        // );
-        // let path = pb.finish();
-        // dt.fill(&path, &Source::Solid(color.into()), &DrawOptions::new());
     }
 
     fn draw_texture(
@@ -600,105 +591,6 @@ impl DrawingSharedData<'_> {
         ImageInstance::set_instance_buffer(self, display_area_px, clip, opaque);
 
         self.render_pass.draw(0..Vertex::VERTICES.len() as _, 0..1); // 1 bc we only draw 1 image at a time (which I am not happy about)
-
-        /*
-        self.render_pass
-            .set_pipeline(&self.image_renderer.render_pipeline);
-
-        // set bind group (which holds the image texture)
-        {
-            let width = image_buffer.width();
-            let height = image_buffer.height();
-
-            let texture_size = wgpu::Extent3d {
-                width,
-                height,
-                // All textures are stored as 3D, we represent our 2D texture
-                // by setting depth to 1.
-                depth_or_array_layers: 1,
-            };
-
-            let diffuse_texture = self.device.create_texture(&wgpu::TextureDescriptor {
-                size: texture_size,
-                mip_level_count: 1, // We'll talk about this a little later
-                sample_count: 1,
-                dimension: wgpu::TextureDimension::D2,
-                // Most images are stored using sRGB, so we need to reflect that here.
-                format: wgpu::TextureFormat::Rgba8UnormSrgb,
-                // TEXTURE_BINDING tells wgpu that we want to use this texture in shaders
-                // COPY_DST means that we want to copy data to this texture
-                usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
-                label: Some("diffuse_texture"),
-                // This is the same as with the SurfaceConfig. It
-                // specifies what texture formats can be used to
-                // create TextureViews for this texture. The base
-                // texture format (Rgba8UnormSrgb in this case) is
-                // always supported. Note that using a different
-                // texture format is not supported on the WebGL2
-                // backend.
-                view_formats: &[],
-            });
-
-            self.queue.write_texture(
-                // Tells wgpu where to copy the pixel data
-                wgpu::TexelCopyTextureInfo {
-                    texture: &diffuse_texture,
-                    mip_level: 0,
-                    origin: wgpu::Origin3d::ZERO,
-                    aspect: wgpu::TextureAspect::All,
-                },
-                // The actual pixel data
-                image_buffer,
-                // The layout of the texture
-                wgpu::TexelCopyBufferLayout {
-                    offset: 0,
-                    bytes_per_row: Some(4 * width),
-                    rows_per_image: Some(height),
-                },
-                texture_size,
-            );
-
-            // We don't need to configure the texture view much, so let's
-            // let wgpu define it.
-            let diffuse_texture_view =
-                diffuse_texture.create_view(&wgpu::TextureViewDescriptor::default());
-            let diffuse_sampler = self.device.create_sampler(&wgpu::SamplerDescriptor {
-                address_mode_u: wgpu::AddressMode::ClampToEdge,
-                address_mode_v: wgpu::AddressMode::ClampToEdge,
-                address_mode_w: wgpu::AddressMode::ClampToEdge,
-                mag_filter: wgpu::FilterMode::Linear,
-                min_filter: wgpu::FilterMode::Linear,
-                mipmap_filter: wgpu::MipmapFilterMode::Nearest,
-                ..Default::default()
-            });
-
-            let diffuse_bind_group = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
-                layout: &self.image_renderer.image_texture_bind_group_layout,
-                entries: &[
-                    wgpu::BindGroupEntry {
-                        binding: 0,
-                        resource: wgpu::BindingResource::TextureView(&diffuse_texture_view),
-                    },
-                    wgpu::BindGroupEntry {
-                        binding: 1,
-                        resource: wgpu::BindingResource::Sampler(&diffuse_sampler),
-                    },
-                ],
-                label: Some("diffuse_bind_group"),
-            });
-            self.render_pass
-                .set_bind_group(0, Some(&diffuse_bind_group), &[]);
-        }
-
-        // these buffers are how we pass data to the gpu
-        // pass in the large triangle
-        self.render_pass
-            .set_vertex_buffer(0, self.vertex_buffer.slice(..));
-
-        ImageInstance::set_instance_buffer(self, area);
-
-        self.render_pass.draw(0..Vertex::VERTICES.len() as _, 0..1); // 1 bc we only draw 1 image at a time (which I am not happy about)
-        */
     }
 
     fn draw_primitive_element(
@@ -724,11 +616,14 @@ impl DrawingSharedData<'_> {
                 };
                 self.draw_texture(view, display_area_px, clip, texture.opaque);
             }
-            // an empty texture is invalid
-            UIPrimitiveElement::Image(image) if image.size().contains(&0) => {}
             UIPrimitiveElement::Image(image) => {
-                let view = self.image_cache.get(self.device, self.queue, image).clone();
-                self.draw_texture(&view, display_area_px, clip, false);
+                if let Some(view) = self
+                    .image_cache
+                    .get(self.device, self.queue, image)
+                    .cloned()
+                {
+                    self.draw_texture(&view, display_area_px, clip, false);
+                }
             }
         }
     }
@@ -831,7 +726,7 @@ impl FrameCopy {
         let padded_row = (width * 4).next_multiple_of(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT);
         let buffer = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("capture_buffer"),
-            size: u64::from(padded_row * height),
+            size: u64::from(padded_row) * u64::from(height),
             usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
             mapped_at_creation: false,
         });
@@ -1014,7 +909,6 @@ impl UIDisplay {
         let WgpuData {
             device,
             queue,
-            surface_config,
             image_cache,
             instances,
             text_renderer,
@@ -1059,7 +953,6 @@ impl UIDisplay {
                 profile,
                 device,
                 queue,
-                _surface_config: surface_config,
                 origin,
                 pipeline: None,
             };
@@ -1082,110 +975,6 @@ impl UIDisplay {
         }
         profile.add("elements", content.elements.len() as f64);
         profile.add_since("render", start);
-
-        // let stride = self.width as i32 * 4;
-
-        // let buffer = self.buffer.get_or_insert_with(|| {
-        //     self.pool
-        //         .create_buffer(
-        //             self.width as i32,
-        //             self.height as i32,
-        //             stride,
-        //             wl_shm::Format::Argb8888,
-        //         )
-        //         .expect("create buffer")
-        //         .0
-        // });
-
-        // let canvas = match self.pool.canvas(buffer) {
-        //     Some(canvas) => canvas,
-        //     None => {
-        //         // This should be rare, but if the compositor has not released the previous
-        //         // buffer, we need double-buffering.
-        //         let (second_buffer, canvas) = self
-        //             .pool
-        //             .create_buffer(
-        //                 self.width as i32,
-        //                 self.height as i32,
-        //                 stride,
-        //                 wl_shm::Format::Argb8888,
-        //             )
-        //             .expect("create buffer");
-        //         *buffer = second_buffer;
-        //         canvas
-        //     }
-        // };
-
-        // // Draw to the window:
-        // // FIXME find an actual fix to the height difference
-        // if canvas.len() as u32 == 4 * self.width * self.height {
-        //     let mut dt = DrawTarget::new(self.width as i32, self.height as i32);
-        //     self.root_element
-        //         .lock()
-        //         .unwrap()
-        //         .draw(&mut dt, DisplayArea::FULL, &self.font);
-        //     canvas.copy_from_slice(dt.get_data_u8());
-        // }
-
-        // // Damage the entire window
-        // self.window
-        //     .wl_surface()
-        //     .damage_buffer(0, 0, self.width as i32, self.height as i32);
-
-        // // Request our next frame
-        // self.window
-        //     .wl_surface()
-        //     .frame(qh, self.window.wl_surface().clone());
-
-        // // Attach and commit to present.
-        // buffer
-        //     .attach_to(self.window.wl_surface())
-        //     .expect("buffer attach");
-        // self.window.commit();
-
         copy
     }
 }
-
-// #[cfg(test)]
-// mod tests {
-//     use wgpu::{DeviceDescriptor, TextureViewDescriptor};
-
-//     use crate::{UIDisplay, ui_element::UIElement};
-
-//     /// https://sotrh.github.io/learn-wgpu/showcase/windowless/#a-triangle-without-a-window
-//     /// For using GPU without making a window
-//     #[test]
-//     fn draw_char_grid() {
-//         let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
-//         let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
-//             power_preference: wgpu::PowerPreference::default(),
-//             compatible_surface: None,
-//             force_fallback_adapter: false,
-//         }))
-//         .unwrap();
-//         let (device, queue) =
-//             pollster::block_on(adapter.request_device(&DeviceDescriptor::default())).unwrap();
-
-//         let texture_size = 256u32;
-
-//         let texture_desc = wgpu::TextureDescriptor {
-//             size: wgpu::Extent3d {
-//                 width: texture_size,
-//                 height: texture_size,
-//                 depth_or_array_layers: 1,
-//             },
-//             mip_level_count: 1,
-//             sample_count: 1,
-//             dimension: wgpu::TextureDimension::D2,
-//             format: wgpu::TextureFormat::Rgba8UnormSrgb,
-//             usage: wgpu::TextureUsages::COPY_SRC | wgpu::TextureUsages::RENDER_ATTACHMENT,
-//             label: None,
-//             view_formats: &[],
-//         };
-//         let texture = device.create_texture(&texture_desc);
-//         let texture_view = texture.create_view(&TextureViewDescriptor::default());
-
-//         UIElement::draw(drawing_shared_data, char_grid, area);
-//     }
-// }
