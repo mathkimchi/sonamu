@@ -467,14 +467,19 @@ fn run_call(lua: &Lua, call: Call) -> Result<(), String> {
             else {
                 return Ok(());
             };
-            for function in functions.sequence_values::<mlua::Function>() {
+            // those there now: one added by a hook runs from the next event on
+            let functions: Vec<mlua::Function> = functions
+                .sequence_values()
+                .collect::<mlua::Result<_>>()
+                .map_err(|err| err.to_string())?;
+            for function in functions {
                 let args = args
                     .iter()
                     .map(|arg| to_lua(lua, arg.clone()))
                     .collect::<mlua::Result<MultiValue>>()
                     .map_err(|err| err.to_string())?;
                 // one failing doesn't stop the others
-                if let Err(err) = function.map_err(|err| err.to_string())?.call::<()>(args) {
+                if let Err(err) = function.call::<()>(args) {
                     message(err.to_string(), true);
                 }
             }
@@ -1299,14 +1304,31 @@ struct Candidate {
     signature: Option<String>,
 }
 
+/// Where the chain `text` ends in starts, eg `context.focus():ti` of `print(context.focus():ti`: names, `.`, `:`
+/// and calls without arguments
+fn chain_start(text: &str) -> usize {
+    let mut start = text.len();
+    let mut chars = text.char_indices().rev().peekable();
+    while let Some((index, c)) = chars.next() {
+        start = if c.is_alphanumeric() || "_.:".contains(c) {
+            index
+        } else if c == ')'
+            && let Some((open, _)) = chars.next_if(|&(_, c)| c == '(')
+        {
+            open
+        } else {
+            break;
+        };
+    }
+    start
+}
+
 fn candidates(lua: &Lua, text: &str) -> Vec<Candidate> {
-    // the trailing chain, eg `context.focus():ti`
-    let start = text
-        .char_indices()
-        .rev()
-        .find(|&(_, c)| !(c.is_alphanumeric() || "_.:()".contains(c)))
-        .map_or(0, |(index, c)| index + c.len_utf8());
-    let chain = &text[start..];
+    let chain = &text[chain_start(text)..];
+    // a call with arguments: of no known value
+    if chain.is_empty() && text.ends_with(')') {
+        return Vec::new();
+    }
     let unsigned = |names: Vec<String>| {
         names
             .into_iter()
@@ -1432,8 +1454,12 @@ fn resolve(lua: &Lua, chain: &str) -> Option<Resolved> {
             (Some(Resolved::Value(LuaValue::Table(table))), Some('.'), true)
                 if READ_ONLY_CALLS.contains(&name) =>
             {
-                // known to give a node, even if asking fails
                 let function = table.get::<mlua::Function>(name).ok()?;
+                // Sonamu's own, not a Luau function that happens to be named so
+                if function.info().what != "C" {
+                    return None;
+                }
+                // known to give a node, even if asking fails
                 function.call(()).map_or(Resolved::Node, Resolved::Value)
             }
             (Some(Resolved::Value(LuaValue::UserData(node))), Some(':'), true)
