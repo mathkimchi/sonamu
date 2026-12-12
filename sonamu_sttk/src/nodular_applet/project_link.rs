@@ -16,7 +16,7 @@ use sonamu_common::{
     sap::session::{SavedApplet, SavedTree},
 };
 use std::{
-    collections::{BTreeMap, HashMap},
+    collections::{BTreeMap, HashMap, HashSet},
     sync::{LazyLock, Mutex, PoisonError},
     time::{Duration, Instant},
 };
@@ -46,7 +46,7 @@ pub enum WorldParent {
 
 /// Where nodes are, for `inside`. Each holder's thread keeps its own entries; a node is entered into a world only
 /// after its pluck from the one before was answered, so the worlds nest as the trees do (as they were at some
-/// point), with no cycle up through `parents`.
+/// point).
 #[derive(Default)]
 struct Worlds {
     /// Each node's world (`NodeTree::world_id`). A plucked node keeps its old one until it's placed (a dropped one
@@ -125,11 +125,14 @@ pub fn unlink_if_inside(uid: NodeUid, project: ProjectId) -> bool {
     inside
 }
 
-/// Ends: up through worlds is finite (they nest, see `Worlds`), and each project's links are pushed once (`seen`)
+/// Ends whatever is entered: each node is looked up from once (`seen`)
 fn inside_of(worlds: &Worlds, uid: NodeUid, project: ProjectId) -> bool {
     let mut stack = vec![uid];
-    let mut seen = Vec::new();
+    let mut seen = HashSet::new();
     while let Some(uid) = stack.pop() {
+        if !seen.insert(uid) {
+            continue;
+        }
         let Some(parent) = worlds
             .node_world
             .get(&uid)
@@ -140,15 +143,11 @@ fn inside_of(worlds: &Worlds, uid: NodeUid, project: ProjectId) -> bool {
         match *parent {
             WorldParent::Node(holder) => stack.push(holder),
             WorldParent::Project(id) if id == project => return true,
-            WorldParent::Project(id) if !seen.contains(&id) => {
-                seen.push(id);
-                stack.extend(
-                    (worlds.links.iter())
-                        .filter(|&(_, &target)| target == id)
-                        .map(|(&link, _)| link),
-                );
-            }
-            WorldParent::Project(_) => {}
+            WorldParent::Project(id) => stack.extend(
+                (worlds.links.iter())
+                    .filter(|&(_, &target)| target == id)
+                    .map(|(&link, _)| link),
+            ),
         }
     }
     false
@@ -291,14 +290,16 @@ fn flush_with(saved: &mut SavedApplet, write: Write) {
     let Some(id) = args.first().and_then(|id| id.parse().ok()) else {
         return;
     };
-    let mut workspace = *inner.take().unwrap();
+    let Some(mut workspace) = inner.take() else {
+        return;
+    };
     let meta = ProjectMeta {
         name: workspace.label.take().unwrap_or_default(),
         directory: workspace.directory.take(),
         icon: workspace.icon.take(),
         color: workspace.color.take(),
     };
-    write(id, meta, workspace);
+    write(id, meta, *workspace);
 }
 
 fn write(id: ProjectId, meta: ProjectMeta, workspace: SavedTree) {
@@ -317,7 +318,8 @@ pub fn forget_written(id: ProjectId) {
 
 fn write_to(store: &ProjectStore, id: ProjectId, meta: ProjectMeta, workspace: SavedTree) {
     let mut written = WRITTEN.lock().unwrap_or_else(PoisonError::into_inner);
-    if written.get(&id) == Some(&(meta.clone(), workspace.clone())) {
+    if (written.get(&id)).is_some_and(|(last_meta, last)| *last_meta == meta && *last == workspace)
+    {
         return;
     }
     let result = store
