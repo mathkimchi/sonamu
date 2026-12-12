@@ -24,9 +24,3 @@ zbus = "6.2.1"
 image = { workspace = true, features = ["png"] }
 resvg = "0.50.0"
 ureq = { version = "3", default-features = false }
-
-[build-dependencies]
-regex = "1.12"
-
-[package.metadata.cargo-machete]
-ignored = ["regex"] # used by build.rs

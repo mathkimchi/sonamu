@@ -9,7 +9,7 @@ Rust Wayland compositor: native applets and wl clients in one recursive tree.
 - `sonamu_script`: Luau thread (`eval`)
 - `sonamu_sttk`: client tools and core clients; `sonamu_standard_tabs`: native applets
 - Floats to px: `display_units::ToPx` (`.to_px()`); gap/border: `Settings::gap_and_border_px`
-- `cargo machete` for unused deps (sttk's `regex` is a build.rs dep, ignored)
+- `cargo machete` for unused deps
 - DEVLOG.md is 10k+ lines: read with tail
 
 # Architecture
