@@ -21,7 +21,16 @@ const USAGE: &str = "usage: sonamu-msg open <applet> [args...] | sonamu-msg eval
                      sonamu-msg subscribe [event...]";
 
 fn main() -> ExitCode {
-    let mut args = std::env::args().skip(1);
+    // messages are text (`std::env::args` would panic)
+    let Ok(args) = std::env::args_os()
+        .skip(1)
+        .map(std::ffi::OsString::into_string)
+        .collect::<Result<Vec<_>, _>>()
+    else {
+        eprintln!("sonamu-msg: arguments must be UTF-8");
+        return ExitCode::FAILURE;
+    };
+    let mut args = args.into_iter();
     let message = match (args.next().as_deref(), args.next()) {
         (Some("open"), Some(applet)) => Message::Open {
             applet,
