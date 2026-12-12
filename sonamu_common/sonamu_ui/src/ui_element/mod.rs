@@ -819,6 +819,15 @@ mod tests {
     }
 
     #[test]
+    fn an_image_has_all_its_pixels() {
+        assert!(Image::new(2, 3, vec![0; 24]).is_some());
+        assert!(Image::new(2, 3, vec![0; 23]).is_none());
+        assert!(Image::new(0, 3, Vec::new()).is_some());
+        // 2^64 bytes, which wraps to 0
+        assert!(Image::new(1 << 31, 1 << 31, Vec::new()).is_none());
+    }
+
+    #[test]
     fn filled_subsurfaces_are_laid_out_like_inline_content() {
         let size = DisplayContainerSize::new(1920, 1080);
         let filled =

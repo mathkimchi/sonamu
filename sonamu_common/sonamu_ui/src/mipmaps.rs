@@ -184,3 +184,23 @@ impl PartialEq for Lazy {
         std::ptr::eq(self, other)
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn levels_down_to_one_px() {
+        let levels = |width, height| {
+            level_count(wgpu::Extent3d {
+                width,
+                height,
+                depth_or_array_layers: 1,
+            })
+        };
+        assert_eq!(levels(1, 1), 1);
+        assert_eq!(levels(256, 3), 9);
+        // no texture can be made with 0 levels
+        assert_eq!(levels(0, 0), 1);
+    }
+}

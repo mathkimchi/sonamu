@@ -264,4 +264,21 @@ mod tests {
         assert_eq!(grid.get_char(2, 1).character, u32::from('日'));
         assert_eq!(grid.get_char(1, 0).character, u32::from('y'));
     }
+
+    #[test]
+    fn no_text_is_an_empty_grid() {
+        for text in ["", "\n\n"] {
+            let grid = CharGrid::from(text);
+            assert_eq!(grid.width() * grid.height(), 0, "{text:?}");
+            assert_eq!(grid.content(), []);
+        }
+    }
+
+    #[test]
+    fn px_size_saturates() {
+        assert_eq!(
+            CharGrid::new_empty(usize::MAX, 0).display_size().width,
+            u32::MAX
+        );
+    }
 }

@@ -64,3 +64,47 @@ impl ToPx for f64 {
         self.max(0.0) as u32
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn floats_to_px() {
+        assert_eq!(1.9_f32.to_px(), 1);
+        assert_eq!((-3.0_f32).to_px(), 0);
+        assert_eq!(f32::NAN.to_px(), 0);
+        assert_eq!(f32::INFINITY.to_px(), u32::MAX);
+        assert_eq!(f64::NAN.to_px(), 0);
+        assert_eq!(1e30_f64.to_px(), u32::MAX);
+    }
+
+    #[test]
+    fn areas_never_have_a_negative_size() {
+        let area = DisplayAreaPx::new(-10, 0, 20, 5);
+        assert_eq!(area.size(), DisplayContainerSize::new(30, 5));
+        // right/bot before left/top, the far corners, no overlap
+        assert_eq!(
+            DisplayAreaPx::new(5, 5, 0, 0).size(),
+            DisplayContainerSize::new(0, 0)
+        );
+        assert_eq!(
+            DisplayAreaPx::new(i32::MIN, 0, i32::MAX, 0).size().width,
+            i32::MAX.cast_unsigned()
+        );
+        let apart = area.intersection(DisplayAreaPx::new(30, 1, 40, 4));
+        assert_eq!(apart.size(), DisplayContainerSize::new(0, 3));
+        assert_eq!(
+            area.intersection(DisplayAreaPx::new(0, -5, 100, 2)),
+            DisplayAreaPx::new(0, 0, 20, 2)
+        );
+    }
+
+    #[test]
+    fn fractional_edges_are_floored() {
+        assert_eq!(
+            DisplayAreaPx::from_f32(-0.5, 0.5, 9.5, f32::NAN),
+            DisplayAreaPx::new(-1, 0, 9, 0)
+        );
+    }
+}
