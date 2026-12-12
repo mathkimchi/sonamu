@@ -308,11 +308,11 @@ impl DrmOutput {
 /// Oldest buffer redrawn in part; older (or new) ones are drawn whole. Swapchains have 2-4.
 const MAX_AGE: usize = 4;
 
-/// Monitors redraw only what changed since their buffer's frame (buffer age), with `SONAMU_DAMAGE=1` (#120);
+/// Monitors redraw only what changed since their buffer's frame (buffer age; #120), unless `SONAMU_DAMAGE=0`;
 /// `SONAMU_DEBUG_DAMAGE=1` also outlines what each frame redrew
 fn partial() -> bool {
     static PARTIAL: LazyLock<bool> = LazyLock::new(|| {
-        std::env::var_os("SONAMU_DAMAGE").is_some_and(|value| value == "1") || debug_damage()
+        std::env::var_os("SONAMU_DAMAGE").is_none_or(|value| value != "0") || debug_damage()
     });
     *PARTIAL
 }
