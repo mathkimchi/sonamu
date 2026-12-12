@@ -1911,15 +1911,23 @@ mod tests {
 
     #[test]
     fn interrupt_a_binding() {
+        let stuck = "function() print('interrupt_a_binding runs') while true do end end";
         assert!(
-            eval_all("keymap.set({'logo'}, 'l', function() while true do end end)")
+            eval_all(&format!("keymap.set({{'logo'}}, 'l', {stuck})"))
                 .1
                 .is_ok()
         );
         run_binding(binding(Some('l'), 0, [false, false, false, true]).unwrap());
         // queued behind the binding
         let (_handle, outputs) = eval("1".to_string(), || {});
-        std::thread::sleep(std::time::Duration::from_millis(100));
+        // once it runs, so no other test's job is interrupted (nor the binding missed: it would never end)
+        let running = || {
+            let messages = MESSAGES.lock().unwrap();
+            (messages.0.iter()).any(|message| message.text == "interrupt_a_binding runs")
+        };
+        while !running() {
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
         interrupt();
         assert!(matches!(
             outputs.recv_timeout(std::time::Duration::from_secs(5)),
