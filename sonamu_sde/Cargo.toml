@@ -9,14 +9,10 @@ workspace = true
 [dependencies]
 sonamu_common = { workspace = true }
 sonamu_standard_tabs = { path = "../sonamu_standard_tabs" }
-# sonamu_ui = { workspace = true }
 sonamu_sar = { path = "../sonamu_sar" }
 sonamu_sttk = { path = "../sonamu_sttk" }
 
-# serde = { workspace = true }
 serde_json = { workspace = true }
-# uuid = { workspace = true }
 
 tracing-subscriber = { workspace = true }
-# log = { workspace = true }
 
