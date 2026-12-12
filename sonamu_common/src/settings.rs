@@ -1323,6 +1323,86 @@ mod tests {
         assert_eq!(recorded(None, 125, logo), None);
     }
 
+    /// A watcher of the config dir `dir`, and its events
+    fn watcher(dir: &Path) -> (Watcher, Receiver<notify::Result<notify::Event>>) {
+        let (event_sender, events) = mpsc::channel();
+        let mut watcher = Watcher::new(
+            notify::recommended_watcher(event_sender).unwrap(),
+            dir.to_owned(),
+        );
+        watcher.sync(Vec::new());
+        (watcher, events)
+    }
+
+    /// Whether a watched path changes within a few seconds
+    fn changes(watcher: &Watcher, events: &Receiver<notify::Result<notify::Event>>) -> bool {
+        let end = Instant::now() + Duration::from_secs(5);
+        while let Ok(event) = events.recv_timeout(end.saturating_duration_since(Instant::now())) {
+            if !watcher.changed_paths(event).is_empty() {
+                return true;
+            }
+        }
+        false
+    }
+
+    /// A fresh dir for one test, by its real path
+    fn temp_dir(name: &str) -> PathBuf {
+        let dir =
+            std::env::temp_dir().join(format!("sonamu-settings-{name}-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        fs::canonicalize(dir).unwrap()
+    }
+
+    /// A config dir made after the start (eg by the settings editor's first write) is watched from then on
+    #[test]
+    fn watches_a_config_dir_made_later() {
+        let root = temp_dir("late");
+        let dir = root.join("config/sonamu");
+        let (mut watcher, events) = watcher(&dir);
+        assert_eq!(watcher.dirs, HashSet::from([root.clone()]));
+        fs::create_dir_all(&dir).unwrap();
+        assert!(changes(&watcher, &events), "the dir being made");
+        watcher.sync(Vec::new());
+        assert_eq!(watcher.dirs, HashSet::from([dir.clone()]));
+        fs::write(dir.join("settings.json"), "{}").unwrap();
+        assert!(changes(&watcher, &events), "the file being written");
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    /// A linked `settings.json` (eg into a dotfiles repo) is written in its own dir (`settings_file::write`)
+    #[test]
+    fn watches_a_linked_file_where_it_is() {
+        let root = temp_dir("linked");
+        let (dir, dotfiles) = (root.join("config"), root.join("dotfiles"));
+        fs::create_dir_all(&dir).unwrap();
+        fs::create_dir_all(&dotfiles).unwrap();
+        let target = dotfiles.join("sonamu.json");
+        fs::write(&target, "{}").unwrap();
+        std::os::unix::fs::symlink(&target, dir.join("settings.json")).unwrap();
+        let (watcher, events) = watcher(&dir);
+        assert_eq!(watcher.dirs, HashSet::from([dir.clone(), dotfiles]));
+        let user = serde_json::json!({"gap": 4.0});
+        crate::settings_file::write(&dir.join("settings.json"), Some(&user)).unwrap();
+        assert!(changes(&watcher, &events));
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    /// A linked config dir is watched once, under the name it's used by
+    #[test]
+    fn watches_a_linked_config_dir_once() {
+        let root = temp_dir("linked-dir");
+        let (real, dir) = (root.join("real"), root.join("config"));
+        fs::create_dir_all(&real).unwrap();
+        fs::write(real.join("settings.json"), "{}").unwrap();
+        std::os::unix::fs::symlink(&real, &dir).unwrap();
+        let (watcher, events) = watcher(&dir);
+        assert_eq!(watcher.dirs, HashSet::from([dir.clone()]));
+        fs::write(dir.join("settings.json"), "{ }").unwrap();
+        assert!(changes(&watcher, &events));
+        fs::remove_dir_all(root).unwrap();
+    }
+
     #[test]
     fn color_parsing() {
         assert_eq!("#11223344".parse(), Ok(Color([0x11, 0x22, 0x33, 0x44])));
