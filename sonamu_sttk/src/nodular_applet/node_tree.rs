@@ -4278,6 +4278,31 @@ mod tests {
         sync::{Arc, RwLock},
     };
 
+    #[test]
+    fn only_wl_clients_with_the_generic_icon_get_their_apps() {
+        let wl = |app_id: Option<&str>| {
+            SavedApplet::Wl(SavedWl {
+                argv: Vec::new(),
+                cwd: None,
+                app_id: app_id.map(str::to_string),
+                title: String::new(),
+                running: None,
+            })
+        };
+        assert_eq!(
+            app_icon(Some(&wl(Some("org.gimp.GIMP")))),
+            Some("org.gimp.GIMP")
+        );
+        // its own glyph wins
+        assert_eq!(app_icon(Some(&wl(Some("org.mozilla.firefox")))), None);
+        assert_eq!(app_icon(Some(&wl(Some("")))), None);
+        assert_eq!(app_icon(Some(&wl(None))), None);
+        assert_eq!(app_icon(None), None);
+        let label = format!("{GENERIC_ICON} GIMP");
+        assert_eq!(without_generic_icon(&label), "GIMP");
+        assert_eq!(without_generic_icon("GIMP"), "GIMP");
+    }
+
     /// A node with a main (hibernating, so nothing runs)
     fn tab(children: Vec<SavedTree>) -> SavedTree {
         SavedTree {

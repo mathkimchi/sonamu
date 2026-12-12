@@ -349,6 +349,42 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_desktop_files_icon_and_class_are_its_entrys() {
+        let text = "[Desktop Entry]\nName=Gimp\nIcon = gimp \nStartupWMClass=Gimp-2.10\n\
+                    [Desktop Action new]\nIcon=other\n";
+        assert_eq!(
+            desktop_icon(text),
+            (Some("gimp".into()), Some("Gimp-2.10".into()))
+        );
+        assert_eq!(desktop_icon("[Desktop Entry]\nIcon=\n"), (None, None));
+    }
+
+    #[test]
+    fn an_app_is_found_by_desktop_id_then_class_then_icon_name() {
+        let map = |pairs: &[(&str, &str)]| -> HashMap<String, String> {
+            (pairs.iter())
+                .map(|&(key, value)| (key.into(), value.into()))
+                .collect()
+        };
+        let index = Index {
+            icons: ["gimp", "steam", "spotify", "org.app"]
+                .into_iter()
+                .map(|name| (name.to_string(), PathBuf::from(format!("/{name}.png"))))
+                .collect(),
+            app_ids: map(&[("org.gimp.gimp", "gimp"), ("spotify", "spotify")]),
+            app_classes: map(&[("steam", "steam"), ("spotify", "gimp")]),
+        };
+        let found = |app_id| index.find_app(app_id);
+        assert_eq!(found("org.gimp.GIMP"), Some("/gimp.png".into()));
+        assert_eq!(found("Steam"), Some("/steam.png".into()));
+        // the desktop id wins over a class
+        assert_eq!(found("spotify"), Some("/spotify.png".into()));
+        assert_eq!(found("org.App"), Some("/org.app.png".into()));
+        assert_eq!(found("/gimp.png"), None);
+        assert_eq!(found("unknown"), None);
+    }
+
+    #[test]
     fn an_icons_size_is_its_directorys() {
         let score = |path: &str| icon_file(Path::new(path)).map(|(_, score)| score);
         assert_eq!(score("/icons/hicolor/48x48/apps/app.png"), Some(2));
