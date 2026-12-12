@@ -642,6 +642,10 @@ mod tests {
         assert_eq!(target(&depths, Some(4), Move::Next), Some(0));
         assert_eq!(target(&depths, Some(0), Move::Prev), Some(4));
         assert_eq!(target(&[], None, Move::Next), None);
+        // a row that is gone
+        for to in [Move::Next, Move::Parent, Move::Child(0), Move::Sibling(1)] {
+            assert_eq!(target(&depths, Some(5), to), None);
+        }
     }
 
     #[test]
@@ -773,6 +777,27 @@ mod tests {
         assert_eq!(
             press(&mut list, &rows, &area, [200.0, 7.0]),
             TreeAction::Ignored
+        );
+    }
+
+    /// Part of a row is no row: only the rows that fit whole are drawn
+    #[test]
+    fn a_cut_off_row_is_not_hit() {
+        let rows = rows(&[0; 20]);
+        let area = TreeArea {
+            height: 2.5 * row_height(),
+            ..area(2)
+        };
+        let mut list = TreeList::new(true);
+        assert_eq!(list.draw(&rows, &area, true).len(), 2 + 1, "2 rows, a bar");
+        assert_eq!(
+            press(&mut list, &rows, &area, [200.0, 1.9]),
+            TreeAction::Ignored
+        );
+        assert_eq!(list.selected(), None);
+        assert_eq!(
+            press(&mut list, &rows, &area, [200.0, 1.0]),
+            TreeAction::Moved
         );
     }
 
@@ -1022,10 +1047,18 @@ mod tests {
                     }
                 };
                 let shown_id = |id: &usize| rows.iter().any(|row| row.id == *id);
+                // by the pointer: on a row that is drawn
+                let drawn_id = |id: &usize| {
+                    let scroll = list.scroll(rows.len(), &area);
+                    let drawn = rows.iter().skip(scroll).take(shown(&area));
+                    keyed || drawn.into_iter().any(|row| row.id == *id)
+                };
                 match &action {
-                    TreeAction::Open(id) | TreeAction::Toggle(id) => assert!(shown_id(id)),
+                    TreeAction::Open(id) | TreeAction::Toggle(id) => {
+                        assert!(shown_id(id) && drawn_id(id));
+                    }
                     TreeAction::Drop { dragged, onto, .. } => {
-                        assert!(dragged != onto && shown_id(onto))
+                        assert!(dragged != onto && drawn_id(onto));
                     }
                     TreeAction::Moved if keyed => {
                         let index = list.selected_index(&rows).unwrap();
