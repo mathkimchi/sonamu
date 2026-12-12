@@ -522,6 +522,15 @@ fn matches_type(value: &Value, ty: &str) -> bool {
 mod tests {
     use super::*;
 
+    /// `node_effect` knows every node command (else it'd be taken for an applet's)
+    #[test]
+    fn node_commands_have_effects() {
+        for name in NODE_COMMANDS {
+            assert!(node_effect(name).is_some(), "{name}");
+        }
+        assert!(node_effect(RESTORE_CLOSED).is_some());
+    }
+
     #[test]
     fn checks_declared_signatures() {
         declare(
