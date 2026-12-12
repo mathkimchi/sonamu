@@ -159,3 +159,27 @@ impl StandardApplet for PdfPreviewApplet {
         ))
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_page_fits_its_size() {
+        let size = DisplayContainerSize::new(200, 100);
+        assert_eq!(fit_scale((100.0, 100.0), size), Some(1.0));
+        // the longest side is kept to `MAX_SIDE`
+        assert_eq!(
+            fit_scale((1.0, 1.0), DisplayContainerSize::new(10_000, 10_000)),
+            Some(MAX_SIDE)
+        );
+        for sides in [
+            (0.0, 100.0),
+            (f32::NAN, 1.0),
+            (f32::INFINITY, 1.0),
+            (-1.0, 1.0),
+        ] {
+            assert_eq!(fit_scale(sides, size), None, "{sides:?}");
+        }
+    }
+}
