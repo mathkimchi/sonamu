@@ -1005,3 +1005,73 @@ impl UIDisplay {
         copy
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn rect(color: f32, area: [i32; 4]) -> SceneElement {
+        let [left, top, right, bottom] = area;
+        (
+            UIPrimitiveElement::RoundRect(RoundRect {
+                corner_radius: 0.0,
+                border_width: 0.0,
+                main_color: [color, 0.0, 0.0, 1.0],
+                border_color: [0.0; 4],
+            }),
+            DisplayAreaPx::new(left, top, right, bottom),
+            None,
+        )
+    }
+
+    fn scene(elements: Vec<SceneElement>) -> PrimitiveScene {
+        PrimitiveScene {
+            elements,
+            ..PrimitiveScene::new_empty()
+        }
+    }
+
+    #[test]
+    fn changed_only_where_shown() {
+        // two monitors side by side
+        let left = shown_area([0.0, 0.0], [100, 100]);
+        let right = shown_area([100.0, 0.0], [100, 100]);
+        let base = vec![rect(0.0, [0, 0, 200, 100]), rect(0.5, [10, 10, 20, 20])];
+        let old = scene(base.clone());
+
+        assert!(!changed_on(&old, &scene(base.clone()), left));
+
+        // the small rect recolored: only the left monitor changed
+        let mut recolored = base.clone();
+        recolored[1] = rect(1.0, [10, 10, 20, 20]);
+        let recolored = scene(recolored);
+        assert!(changed_on(&old, &recolored, left));
+        assert!(!changed_on(&old, &recolored, right));
+
+        // moved across: both
+        let mut moved = base.clone();
+        moved[1] = rect(0.5, [110, 10, 120, 20]);
+        let moved = scene(moved);
+        assert!(changed_on(&old, &moved, left));
+        assert!(changed_on(&old, &moved, right));
+
+        // order is what's on top
+        let swapped = scene(base.iter().rev().cloned().collect());
+        assert!(changed_on(&old, &swapped, left));
+
+        // added off both monitors, or clipped away: nothing
+        let mut off = base.clone();
+        off.push(rect(1.0, [300, 300, 310, 310]));
+        let mut clipped = rect(1.0, [10, 10, 20, 20]);
+        let empty = DisplayAreaPx::new(50, 50, 50, 50);
+        clipped.2 = Some(Clip {
+            area: empty,
+            rounded: empty,
+            radius: 0.0,
+        });
+        off.push(clipped);
+        let off = scene(off);
+        assert!(!changed_on(&old, &off, left));
+        assert!(!changed_on(&old, &off, right));
+    }
+}
