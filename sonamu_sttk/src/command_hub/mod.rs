@@ -223,35 +223,9 @@ impl StandardApplet for CommandHubApplet {
                 self.hook.damage_window();
             }
             StandardEvent::Directory(directory) => self.directory = directory,
-            // looks the same either way
-            StandardEvent::FocusChanged(_) | StandardEvent::Highlighted(_) => {}
-            // nothing to ask about first
-            StandardEvent::CloseRequest { .. } => self.hook.close(),
-            // handled by the applet's client
-            StandardEvent::DamageAck(_)
-            | StandardEvent::Deactivate
-            | StandardEvent::SettingsChanged(_)
-            | StandardEvent::Pluck(_)
-            | StandardEvent::Place(..)
-            | StandardEvent::NodeAction(..)
-            | StandardEvent::Focus(_)
-            | StandardEvent::FocusChain { .. }
-            | StandardEvent::ScreenMouse(..)
-            | StandardEvent::Brightness { .. }
-            | StandardEvent::ToggleCollapsed(_)
-            | StandardEvent::Command { .. }
-            | StandardEvent::NodeUid(_) => {}
-            // doesn't show wl surfaces (only the root gets these)
-            StandardEvent::WlSurfaceRegistered(_)
-            | StandardEvent::Capturing(_)
-            | StandardEvent::Screens(_)
-            | StandardEvent::ScreenViews { .. }
-            | StandardEvent::Open(_)
-            | StandardEvent::PinSideView(_)
-            | StandardEvent::ActivateScreen(_)
-            | StandardEvent::BarState(_) => {}
-            // has no inner world
-            StandardEvent::Swipe(_) => {}
+            // it looks the same focused or not, has no screens or inner world; the others never get here (its
+            // client takes them, `AppletState::handle_event`) or are only the root's and the status bar's
+            _ => {}
         }
     }
 
