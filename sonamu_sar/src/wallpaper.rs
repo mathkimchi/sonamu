@@ -614,6 +614,23 @@ mod tests {
         assert!(err.contains("glsl:2:"), "{err}");
     }
 
+    /// Errors are placed by bytes, also after characters of several
+    #[test]
+    fn broken_shader_after_wide_characters() {
+        let err = fragment_module(
+            "// 소나무 배경화면 ééé\nvoid mainImage(out vec4 c, in vec2 p) {\n    c = 소;\n}",
+            Language::Glsl,
+        )
+        .unwrap_err();
+        assert!(err.contains("glsl:3:"), "{err}");
+        let err = fragment_module(
+            "// 소나무\nvoid mainImage(out vec4 c, in vec2 p) {\n    c = nope; // 소나무\n}",
+            Language::Glsl,
+        )
+        .unwrap_err();
+        assert!(err.contains("glsl:3:9:"), "{err}");
+    }
+
     #[test]
     fn wgsl_shader_compiles() {
         let shader = "fn main_image(position: vec2f) -> vec4f {
@@ -663,6 +680,19 @@ fn main_image(p: vec2f) -> vec4f { return vec4f(wallpaper.time); }";
     fn images_cover_the_window() {
         let style = cover([100, 50], [400.0, 400.0]);
         assert_eq!(style, Style::absolute([-200.0, 0.0], [800.0, 400.0]));
+    }
+
+    #[test]
+    fn huge_images_are_scaled_down() {
+        let size = |width, height| {
+            let image = fit(image::DynamicImage::new_rgba8(width, height), 100);
+            [image.width(), image.height()]
+        };
+        assert_eq!(size(100, 50), [100, 50]);
+        assert_eq!(size(400, 200), [100, 50]);
+        assert_eq!(size(50, 200), [25, 100]);
+        // never empty
+        assert_eq!(size(4000, 1), [100, 1]);
     }
 
     /// A file is loaded again only once it changes after the last try, so a broken one isn't retried every frame
