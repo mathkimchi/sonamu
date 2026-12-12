@@ -1837,6 +1837,15 @@ mod tests {
             panic!("done");
         };
         assert!(result.unwrap_err().contains("cancelled"));
+        // cancelled while it waits for its turn: not run at all
+        let (_busy, _outputs) = eval("process.output('sleep', {'0.1'})".to_string(), || {});
+        let (handle, outputs) = eval("cancelled_ran = true".to_string(), || {});
+        handle.cancel();
+        let Ok(Output::Done(result)) = outputs.recv() else {
+            panic!("done");
+        };
+        assert!(result.unwrap_err().contains("cancelled"));
+        assert_eq!(eval_all("cancelled_ran").1, Ok(vec![Value::Nil]));
     }
 
     /// `require` and settings, together since both read `SONAMU_CONFIG`
