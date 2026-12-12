@@ -228,3 +228,24 @@ fn layer_output(surface: &WlSurface) -> Option<String> {
             .map(|LayerOutput(name)| name.clone())
     })
 }
+
+#[cfg(test)]
+mod tests {
+    use super::area_contains;
+
+    #[test]
+    fn an_area_holds_its_start_not_its_end() {
+        let area = [10, 20, 100, 50];
+        assert!(area_contains(area, [10.0, 20.0]));
+        assert!(area_contains(area, [109.9, 69.9]));
+        assert!(!area_contains(area, [110.0, 20.0]));
+        assert!(!area_contains(area, [10.0, 70.0]));
+        assert!(!area_contains(area, [9.9, 20.0]));
+        assert!(!area_contains([10, 20, 0, 0], [10.0, 20.0]));
+    }
+
+    #[test]
+    fn a_huge_area_does_not_overflow() {
+        assert!(area_contains([u32::MAX; 4], [5e9, 5e9]));
+    }
+}

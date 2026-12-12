@@ -2585,3 +2585,25 @@ impl TabletSeatHandler for AppletRunner {
 
 /// Needed by text input; the IME's state is sent through the display instead
 impl TextInputActivation for AppletRunner {}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn src(x: f64, y: f64, w: f64, h: f64) -> Rectangle<f64, BufferCoords> {
+        Rectangle::new((x, y).into(), (w, h).into())
+    }
+
+    #[test]
+    fn a_crop_stays_in_the_buffer() {
+        let (left, top, size) = crop(src(-5.0, 2.5, 20.0, 100.0), 10, 8).unwrap();
+        assert_eq!([left, top, size.width, size.height], [0, 2, 10, 6]);
+    }
+
+    #[test]
+    fn an_empty_or_outside_crop_is_none() {
+        assert!(crop(src(0.0, 0.0, 0.0, 5.0), 10, 8).is_none());
+        assert!(crop(src(10.0, 0.0, 5.0, 5.0), 10, 8).is_none());
+        assert!(crop(src(0.0, 0.0, 5.0, 5.0), 0, 0).is_none());
+    }
+}

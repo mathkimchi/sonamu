@@ -550,3 +550,76 @@ impl WlrLayerShellHandler for AppletRunner {
         self.relayout();
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn usable() -> Rectangle<i32, Logical> {
+        Rectangle::new((0, 0).into(), (1000, 800).into())
+    }
+
+    #[test]
+    fn a_zone_shrinks_from_its_edge() {
+        let rect = |x, y, w, h| Rectangle::new((x, y).into(), (w, h).into());
+        assert_eq!(
+            without_zone(usable(), Anchor::TOP, 30),
+            rect(0, 30, 1000, 770)
+        );
+        assert_eq!(
+            without_zone(usable(), Anchor::BOTTOM, 30),
+            rect(0, 0, 1000, 770)
+        );
+        assert_eq!(
+            without_zone(usable(), Anchor::LEFT, 30),
+            rect(30, 0, 970, 800)
+        );
+        assert_eq!(
+            without_zone(usable(), Anchor::RIGHT, 30),
+            rect(0, 0, 970, 800)
+        );
+    }
+
+    /// A margin more negative than the zone doesn't grow the area; a zone larger than it empties it
+    #[test]
+    fn a_zone_never_grows_the_area_or_takes_more_than_it() {
+        assert_eq!(without_zone(usable(), Anchor::TOP, -40), usable());
+        let emptied = without_zone(usable(), Anchor::LEFT, MAX_LEN * 2);
+        assert_eq!(emptied.size.w, 0);
+        assert_eq!(emptied.loc.x, 1000);
+        // nothing left to take
+        assert_eq!(without_zone(emptied, Anchor::RIGHT, 10), emptied);
+    }
+
+    #[test]
+    fn extreme_lengths_place_without_overflow() {
+        let mut state = LayerSurfaceCachedState {
+            margin: smithay::wayland::shell::wlr_layer::Margins {
+                top: i32::MIN,
+                right: i32::MAX,
+                bottom: i32::MAX,
+                left: i32::MIN,
+            },
+            ..Default::default()
+        };
+        // as smithay casts a `u32` width of `i32::MAX as u32 + 1`
+        state.size.w = i32::MAX;
+        state.size.h = i32::MIN;
+        let state = bounded(state);
+        assert_eq!(state.size, (MAX_LEN, MAX_LEN).into());
+        for anchors in [(true, true), (true, false), (false, true), (false, false)] {
+            place_axis(
+                (0, 1000),
+                state.size.w,
+                anchors,
+                (state.margin.left, state.margin.right),
+            );
+            place_axis(
+                (0, 800),
+                state.size.h,
+                anchors,
+                (state.margin.top, state.margin.bottom),
+            );
+        }
+    }
+}

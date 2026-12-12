@@ -553,4 +553,14 @@ mod tests {
         ];
         assert!(overrides(&management, &scaled).is_none());
     }
+
+    #[test]
+    fn far_positions_do_not_overflow() {
+        let heads = [
+            ("eDP-1".to_string(), Some(at([i32::MAX, i32::MAX]))),
+            ("DP-1".to_string(), Some(at([i32::MIN, i32::MIN]))),
+        ];
+        let overrides = overrides(&management(), &heads).unwrap();
+        assert_eq!(overrides[0].1.position, Some([i32::MAX, i32::MAX]));
+    }
 }
