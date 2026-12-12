@@ -34,6 +34,7 @@ pub const SPAWNER: &str = "projects";
 const LABEL: &str = "Projects";
 /// Evdev's Delete (`KeySymbol` has none)
 const KEY_DELETE: u32 = 111;
+const OPEN: &str = "It's open: rename it in its overview (r)";
 const HINT: &str =
     "Enter open · Ctrl+Enter go to open · Ctrl+N new · Ctrl+R rename · Delete · drag to move";
 
@@ -48,6 +49,7 @@ pub struct ProjectManagerApplet {
     hook: AppletContext,
     store: Option<ProjectStore>,
     tree: ProjectTree,
+    /// One for each project in `tree` (`reload` reads both)
     metas: HashMap<ProjectId, ProjectMeta>,
     /// New projects go under it (eg the project it was opened in), unless under the selected one (Ctrl+N)
     parent: ProjectId,
@@ -256,8 +258,13 @@ impl ProjectManagerApplet {
     fn name_new(&mut self, id: ProjectId) {
         self.filter = TextInput::new(String::new());
         self.update_rows();
+        // gone again if the store's tree was changed underneath (eg by another manager)
+        let Some(meta) = self.metas.get(&id) else {
+            return;
+        };
+        let name = meta.name.clone();
         self.select(id);
-        self.renaming = Some(TextInput::new(self.metas[&id].name.clone()));
+        self.renaming = Some(TextInput::new(name));
     }
 
     /// Turns its tab into a link to the project
@@ -297,6 +304,11 @@ impl ProjectManagerApplet {
         let Some(store) = &self.store else {
             return;
         };
+        // opened while its name was typed: its host would write its own name back
+        if self.open_in(id, false) {
+            self.message = Some(OPEN.to_string());
+            return;
+        }
         let meta = ProjectMeta {
             name,
             ..store.load_meta(id).unwrap_or_default()
@@ -334,16 +346,16 @@ impl ProjectManagerApplet {
     fn handle_key(&mut self, key: KeySymbol, modifiers: KeyModifiers, raw_keycode: u32) {
         let deleting = self.deleting.take();
         self.message = None;
-        if let Some(renaming) = &mut self.renaming {
+        if let Some(mut renaming) = self.renaming.take() {
             match renaming.handle_key(key, modifiers) {
                 Edit::Commit => {
-                    let name = self.renaming.take().unwrap().text;
-                    if let (Some(id), false) = (self.selected_project(), name.trim().is_empty()) {
-                        self.rename(id, name.trim().to_string());
+                    let name = renaming.text.trim();
+                    if let (Some(id), false) = (self.selected_project(), name.is_empty()) {
+                        self.rename(id, name.to_string());
                     }
                 }
-                Edit::Cancel => self.renaming = None,
-                Edit::Changed | Edit::Ignored => {}
+                Edit::Cancel => {}
+                Edit::Changed | Edit::Ignored => self.renaming = Some(renaming),
             }
             return;
         }
@@ -385,10 +397,11 @@ impl ProjectManagerApplet {
                 }
             }
             KeySymbol::Char('r') if modifiers.ctrl => match selected {
-                Some(id) if self.open_in(id, false) => {
-                    self.message = Some("It's open: rename it in its overview (r)".to_string());
+                Some(id) if self.open_in(id, false) => self.message = Some(OPEN.to_string()),
+                Some(id) => {
+                    self.renaming =
+                        (self.metas.get(&id)).map(|meta| TextInput::new(meta.name.clone()));
                 }
-                Some(id) => self.renaming = Some(TextInput::new(self.metas[&id].name.clone())),
                 None => {}
             },
             _ if modifiers.ctrl || modifiers.alt || modifiers.logo => {}
