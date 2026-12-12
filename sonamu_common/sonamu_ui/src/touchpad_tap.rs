@@ -36,8 +36,9 @@ pub fn mode() -> Tap {
 /// For [`Tap::Smart`], from moving or a tap's release to the next tap's press; set from the settings (`double_click`)
 static WINDOW_MS: AtomicU32 = AtomicU32::new(400);
 
+/// At most `MAX_WINDOW_MS`
 pub fn set_window_ms(ms: u32) {
-    WINDOW_MS.store(ms, Ordering::Relaxed);
+    WINDOW_MS.store(ms.min(MAX_WINDOW_MS), Ordering::Relaxed);
 }
 
 #[must_use]
@@ -45,7 +46,7 @@ pub fn window_ms() -> u32 {
     WINDOW_MS.load(Ordering::Relaxed)
 }
 
-/// The most `window_ms` can be (`double_click`'s range), so older motions are forgotten
+/// The most `window_ms` can be (the end of `double_click`'s range), so older motions are forgotten
 const MAX_WINDOW_MS: u32 = 2000;
 
 /// Drops the button events of taps that shouldn't click
