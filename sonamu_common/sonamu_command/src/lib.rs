@@ -268,6 +268,8 @@ pub fn gone() -> String {
 /// that applet's (`INNER_FOCUS`)
 pub fn focus(cancelled: &dyn Fn() -> bool) -> CommandResult {
     let mut focus = call(None, "focus", Vec::new(), cancelled)?;
+    // worlds nest, but links can form a cycle until they notice (`project_link`): no node is asked twice
+    let mut asked = Vec::new();
     loop {
         let Value::List(pair) = &focus else {
             return Err(format!("unexpected focus {focus}"));
@@ -275,9 +277,10 @@ pub fn focus(cancelled: &dyn Fn() -> bool) -> CommandResult {
         let [node @ Value::Node(uid), Value::Bool(inside)] = pair.as_slice() else {
             return Err(format!("unexpected focus {focus}"));
         };
-        if !inside {
+        if !inside || asked.contains(uid) {
             return Ok(node.clone());
         }
+        asked.push(*uid);
         match call(Some(*uid), INNER_FOCUS, Vec::new(), cancelled) {
             Ok(inner) => focus = inner,
             // an applet without an inner world

@@ -1,6 +1,7 @@
 //! Messages other processes send to the runner over its socket (eg `sonamu-msg` from xdg-open).
 //!
-//! A connection carries one message: its fields, each ended by a NUL byte. `Eval`'s answer comes back on the same
+//! A connection carries one message: its fields, each ended by a NUL byte (so a field can't hold one: it would
+//! read as two). `Eval`'s answer comes back on the same
 //! connection as `EvalReply` lines.
 
 use std::{ffi::OsStr, path::PathBuf};
