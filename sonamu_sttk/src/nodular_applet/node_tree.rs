@@ -952,12 +952,16 @@ impl NodeTree {
         self.damaged = true;
     }
 
-    /// Puts `new` where `old` is among the parent's children (or makes it the root)
+    /// Puts `new` where `old` is among the parent's children, remembered like it was (or makes it the root)
     fn replace_child(&mut self, parent: Option<NodeId>, old: NodeId, new: NodeId) {
         match parent {
             Some(parent) => {
                 let index = self.child_index(parent, old);
-                self.nodes[parent].children[index] = new;
+                let parent = &mut self.nodes[parent];
+                parent.children[index] = new;
+                if parent.last_child == Some(old) {
+                    parent.last_child = Some(new);
+                }
             }
             None => self.root = new,
         }
