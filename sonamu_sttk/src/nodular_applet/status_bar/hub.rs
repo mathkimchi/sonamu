@@ -547,6 +547,27 @@ mod tests {
     }
 
     #[test]
+    fn a_device_row_toggles_the_device_it_shows() {
+        let device = |name: &str| Device {
+            mac: name.to_string(),
+            name: name.to_string(),
+            connected: false,
+        };
+        let state = State {
+            devices: vec![device("mouse"), device("headset")],
+            ..State::default()
+        };
+        // wifi, bluetooth, then its devices
+        let click = click(
+            &state,
+            Some(Section::Bluetooth),
+            ScrollList::default(),
+            (3, 5),
+        );
+        assert!(matches!(click, Some(Click::ToggleDevice(device)) if device.mac == "headset"));
+    }
+
+    #[test]
     fn open_lists_scroll() {
         let state = State {
             networks: (0..10)

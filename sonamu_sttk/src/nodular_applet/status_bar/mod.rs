@@ -1293,3 +1293,36 @@ fn popup_frame(
         vec![frame([0.0, 0.0], [w / scale, h / scale])],
     )
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn above_the_screen_is_not_on_the_bar() {
+        assert!(on_bar(0.0));
+        assert!(on_bar(f64::from(height()) - 1.0));
+        assert!(!on_bar(f64::from(height())));
+        // a press on the screen above the active one, in the active one's coords
+        assert!(!on_bar(-500.0));
+    }
+
+    #[test]
+    fn positions_in_a_scaled_popup_are_its_own() {
+        let area = [100.0, 20.0, 50.0, 40.0];
+        assert_eq!(within(area, 0.5, [110.0, 30.0]), Some([20.0, 20.0]));
+        assert_eq!(within(area, 1.0, [100.0, 20.0]), Some([0.0, 0.0]));
+        assert_eq!(within(area, 1.0, [150.0, 30.0]), None);
+        assert_eq!(within(area, 1.0, [99.0, 30.0]), None);
+        // a popup on a screen without width
+        assert_eq!(within([0.0, 20.0, 0.0, 0.0], 0.0, [0.0, 20.0]), None);
+    }
+
+    #[test]
+    fn cut_text_is_one_line() {
+        assert_eq!(cut("one\ntwo", 10), "one two");
+        assert_eq!(cut("one\ntwo three", 6), "one t…");
+        assert_eq!(cut("fits", 4), "fits");
+        assert_eq!(cut("", 0), "");
+    }
+}
