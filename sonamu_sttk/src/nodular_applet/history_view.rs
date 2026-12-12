@@ -345,6 +345,19 @@ mod tests {
         assert_eq!(pointer.selected, 1);
     }
 
+    /// The fixed rows, then the entries that fit whole from the scroll; nothing below them
+    #[test]
+    fn rows_are_the_drawn_ones() {
+        let (scroll, shown, count) = (2, 3, 10);
+        assert_eq!(row_at(MODE_ROW, scroll, shown, count), Some(MODE_ROW));
+        assert_eq!(row_at(FIXED, scroll, shown, count), Some(FIXED + 2));
+        assert_eq!(row_at(FIXED + 2, scroll, shown, count), Some(FIXED + 4));
+        // the part of a row left under the last that fits
+        assert_eq!(row_at(FIXED + 3, scroll, shown, count), None);
+        // past the last entry
+        assert_eq!(row_at(FIXED + 1, 0, shown, 1), None);
+    }
+
     #[test]
     fn enter_restores_and_delete_removes_the_selected() {
         let entries = entries();

@@ -980,6 +980,61 @@ mod tests {
         );
     }
 
+    /// Rows that don't all fit: the part of a row left above the pinned `+` row shows none, so a press there
+    /// takes none
+    #[test]
+    fn part_of_a_row_is_no_row() {
+        let rows: Vec<_> = (0..30).map(row).collect();
+        let size = [200.0, TOP_PAD + 5.5 * row_height()];
+        let general = WorldTreePath::root();
+        let mut pointer = TreeviewPointer::default();
+        let press = MouseEventKind::Button {
+            button: BTN_LEFT,
+            pressed: true,
+        };
+        // 4 rows fit above the `+` row; the 5th would start here
+        let below = [20.0, f64::from(TOP_PAD + 4.25 * row_height())];
+        pointer.handle_mouse(&mouse(below, press), true, &rows, &general, size);
+        assert!(pointer.press.is_none());
+        let last = [20.0, f64::from(TOP_PAD + 3.5 * row_height())];
+        pointer.handle_mouse(&mouse(last, press), true, &rows, &general, size);
+        assert_eq!(
+            pointer.press.as_ref().map(|press| &press.path),
+            Some(&rows[3].path)
+        );
+    }
+
+    /// A node whose name starts like the `‹` row gets a node's menu, the `‹` row the empty space's
+    #[test]
+    fn menu_tells_the_up_row_by_its_kind() {
+        let rows = vec![
+            TreeviewRow {
+                label: "‹ parent".to_string(),
+                closable: false,
+                up: true,
+                ..row(0)
+            },
+            TreeviewRow {
+                label: "‹ named like it".to_string(),
+                ..row(1)
+            },
+        ];
+        let size = [200.0, TOP_PAD + 5.0 * row_height()];
+        let general = WorldTreePath::root();
+        let right = MouseEventKind::Button {
+            button: BTN_RIGHT,
+            pressed: true,
+        };
+        let on = |row: f32| [20.0, f64::from(TOP_PAD + (row + 0.5) * row_height())];
+        let mut pointer = TreeviewPointer::default();
+        pointer.handle_mouse(&mouse(on(1.0), right), true, &rows, &general, size);
+        let menu = pointer.menu.take().expect("a menu");
+        assert_eq!(menu.target, rows[1].path);
+        assert_eq!(menu.items.len(), node_items(true, true).len());
+        pointer.handle_mouse(&mouse(on(0.0), right), true, &rows, &general, size);
+        assert_eq!(pointer.menu.expect("a menu").target, general);
+    }
+
     /// Hovering the `+` row, and leaving it for the empty space below or outside the treeview, redraws
     #[test]
     fn plus_row_hover_redraws() {
