@@ -6,7 +6,7 @@ pub mod keybinds;
 pub mod pastel;
 
 use editor::{Editor, hex};
-use form::{Field, FieldKind};
+use form::{Field, FieldKind, Section};
 use keybinds::Keybinds;
 use serde_json::Value;
 use sonamu_common::{
@@ -145,7 +145,9 @@ impl SettingsEditorApplet {
             view: None,
             swipe: None,
             title_click: None,
-            dir: dir.to_owned(),
+            // a relative one (eg `SONAMU_CONFIG=config`) is the cwd's, as the settings are read; the chooser and
+            // `config_relative` take absolute paths
+            dir: std::path::absolute(dir).unwrap_or_else(|_| dir.to_owned()),
             editor,
             palette: settings::get().palette.clone(),
             size: Cell::new(DisplayContainerSize::new(800, 600)),
@@ -221,30 +223,44 @@ impl SettingsEditorApplet {
         self.hook.damage_treeview();
     }
 
-    /// Drops a picker or chooser whose field changed (eg another wallpaper kind)
-    fn close_stale(&mut self) {
-        let is = |at: (usize, usize), kind: &FieldKind| {
-            self.editor
-                .sections
-                .get(at.0)
-                .and_then(|section| section.fields.get(at.1))
-                .is_some_and(|field| field.kind == *kind)
-        };
-        if self
+    /// Runs `change` on the editor's fields, then finds what was open on one (picker, chooser, slider, the selected
+    /// row and what is typed into it) again by its path, or closes it: fields move or go when a variant changes (eg
+    /// another wallpaper kind, here or in the file)
+    fn change_fields<T>(&mut self, change: impl FnOnce(&mut Editor) -> T) -> T {
+        let before = self.editor.sections.clone();
+        let selected = self
+            .selected
+            .and_then(|index| self.rows().get(index).copied());
+        let result = change(&mut self.editor);
+        let moved = |at| moved(&before, &self.editor.sections, at);
+        self.picker = self
             .picker
-            .as_ref()
-            .is_some_and(|(at, _)| !is(*at, &FieldKind::Color))
-        {
-            self.picker = None;
-        }
-        if self
+            .take()
+            .and_then(|(at, picker)| Some((moved(at)?, picker)));
+        self.chooser = self
             .chooser
-            .as_ref()
-            .is_some_and(|(at, _)| !is(*at, &FieldKind::Path))
-        {
-            self.chooser = None;
+            .take()
+            .and_then(|(at, chooser)| Some((moved(at)?, chooser)));
+        self.sliding = self
+            .sliding
+            .and_then(|(at, value)| Some((moved(at)?, value)));
+        let selected = selected.and_then(|row| match row {
+            Row::Field(section, field) => {
+                moved((section, field)).map(|(section, field)| Row::Field(section, field))
+            }
+            Row::Item(section, field, item) => {
+                moved((section, field)).map(|(section, field)| Row::Item(section, field, item))
+            }
+            Row::AddItem(section, field) => {
+                moved((section, field)).map(|(section, field)| Row::AddItem(section, field))
+            }
+            row => Some(row),
+        });
+        self.selected = selected.and_then(|row| self.rows().iter().position(|&other| other == row));
+        if self.selected.is_none() {
+            self.editing = None;
         }
-        self.selected = self.selected.filter(|&index| index < self.rows().len());
+        result
     }
 
     /// Selects `row`, if it's shown
@@ -361,8 +377,9 @@ impl SettingsEditorApplet {
                 let result = self.editor.generate(pastel::random_hue());
                 self.report(result);
             }
-            Row::Field(section, field) => {
-                let field = self.field(section, field).clone();
+            Row::Field(section, field_index) => {
+                let at = (section, field_index);
+                let field = self.field(section, field_index).clone();
                 let value = self.editor.field_value(&field);
                 match &field.kind {
                     FieldKind::Toggle => {
@@ -371,12 +388,8 @@ impl SettingsEditorApplet {
                         self.report(result);
                     }
                     FieldKind::Choice(_) | FieldKind::Variant(_) => self.cycle(&field, true),
-                    FieldKind::Color => {
-                        self.toggle_picker((section_index_of(row), field_index_of(row)), &value)
-                    }
-                    FieldKind::Path => {
-                        self.open_chooser((section_index_of(row), field_index_of(row)), &value)
-                    }
+                    FieldKind::Color => self.toggle_picker(at, &value),
+                    FieldKind::Path => self.open_chooser(at, &value),
                     FieldKind::Number { .. } | FieldKind::Text { .. } => {
                         self.editing = Some(TextInput::new(plain(&value)));
                     }
@@ -583,9 +596,8 @@ impl SettingsEditorApplet {
                 .position(|(name, _)| *name == current)
                 .unwrap_or(0);
             let (next, _) = &variants[fields::cycle(variants.len(), at, forward)];
-            let result = self.editor.commit_variant(field, next);
-            self.report(result);
-            return self.close_stale();
+            let result = self.change_fields(|editor| editor.commit_variant(field, next));
+            return self.report(result);
         }
         let FieldKind::Choice(options) = &field.kind else {
             return;
@@ -863,7 +875,7 @@ impl SettingsEditorApplet {
                     self.show(Some(section));
                 } else if y < f64::from(ui::row_height()) && x >= f64::from(self.revert_left()) {
                     self.commit_editing();
-                    let result = self.editor.revert();
+                    let result = self.change_fields(Editor::revert);
                     self.report(result);
                     self.rebuild_keybinds();
                 } else if let Some(index) = row_at {
@@ -948,7 +960,7 @@ impl SettingsEditorApplet {
             _ => {}
         }
         match row.and_then(|row| self.field_of(row)) {
-            Some(field) if !field.help.is_empty() => field.help.replace('\n', " "),
+            Some(field) if !field.help.is_empty() => ui::one_line(&field.help),
             _ if self.view.is_some() => {
                 "Up/Down: pick, Enter or click: change, Left/Right: options, Esc: every section"
                     .to_owned()
@@ -962,12 +974,12 @@ impl SettingsEditorApplet {
         let header = Rows::new(0.0);
         let palette = &self.palette;
         let status = match (&self.error, self.editor.read_only()) {
-            (Some(error), _) => ui::text(error.clone(), ERROR),
+            (Some(error), _) => ui::text(ui::one_line(error), ERROR),
             (None, Some(program)) => ui::text(
-                format!(
+                ui::one_line(&format!(
                     "Settings come from a program ({}): change it there",
                     program.display()
-                ),
+                )),
                 palette.inactive,
             ),
             (None, None) => ui::text("Changes apply as you make them", palette.inactive),
@@ -1046,7 +1058,7 @@ impl SettingsEditorApplet {
             ui::text(draft.keys_label(), color)
         };
         let args = editing.map_or_else(
-            || ui::text(draft.args_text(), palette.inactive),
+            || ui::text(ui::one_line(&draft.args_text()), palette.inactive),
             |input| input.element(true, palette),
         );
         let complete = draft.to_json().is_some();
@@ -1171,12 +1183,15 @@ impl SettingsEditorApplet {
             }
             (FieldKind::Choice(_), None) => {
                 parts.push(value(fields::choice(
-                    current.as_str().unwrap_or_default(),
+                    &ui::one_line(current.as_str().unwrap_or_default()),
                     palette,
                 )));
             }
             (FieldKind::Variant(_), None) => {
-                parts.push(value(fields::choice(&variant_name(&current), palette)));
+                parts.push(value(fields::choice(
+                    &ui::one_line(&variant_name(&current)),
+                    palette,
+                )));
             }
             (FieldKind::Number { min, max, .. }, None) => {
                 let shown = self
@@ -1196,7 +1211,7 @@ impl SettingsEditorApplet {
                     parts.push(fields::swatch(rows, value_left, color, palette));
                 }
                 let left = value_left + font_size() + 8.0;
-                let text = color.map_or_else(|| plain(&current), hex);
+                let text = color.map_or_else(|| ui::one_line(&plain(&current)), hex);
                 parts.push(rows.text(ui::text(text, palette.fg), left, width - ui::PAD));
             }
             (FieldKind::TextList, None) => {}
@@ -1210,7 +1225,7 @@ impl SettingsEditorApplet {
             (_, None) if current.is_null() => {
                 parts.push(value(ui::text("unset", palette.inactive)))
             }
-            (_, None) => parts.push(value(ui::text(plain(&current), palette.fg))),
+            (_, None) => parts.push(value(ui::text(ui::one_line(&plain(&current)), palette.fg))),
         }
         parts
     }
@@ -1246,7 +1261,7 @@ impl SettingsEditorApplet {
             Row::Item(section, field, item) => {
                 let text = self.items(self.field(section, field)).swap_remove(item);
                 let element = editing.map_or_else(
-                    || ui::text(text, palette.fg),
+                    || ui::text(ui::one_line(&text), palette.fg),
                     |input| input.element(true, palette),
                 );
                 vec![label("  •", palette.inactive), value(element)]
@@ -1266,7 +1281,7 @@ impl SettingsEditorApplet {
             Row::Group(group) => {
                 let name = &self.keybinds.groups[group].0;
                 let element = editing.map_or_else(
-                    || ui::text(name.clone(), palette.fg),
+                    || ui::text(ui::one_line(name), palette.fg),
                     |input| input.element(true, palette),
                 );
                 vec![rows.text(element, ui::PAD, value_left)]
@@ -1304,18 +1319,16 @@ fn keybinds_changed(last: &Value, now: &Value) -> bool {
     serde_json::to_vec(last).ok() != serde_json::to_vec(now).ok()
 }
 
-fn section_index_of(row: Row) -> usize {
-    match row {
-        Row::Field(section, _) => section,
-        _ => 0,
-    }
-}
-
-fn field_index_of(row: Row) -> usize {
-    match row {
-        Row::Field(_, field) => field,
-        _ => 0,
-    }
+/// Where the field at `at` of `before` is in `after`: the one at its path, if of its kind
+fn moved(before: &[Section], after: &[Section], at: (usize, usize)) -> Option<(usize, usize)> {
+    let field = before.get(at.0)?.fields.get(at.1)?;
+    after.iter().enumerate().find_map(|(section, fields)| {
+        let index = fields
+            .fields
+            .iter()
+            .position(|other| other.path == field.path && other.kind == field.kind)?;
+        Some((section, index))
+    })
 }
 
 /// The back button's right edge
@@ -1461,7 +1474,11 @@ fn format_number(value: f64) -> String {
     if value.fract() == 0.0 {
         format!("{value:.0}")
     } else {
-        format!("{value:.2}").trim_end_matches('0').to_owned()
+        // eg 0.001 is `0`, not `0.`
+        format!("{value:.2}")
+            .trim_end_matches('0')
+            .trim_end_matches('.')
+            .to_owned()
     }
 }
 
@@ -1525,8 +1542,7 @@ impl SettingsEditorApplet {
 impl StandardApplet for SettingsEditorApplet {
     fn settings_changed(&mut self, settings: &Settings) {
         self.palette = settings.palette.clone();
-        self.editor.reload();
-        self.close_stale();
+        self.change_fields(Editor::reload);
         self.sync_keybinds();
         self.hook.damage_window();
         self.hook.damage_treeview();
@@ -1563,11 +1579,7 @@ impl StandardApplet for SettingsEditorApplet {
                         ..
                     } => self.handle_key(symbol, modifiers),
                     UIEvent::Mouse(mouse) => self.pointer(mouse.position, mouse.kind),
-                    UIEvent::WindowResized(size) => {
-                        self.size.set(size);
-                        let max = ui::max_scroll(self.rows().len(), self.shown());
-                        self.scroll = self.scroll.min(max);
-                    }
+                    UIEvent::WindowResized(size) => self.size.set(size),
                     _ => return,
                 }
                 self.hook.damage_window();
@@ -1585,6 +1597,12 @@ impl StandardApplet for SettingsEditorApplet {
             }
             _ => {}
         }
+    }
+
+    /// Keeps the scroll within the rows, whatever changed them (a resize, a fold, the file)
+    fn update(&mut self) {
+        let max = ui::max_scroll(self.rows().len(), self.shown());
+        self.scroll = self.scroll.min(max);
     }
 
     fn get_window_standard_applet(&self, container_size: DisplayContainerSize) -> UITree {
