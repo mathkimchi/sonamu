@@ -955,27 +955,35 @@ pub fn load_and_watch() {
             return;
         }
     };
-    let mut watcher = Watcher {
-        watcher,
-        dir,
-        dirs: HashSet::new(),
-        extra: HashSet::new(),
-    };
+    let mut watcher = Watcher::new(watcher, dir);
     watcher.sync(extra.unwrap_or_default());
     thread::spawn(move || watcher.run(&events));
 }
 
 /// How long changes must stop before reloading
 const SETTLE: Duration = Duration::from_millis(100);
+
 struct Watcher {
     watcher: notify::RecommendedWatcher,
     dir: PathBuf,
-    /// Files are watched through their dirs, so files replaced by a rename are seen too
+    /// The dirs being watched. Files are watched through their dirs, so files replaced by a rename are seen too.
     dirs: HashSet<PathBuf>,
     /// The extra paths from the last load
     extra: HashSet<PathBuf>,
+    /// The files `settings` and `settings.json` link to (eg in a dotfiles repo), which change in their own dirs
+    link_targets: HashSet<PathBuf>,
 }
 impl Watcher {
+    fn new(watcher: notify::RecommendedWatcher, dir: PathBuf) -> Self {
+        Self {
+            watcher,
+            dir,
+            dirs: HashSet::new(),
+            extra: HashSet::new(),
+            link_targets: HashSet::new(),
+        }
+    }
+
     fn run(mut self, events: &Receiver<notify::Result<notify::Event>>) {
         while let Ok(event) = events.recv() {
             if self.changed_paths(event).is_empty() {
@@ -986,6 +994,8 @@ impl Watcher {
             // a slider) looked the same.
             loop {
                 self.settle(events);
+                // before loading, so a change right after the load is seen (eg in a config dir that was just made)
+                self.watch_dirs();
                 if let Some(extra) = reload_from(&self.dir, true) {
                     self.sync(extra);
                 }
@@ -1029,26 +1039,50 @@ impl Watcher {
         path == program
             || (path == self.dir.join("settings.json") && !is_executable(&program))
             || self.extra.contains(path)
+            || self.link_targets.contains(path)
+            // the missing config dir, or the missing part of its path, was made
+            || (!self.dirs.contains(&self.dir) && self.dir.starts_with(path))
     }
 
+    /// Watches for the settings and these extra paths from a load
     fn sync(&mut self, extra: Vec<PathBuf>) {
         self.extra = extra.into_iter().collect();
-        let dirs: HashSet<PathBuf> = std::iter::once(self.dir.clone())
-            .chain(
-                self.extra
-                    .iter()
-                    .filter_map(|path| path.parent().map(Path::to_path_buf)),
-            )
+        self.watch_dirs();
+    }
+
+    /// Watches the dirs the settings can change in, as the files are now
+    fn watch_dirs(&mut self) {
+        // while there is no config dir, the closest dir above it, to see it made
+        let config_dir = self.dir.ancestors().find(|dir| dir.is_dir());
+        let real_dir = fs::canonicalize(&self.dir).ok();
+        self.link_targets = ["settings", "settings.json"]
+            .iter()
+            .filter_map(|file| fs::canonicalize(self.dir.join(file)).ok())
+            // not in the config dir under its real name (eg the dir is the link): it is watched already
+            .filter(|target| target.parent() != real_dir.as_deref())
+            .collect();
+        let dirs: HashSet<PathBuf> = (self.extra.iter().chain(&self.link_targets))
+            .filter_map(|path| path.parent())
+            .chain(config_dir)
+            .map(Path::to_path_buf)
             .collect();
         for dir in self.dirs.difference(&dirs) {
             let _ = self.watcher.unwatch(dir);
         }
-        for dir in dirs.difference(&self.dirs) {
-            if let Err(err) = self.watcher.watch(dir, notify::RecursiveMode::NonRecursive) {
-                log::warn!("Can't watch {} for settings: {err}", dir.display());
-            }
-        }
-        self.dirs = dirs;
+        // one that can't be watched (eg an extra path's missing dir) is tried again next time
+        self.dirs = dirs
+            .into_iter()
+            .filter(|dir| {
+                self.dirs.contains(dir)
+                    || self
+                        .watcher
+                        .watch(dir, notify::RecursiveMode::NonRecursive)
+                        .inspect_err(|err| {
+                            log::warn!("Can't watch {} for settings: {err}", dir.display());
+                        })
+                        .is_ok()
+            })
+            .collect();
     }
 }
 
