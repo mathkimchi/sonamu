@@ -30,9 +30,9 @@ Overdraw culling, reordering non-overlapping elements, tile binning, the BVH fra
 ## Decisions for the user
 
 - Order above, or straight to #120?
-- Hardware cursor: is a software fallback acceptable when software brightness is on (the overlay must dim the cursor too)?
+- Decided (2026-12-12): hardware cursor with a per-monitor software fallback, as wlroots/smithay/mutter do; the user must see no difference. So a monitor uses the software cursor (today's path, unchanged) whenever the plane can't show exactly the same thing: software brightness below 1 on it (the overlay must dim the cursor), no cursor plane or the image is over the plane's size/format, and frames drawn for a capture (the cursor stays in captured frames as today). Switching between the two happens on a frame boundary so the cursor is never shown twice or missing.
 - Step 7 trades memory/latency for copies; only with step 0's numbers.
-- Close #38? Rename #34 to "batch rects"?
+- #34 and #38 are closed (user, 2026-12-12); steps 3, 6, 7 carry what was left of them.
 
 ## Constraints for the next session
 
