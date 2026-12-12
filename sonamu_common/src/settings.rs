@@ -302,17 +302,23 @@ pub struct Keybind {
 /// The modifiers a keybind can name (in any case), in the order `Keybind::matches` takes them held
 const MODS: [&str; 4] = ["ctrl", "alt", "shift", "logo"];
 
-/// Modifier names, all of `MODS`: another name (eg `super`) would be left out of the match, binding the bare key
-fn known_mods<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<Vec<String>, D::Error> {
-    let mods = Vec::<String>::deserialize(deserializer)?;
+/// Which of ctrl, alt, shift and logo `names` holds (in any case), as `Keybind::matches` takes them held. Another name
+/// (eg `super`) is an error: it would be left out of the match, binding the bare key.
+pub fn held_mods(names: &[String]) -> Result<[bool; 4], String> {
     let known = |name: &String| MODS.iter().any(|known| name.eq_ignore_ascii_case(known));
-    match mods.iter().find(|name| !known(name)) {
-        Some(unknown) => Err(serde::de::Error::custom(format!(
+    match names.iter().find(|name| !known(name)) {
+        Some(unknown) => Err(format!(
             "unknown modifier `{unknown}` (not one of {})",
             MODS.join(", ")
-        ))),
-        None => Ok(mods),
+        )),
+        None => Ok(MODS.map(|known| names.iter().any(|name| name.eq_ignore_ascii_case(known)))),
     }
+}
+
+fn known_mods<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<Vec<String>, D::Error> {
+    let mods = Vec::<String>::deserialize(deserializer)?;
+    held_mods(&mods).map_err(serde::de::Error::custom)?;
+    Ok(mods)
 }
 
 /// What a keybind does
@@ -376,18 +382,32 @@ impl NamedKey {
     }
 }
 
+impl Key {
+    /// Whether it is the pressed key
+    #[must_use]
+    pub fn matches(&self, symbol: Option<KeySymbol>, raw_keycode: u32) -> bool {
+        match *self {
+            Self::Code(code) => code == raw_keycode,
+            Self::Char(c) => {
+                matches!(symbol, Some(KeySymbol::Char(s)) if s.to_lowercase().eq(c.to_lowercase()))
+            }
+            Self::Named(named) => symbol.is_some_and(|symbol| named.is(symbol)),
+        }
+    }
+
+    /// `matches` for a key with a character (or none), eg Luau's `keymap.set`
+    #[must_use]
+    pub fn matches_char(&self, symbol: Option<char>, raw_keycode: u32) -> bool {
+        self.matches(symbol.map(KeySymbol::Char), raw_keycode)
+    }
+}
+
 impl Keybind {
     /// `held`: whether ctrl, alt, shift and logo are
     pub fn matches(&self, symbol: Option<KeySymbol>, raw_keycode: u32, held: [bool; 4]) -> bool {
         let has = |name: &str| self.mods.iter().any(|m| m.eq_ignore_ascii_case(name));
         MODS.iter().zip(held).all(|(name, held)| has(name) == held)
-            && match self.key {
-                Key::Code(code) => code == raw_keycode,
-                Key::Char(c) => {
-                    matches!(symbol, Some(KeySymbol::Char(s)) if s.to_lowercase().eq(c.to_lowercase()))
-                }
-                Key::Named(named) => symbol.is_some_and(|symbol| named.is(symbol)),
-            }
+            && self.key.matches(symbol, raw_keycode)
     }
 
     /// A pressed key as a keybind's mods and key (eg while recording one); `None` for a modifier key
@@ -417,11 +437,6 @@ impl Keybind {
             _ => Key::Code(raw_keycode),
         };
         Some((mods, key))
-    }
-
-    /// `matches` for a key with a character (or none), eg Luau's `keymap.set`
-    pub fn matches_char(&self, symbol: Option<char>, raw_keycode: u32, mods: [bool; 4]) -> bool {
-        self.matches(symbol.map(KeySymbol::Char), raw_keycode, mods)
     }
 
     /// Runs a shell keybind's command without waiting for it

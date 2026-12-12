@@ -10,7 +10,7 @@ use mlua::{
 };
 use sonamu_command::{self as command, CommandResult, Effect, NODE_COMMANDS, NodeUid, Value};
 use sonamu_common::{
-    settings::{Action, Key, Keybind, config_dir},
+    settings::{Key, config_dir, held_mods},
     settings_file::{self, Source},
 };
 use std::{
@@ -120,10 +120,11 @@ enum Call {
     Callback(u64, Result<String, String>),
 }
 
-/// A `keymap.set` key: for focus of `applet_type` only, or any (`None`); its function is `id` in the state's
-/// `BINDINGS_KEY` table
+/// A `keymap.set` key with exactly `mods` (`[ctrl, alt, shift, logo]`) held: for focus of `applet_type` only, or any
+/// (`None`); its function is `id` in the state's `BINDINGS_KEY` table
 struct Binding {
-    keybind: Keybind,
+    mods: [bool; 4],
+    key: Key,
     applet_type: Option<String>,
     id: u64,
 }
@@ -153,7 +154,7 @@ pub fn binding(symbol: Option<char>, raw_keycode: u32, mods: [bool; 4]) -> Optio
     let matching = || {
         bindings
             .iter()
-            .filter(|binding| binding.keybind.matches_char(symbol, raw_keycode, mods))
+            .filter(|binding| binding.mods == mods && binding.key.matches_char(symbol, raw_keycode))
     };
     matching()
         .find(|binding| binding.applet_type.is_some() && binding.applet_type == focus_type)
@@ -790,55 +791,47 @@ fn add_process(lua: &Lua, globals: &mlua::Table) -> mlua::Result<()> {
     Ok(())
 }
 
-impl Binding {
-    fn is(&self, keybind: &Keybind, applet_type: Option<&String>) -> bool {
-        self.keybind.mods == keybind.mods
-            && self.keybind.key == keybind.key
-            && self.applet_type.as_ref() == applet_type
-    }
-}
-
-/// `keymap.set`'s/`unset`'s key (a character or an evdev code) and its options' `type`
+/// `keymap.set`'s/`unset`'s mods, key (a character or an evdev code) and its options' `type`
 fn keymap_key(
-    mods: Vec<String>,
+    mods: &[String],
     key: &LuaValue,
     options: Option<&mlua::Table>,
-) -> mlua::Result<(Keybind, Option<String>)> {
+) -> mlua::Result<([bool; 4], Key, Option<String>)> {
+    let mods = held_mods(mods).map_err(mlua::Error::runtime)?;
     let key = match key {
-        &LuaValue::Integer(code) => Key::Code(u32::try_from(code).map_err(mlua::Error::runtime)?),
-        #[expect(clippy::cast_sign_loss, reason = "a key code")]
-        &LuaValue::Number(code) => Key::Code(code as u32),
+        // a whole number (others are `Number`s)
+        &LuaValue::Integer(code) => u32::try_from(code).ok().map(Key::Code),
         LuaValue::String(text) => {
             let text = text.to_str()?;
             let mut chars = text.chars();
-            match (chars.next(), chars.next()) {
-                (Some(c), None) => Key::Char(c),
-                _ => {
-                    return Err(mlua::Error::runtime(
-                        "the key is one character or a key code",
-                    ));
-                }
-            }
+            // lowercase, so the same key is the same binding
+            (chars.next().filter(|_| chars.next().is_none()))
+                .map(|c| Key::Char(c.to_lowercase().next().unwrap_or(c)))
         }
-        other => {
-            return Err(mlua::Error::runtime(format!(
-                "can't bind a {}",
-                other.type_name()
-            )));
-        }
-    };
+        _ => None,
+    }
+    .ok_or_else(|| mlua::Error::runtime("the key is one character or a key code"))?;
     let applet_type = options
         .map(|options| options.get("type"))
         .transpose()?
         .flatten();
-    let keybind = Keybind {
-        mods,
-        key,
-        action: Action::Shell {
-            shell: String::new(),
-        },
-    };
-    Ok((keybind, applet_type))
+    Ok((mods, key, applet_type))
+}
+
+/// Unbinds the key (for that type), forgetting its function: whether it was bound
+fn unbind(
+    lua: &Lua,
+    bindings: &mut Vec<Binding>,
+    (mods, key, applet_type): &([bool; 4], Key, Option<String>),
+) -> mlua::Result<bool> {
+    let functions: mlua::Table = lua.named_registry_value(BINDINGS_KEY)?;
+    let count = bindings.len();
+    for bound in bindings.extract_if(.., |bound| {
+        bound.mods == *mods && bound.key == *key && bound.applet_type == *applet_type
+    }) {
+        functions.set(bound.id, LuaValue::Nil)?;
+    }
+    Ok(bindings.len() != count)
 }
 
 /// `keymap.set` and `events.on`, whose functions are kept in the state's registry
@@ -859,15 +852,17 @@ fn add_keymap_and_events(lua: &Lua, globals: &mlua::Table) -> mlua::Result<()> {
             )| {
                 // it runs later without a limit
                 allow(Effect::Spawn, "keymap.set")?;
-                let (keybind, applet_type) = keymap_key(mods, &key, options.as_ref())?;
+                let bound = keymap_key(&mods, &key, options.as_ref())?;
                 let id = NEXT_ID.fetch_add(1, Ordering::Relaxed);
-                lua.named_registry_value::<mlua::Table>(BINDINGS_KEY)?
-                    .set(id, function)?;
                 let mut bindings = BINDINGS.lock().unwrap_or_else(PoisonError::into_inner);
                 // the same key bound again (for the same type) replaces it
-                bindings.retain(|bound| !bound.is(&keybind, applet_type.as_ref()));
+                unbind(lua, &mut bindings, &bound)?;
+                lua.named_registry_value::<mlua::Table>(BINDINGS_KEY)?
+                    .set(id, function)?;
+                let (mods, key, applet_type) = bound;
                 bindings.push(Binding {
-                    keybind,
+                    mods,
+                    key,
                     applet_type,
                     id,
                 });
@@ -878,14 +873,11 @@ fn add_keymap_and_events(lua: &Lua, globals: &mlua::Table) -> mlua::Result<()> {
     keymap.set(
         "unset",
         lua.create_function(
-            |_, (mods, key, options): (Vec<String>, LuaValue, Option<mlua::Table>)| {
+            |lua, (mods, key, options): (Vec<String>, LuaValue, Option<mlua::Table>)| {
                 allow(Effect::Modify, "keymap.unset")?;
-                let (keybind, applet_type) = keymap_key(mods, &key, options.as_ref())?;
+                let bound = keymap_key(&mods, &key, options.as_ref())?;
                 let mut bindings = BINDINGS.lock().unwrap_or_else(PoisonError::into_inner);
-                let count = bindings.len();
-                bindings.retain(|bound| !bound.is(&keybind, applet_type.as_ref()));
-                // whether it was bound
-                Ok(bindings.len() != count)
+                unbind(lua, &mut bindings, &bound)
             },
         )?,
     )?;
@@ -1740,7 +1732,6 @@ mod tests {
             Ok(vec![Value::Bool(true)])
         );
         assert_eq!(binding(Some('q'), 0, logo), None);
-
         assert!(
             eval_all("events.on('focus', function(x) got = x end)")
                 .1
