@@ -9,8 +9,7 @@ use sonamu_common::{
 };
 use std::{
     collections::BTreeMap,
-    fs, io,
-    path::{Path, PathBuf},
+    path::PathBuf,
     sync::{Mutex, MutexGuard, PoisonError},
     time::{Duration, Instant},
 };
@@ -114,8 +113,11 @@ pub fn record(mut closed: Closed) {
 /// The newest entry and the rest of its group, removed; newest first (the order to restore in)
 pub fn pop_newest() -> Vec<Closed> {
     let mut history = history();
-    history.touch();
-    take_newest(&mut history.entries)
+    let newest = take_newest(&mut history.entries);
+    if !newest.is_empty() {
+        history.touch();
+    }
+    newest
 }
 
 fn take_newest(entries: &mut Vec<Closed>) -> Vec<Closed> {
@@ -182,23 +184,24 @@ pub fn entries() -> Vec<Closed> {
 /// Extends the ancestors that stop at a world's root (eg a group's inner root) with those above it, up to `root`
 /// (the root tree's), found in the root tree's saved form. Ones not found there (closed since) go straight to `root`.
 pub fn complete_ancestors(root: NodeUid, tree: impl FnOnce() -> SavedTree) {
-    let mut guard = history();
-    let history = &mut *guard;
-    let open = |entry: &Closed| entry.ancestors.last().is_some_and(|&last| last != root);
-    if !history.entries.iter().any(open) {
+    let mut history = history();
+    // where an entry's ancestors stop, if not at the root yet
+    let open = |entry: &Closed| entry.ancestors.last().copied().filter(|&last| last != root);
+    if !history.entries.iter().any(|entry| open(entry).is_some()) {
         return;
     }
     let tree = tree();
-    for entry in history.entries.iter_mut().filter(|entry| open(entry)) {
-        let last = *entry.ancestors.last().unwrap();
+    for entry in &mut history.entries {
+        let Some(last) = open(entry) else {
+            continue;
+        };
         let mut above = uid_ancestors(&tree, last).unwrap_or_default();
         if above.last() != Some(&root) {
             above.push(root);
         }
         entry.ancestors.extend(above);
-        history.changed = true;
-        history.revision += 1;
     }
+    history.touch();
 }
 
 /// The uids above `uid`, nearest first, through applets' inner trees too; `None` if it isn't in the tree
@@ -224,36 +227,18 @@ fn path() -> Option<PathBuf> {
     Some(session::session_path()?.with_file_name("history.json"))
 }
 
-/// Loads the file (`path`) if the mode is `full`, reserving the uids in it. One that can't be read is moved aside (`.bad`).
+/// Loads the file (`path`) if the mode is `full`, reserving the ids in it. One that can't be read is moved aside (`.bad`).
 pub fn load() {
-    let Some(path) = path() else {
-        return;
-    };
     if settings::get().history.mode != HistoryMode::Full {
         return;
     }
-    let text = match fs::read_to_string(&path) {
-        Ok(text) => text,
-        Err(err) if err.kind() == io::ErrorKind::NotFound => return,
-        Err(err) => {
-            log::warn!("Couldn't read the history {}: {err}", path.display());
-            return;
-        }
-    };
-    let entries: Vec<Closed> = match serde_json::from_str(&text) {
-        Ok(entries) => entries,
-        Err(err) => {
-            log::warn!("Couldn't parse the history {}: {err}", path.display());
-            let _ = fs::rename(&path, path.with_extension("json.bad"));
-            return;
-        }
+    let Some(entries) = path().and_then(|path| session::load_json::<Vec<Closed>>(&path)) else {
+        return;
     };
     let mut history = history();
-    history.next_id = entries
-        .iter()
-        .map(|entry| entry.id)
-        .max()
-        .map_or(1, |max| max + 1);
+    // a group's id is below its entries'
+    let used = entries.iter().map(|entry| entry.id).max().unwrap_or(0);
+    history.next_id = history.next_id.max(used + 1);
     history.entries = entries;
     history.changed = false;
     history.revision += 1;
@@ -271,19 +256,10 @@ pub fn save() {
     if !history.changed {
         return;
     }
-    match write(&path, &history.entries) {
+    match session::write_json(&path, &history.entries) {
         Ok(()) => history.changed = false,
         Err(err) => log::warn!("Couldn't save the history to {}: {err}", path.display()),
     }
-}
-
-fn write(path: &Path, entries: &[Closed]) -> io::Result<()> {
-    if let Some(dir) = path.parent() {
-        fs::create_dir_all(dir)?;
-    }
-    let temporary = path.with_extension("json.tmp");
-    fs::write(&temporary, serde_json::to_string_pretty(entries)?)?;
-    fs::rename(temporary, path)
 }
 
 #[cfg(test)]
