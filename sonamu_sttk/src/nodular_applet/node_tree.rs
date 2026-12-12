@@ -1615,7 +1615,9 @@ impl NodeTree {
 
     /// Its main frames what it shows on `screen` itself (see `StandardApplet::frames_itself`)
     fn frames_itself(&self, id: NodeId, screen: usize) -> bool {
-        self.nodes[id].main.as_ref().is_some_and(|main| {
+        // a pane's node may have gone since the layout (`frames_panes`)
+        let main = self.nodes.get(id).and_then(|node| node.main.as_ref());
+        main.is_some_and(|main| {
             let treeview = main.get_treeview();
             treeview
                 .screen_frames_itself
