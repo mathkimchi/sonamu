@@ -7,6 +7,7 @@ use std::{
     sync::{
         Arc, Mutex,
         atomic::{AtomicBool, Ordering},
+        mpsc,
     },
     thread,
     time::{Duration, Instant},
@@ -72,11 +73,14 @@ impl State {
     }
 }
 
+/// A control's change, run by the worker (`Controls::run`)
+type Action = Box<dyn FnOnce() + Send>;
+
 pub struct Controls {
     pub state: Arc<Mutex<State>>,
     /// Lists are read only while the hub is open
     want_lists: Arc<AtomicBool>,
-    changed: Arc<dyn Fn() + Send + Sync>,
+    actions: mpsc::Sender<Action>,
 }
 
 impl Controls {
@@ -103,10 +107,25 @@ impl Controls {
                 }
             });
         }
+        let (actions, queued) = mpsc::channel::<Action>();
+        {
+            let state = Arc::clone(&state);
+            // one thread, in order; what's read after a burst (eg a slider dragged) is read once
+            thread::spawn(move || {
+                while let Ok(action) = queued.recv() {
+                    action();
+                    while let Ok(action) = queued.try_recv() {
+                        action();
+                    }
+                    read_lists(&state);
+                    changed();
+                }
+            });
+        }
         Self {
             state,
             want_lists,
-            changed,
+            actions,
         }
     }
 
@@ -118,13 +137,19 @@ impl Controls {
         }
     }
 
-    /// Runs `action` on a thread, then reads everything again
+    /// Runs `action` on the worker thread, then reads everything again
     fn run<T>(&self, action: impl FnOnce() -> T + Send + 'static) {
-        let (state, changed) = (Arc::clone(&self.state), Arc::clone(&self.changed));
+        let _ = self.actions.send(Box::new(move || {
+            action();
+        }));
+    }
+
+    /// Like `run`, on a thread of its own: it may take long (eg connecting), which the others shouldn't wait for
+    fn run_apart<T>(&self, action: impl FnOnce() -> T + Send + 'static) {
+        let actions = self.actions.clone();
         thread::spawn(move || {
             action();
-            read_lists(&state);
-            changed();
+            let _ = actions.send(Box::new(|| {}));
         });
     }
 
@@ -152,7 +177,7 @@ impl Controls {
 
     /// Known networks connect; others need a password, which this can't ask for yet
     pub fn connect_wifi(&self, ssid: String) {
-        self.run(move || {
+        self.run_apart(move || {
             command_within(
                 "nmcli",
                 &["device", "wifi", "connect", &ssid],
@@ -168,7 +193,7 @@ impl Controls {
 
     pub fn toggle_device(&self, device: &Device) {
         let (mac, connected) = (device.mac.clone(), device.connected);
-        self.run(move || {
+        self.run_apart(move || {
             command_within(
                 "bluetoothctl",
                 &[if connected { "disconnect" } else { "connect" }, &mac],

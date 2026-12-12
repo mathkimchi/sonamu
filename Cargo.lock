@@ -3489,6 +3489,7 @@ dependencies = [
  "etagere",
  "fontdb",
  "log",
+ "pollster",
  "serde",
  "smithay",
  "sonamu_sync",

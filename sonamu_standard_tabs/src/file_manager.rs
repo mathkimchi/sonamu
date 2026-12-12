@@ -123,6 +123,19 @@ fn is_pdf(file: &Path) -> bool {
         .is_some_and(|extension| extension.eq_ignore_ascii_case("pdf"))
 }
 
+/// Whether `file` starts as UTF-8 text (a char cut at the end is fine): reading all of a big one on every hover
+/// was slow, and the editor shows the error if it isn't text further on
+fn looks_like_text(file: &Path) -> bool {
+    use std::io::Read as _;
+    let mut start = Vec::new();
+    std::fs::File::open(file)
+        .and_then(|file| file.take(64 * 1024).read_to_end(&mut start))
+        .is_ok()
+        && std::str::from_utf8(&start)
+            .err()
+            .is_none_or(|err| err.error_len().is_none())
+}
+
 pub struct FileManagerApplet {
     root: PathBuf,
     expanded: HashSet<PathBuf>,
@@ -542,7 +555,7 @@ impl FileManagerApplet {
         }
         self.preview = file.map(|file| {
             // the PDF preview shows its own errors
-            let readable = is_pdf(&file) || std::fs::read_to_string(&file).is_ok();
+            let readable = is_pdf(&file) || looks_like_text(&file);
             let document = readable.then(|| {
                 let initializer = if is_pdf(&file) {
                     PdfPreviewApplet::get_boxed_initiator(file.clone())
