@@ -400,7 +400,8 @@ fn overrides(
                         .map(|position| position.map(u32::cast_signed)))
                     .unwrap_or_default();
                 let [width, height] = monitor.monitor.size.map(u32::cast_signed);
-                let rect = [x, y, x + width, y + height];
+                // a client can ask for any position
+                let rect = [x, y, x.saturating_add(width), y.saturating_add(height)];
                 let overlaps = shown.iter().any(|&[left, top, right, bottom]| {
                     rect[0] < right && left < rect[2] && rect[1] < bottom && top < rect[3]
                 });
