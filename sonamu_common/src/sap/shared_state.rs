@@ -1,6 +1,10 @@
 use crate::sap::packets::{StandardRequest, StateKind};
 use calloop::channel::Sender;
 use sonamu_sync::EncapsulatedLock;
+use std::sync::{
+    Arc,
+    atomic::{AtomicBool, Ordering},
+};
 
 /// Client state the server reads, like a wl surface's committed state.
 ///
@@ -10,13 +14,21 @@ use sonamu_sync::EncapsulatedLock;
 pub struct SharedState<T: Clone> {
     kind: StateKind,
     lock: EncapsulatedLock<T>,
+    /// Published since `take_unread` last saw it: only then is a read acked (an ack wakes the client)
+    unread: Arc<AtomicBool>,
 }
 impl<T: Clone> SharedState<T> {
     pub fn new(kind: StateKind, initial: T) -> Self {
         Self {
             kind,
             lock: EncapsulatedLock::new(initial),
+            unread: Arc::default(),
         }
+    }
+
+    /// Whether a value was published since the last call: the caller acks it if so
+    pub fn take_unread(&self) -> bool {
+        self.unread.swap(false, Ordering::AcqRel)
     }
 
     pub const fn kind(&self) -> StateKind {
@@ -70,7 +82,9 @@ impl<T: Clone> StatePublisher<T> {
         }
     }
 
+    /// After the value is set, so a reader acking it read it
     fn published<Request: From<StandardRequest>>(&mut self, request_sender: &Sender<Request>) {
+        self.state.unread.store(true, Ordering::Release);
         // the server may already be gone while shutting down
         let _ = request_sender.send(StandardRequest::Damage(self.state.kind).into());
         self.damaged = false;

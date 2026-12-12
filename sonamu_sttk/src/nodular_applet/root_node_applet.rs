@@ -157,6 +157,9 @@ pub struct RootNodeApplet {
     /// What the status bar was last told (#150; it runs beside the root, `status_bar::applet`)
     bar_state: BarState,
     loop_handle: LoopHandle<'static, Self>,
+    /// A timer turns the loop within `ANIMATION_TICK` (while animating: an unchanged frame isn't published, so
+    /// brings no ack)
+    ticking: bool,
 }
 
 /// A screen, in the root's area. While inactive it keeps its view, and shows the treeview only if pinned.
@@ -756,6 +759,7 @@ impl RootNodeApplet {
             echoed: 0,
             bar_state: BarState::default(),
             loop_handle: event_loop.clone(),
+            ticking: false,
         };
         // a clean session starts with the help shown
         if root.saved_session.is_none() {
@@ -872,9 +876,10 @@ impl RootNodeApplet {
         self.damage_if_tree_changed();
         self.update_treeview_visibility();
         self.holder.tree.update_layout();
-        // a frame each time the runner reads the last one
+        // a frame each time the runner reads the last one, or a tick later
         if self.holder.tree.zoom_animating() {
             self.surface.damage();
+            self.tick();
         }
         // the wl keyboard stays on the screen lent from
         if self.lent_from.is_none() {
@@ -882,6 +887,22 @@ impl RootNodeApplet {
         }
         self.flush_surface();
         self.send_bar_state();
+    }
+
+    /// Turns the loop again after `ANIMATION_TICK`, unless a tick is due already
+    fn tick(&mut self) {
+        if std::mem::replace(&mut self.ticking, true) {
+            return;
+        }
+        self.loop_handle
+            .insert_source(
+                Timer::from_duration(super::ANIMATION_TICK),
+                |_, &mut (), root: &mut Self| {
+                    root.ticking = false;
+                    TimeoutAction::Drop
+                },
+            )
+            .unwrap();
     }
 
     /// From the runner

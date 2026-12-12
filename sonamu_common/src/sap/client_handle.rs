@@ -133,10 +133,13 @@ impl ClientHandle {
         self.get_and_ack(&self.treeview)
     }
 
+    /// Acks only a new publish: reads are many (eg the tree's, per layout), and each ack wakes the client
     fn get_and_ack<T: Clone>(&self, state: &SharedState<T>) -> T {
         // this order matters; you should generally do the action first then send notification that you did it
         let value = state.get();
-        self.send_event(StandardEvent::DamageAck(state.kind()));
+        if state.take_unread() {
+            self.send_event(StandardEvent::DamageAck(state.kind()));
+        }
         value
     }
 }
