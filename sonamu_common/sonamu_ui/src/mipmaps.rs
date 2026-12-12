@@ -18,11 +18,11 @@ pub fn set_enabled(enabled: bool) {
 /// Usage a texture needs for `generate`
 pub const USAGE: wgpu::TextureUsages = wgpu::TextureUsages::RENDER_ATTACHMENT;
 
-/// Levels for a texture of `size`: down to 1 px, or 1 when disabled
+/// Levels for a texture of `size`: down to 1 px, or 1 when disabled (or for an empty size, which has none)
 #[must_use]
 pub fn level_count(size: wgpu::Extent3d) -> u32 {
     if ENABLED.load(Ordering::Relaxed) {
-        size.max_mips(wgpu::TextureDimension::D2)
+        size.max_mips(wgpu::TextureDimension::D2).max(1)
     } else {
         1
     }
@@ -89,11 +89,18 @@ fn pipeline(device: &wgpu::Device, format: wgpu::TextureFormat) -> wgpu::RenderP
         .clone()
 }
 
-/// Fills `texture`'s levels after the first from it (made with `level_count` levels and `USAGE`)
+/// Fills `texture`'s levels after the first from it (made with `level_count` levels, `USAGE` and
+/// `TEXTURE_BINDING`, in a format that can be drawn into and sampled linearly)
 pub fn generate(device: &wgpu::Device, queue: &wgpu::Queue, texture: &wgpu::Texture) {
     if texture.mip_level_count() < 2 {
         return;
     }
+    debug_assert!(
+        texture
+            .usage()
+            .contains(USAGE | wgpu::TextureUsages::TEXTURE_BINDING),
+        "each level is drawn into from the one before"
+    );
     let pipeline = pipeline(device, texture.format());
     let layout = pipeline.get_bind_group_layout(0);
     let sampler = device.create_sampler(&wgpu::SamplerDescriptor {

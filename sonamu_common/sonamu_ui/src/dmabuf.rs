@@ -3,7 +3,7 @@
 //! Only on the Vulkan backend, with `VK_EXT_image_drm_format_modifier`, and only single plane modifiers.
 
 use ash::{khr, vk};
-use smithay::backend::allocator::{Buffer as _, dmabuf::Dmabuf};
+use smithay::backend::allocator::{Buffer as _, Fourcc, dmabuf::Dmabuf};
 use std::os::fd::{AsRawFd, IntoRawFd};
 use wgpu::hal::{api::Vulkan, vulkan};
 
@@ -61,6 +61,9 @@ pub unsafe fn modifiers(device: &vulkan::Device, usage: wgpu::TextureUsages) -> 
             &mut vk::FormatProperties2::default().push_next(&mut list),
         );
     }
+    // how many it wrote
+    let written = list.drm_format_modifier_count as usize;
+    modifiers.truncate(written);
 
     let importable = |modifier: u64| {
         let mut modifier_info = vk::PhysicalDeviceImageDrmFormatModifierInfoEXT::default()
@@ -105,7 +108,8 @@ pub unsafe fn modifiers(device: &vulkan::Device, usage: wgpu::TextureUsages) -> 
         .collect()
 }
 
-/// The whole dmabuf as a texture for `usage` (`COPY_SRC` and/or `RENDER_ATTACHMENT`).
+/// The whole dmabuf as a texture for `usage` (`COPY_SRC` and/or `RENDER_ATTACHMENT`): `None` if it can't be
+/// imported, eg it isn't one plane of `VK_FORMAT` (a modifier from `modifiers`) or is empty.
 /// Whoever else uses it must be done with it when the GPU gets to it.
 pub fn import(
     device: &wgpu::Device,
@@ -113,6 +117,14 @@ pub fn import(
     usage: wgpu::TextureUsages,
 ) -> Option<wgpu::Texture> {
     let size = dmabuf.size();
+    // all `create_image` describes
+    if dmabuf.num_planes() != 1
+        || !matches!(dmabuf.format().code, Fourcc::Argb8888 | Fourcc::Xrgb8888)
+        || size.w <= 0
+        || size.h <= 0
+    {
+        return None;
+    }
     let size = wgpu::Extent3d {
         width: u32::try_from(size.w).ok()?,
         height: u32::try_from(size.h).ok()?,

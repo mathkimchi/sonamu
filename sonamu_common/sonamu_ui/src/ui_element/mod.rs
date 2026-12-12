@@ -42,7 +42,10 @@ impl Image {
     #[must_use]
     pub fn new(width: u32, height: u32, rgba: Vec<u8>) -> Option<Self> {
         static NEXT_ID: AtomicU64 = AtomicU64::new(0);
-        (rgba.len() == width as usize * height as usize * 4).then(|| {
+        let bytes = (width as usize)
+            .checked_mul(height as usize)
+            .and_then(|pixels| pixels.checked_mul(4));
+        (bytes == Some(rgba.len())).then(|| {
             Self(Arc::new(ImageData {
                 id: NEXT_ID.fetch_add(1, Ordering::Relaxed),
                 width,
@@ -616,6 +619,10 @@ impl SceneLayout {
                 [hole.size.width, hole.size.height],
                 hole.origin,
                 &mut no_holes,
+            );
+            debug_assert!(
+                no_holes.found.is_empty(),
+                "a subsurface's content has no subsurfaces: they would be left empty"
             );
         }
         scene
