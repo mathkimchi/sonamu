@@ -49,7 +49,8 @@ pub fn window_ms() -> u32 {
 /// The most `window_ms` can be (the end of `double_click`'s range), so older motions are forgotten
 const MAX_WINDOW_MS: u32 = 2000;
 
-/// Drops the button events of taps that shouldn't click
+/// Drops the button events of taps that shouldn't click. For touchpads' buttons only: a held tap is known by its
+/// button, so the same button of another device (eg a mouse) must not go through it
 #[derive(Debug, Default)]
 pub struct TapFilter {
     /// Taps' buttons held now, and whether their press was passed on

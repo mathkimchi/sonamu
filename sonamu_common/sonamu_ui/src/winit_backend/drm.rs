@@ -164,6 +164,8 @@ struct DrmOutput {
     dirty: bool,
     /// A frame is queued, until its vblank: it is drawn again after that
     pending: bool,
+    /// Drew (or tried to) since the undrawn images were last forgotten
+    drew: bool,
 }
 impl DrmOutput {
     /// It shows part of one of `screens` (`[x, y, width, height]`, scene px)
@@ -182,6 +184,7 @@ impl DrmOutput {
         scene: &PrimitiveScene,
         capture: bool,
     ) -> Result<Option<CapturedFrame>, String> {
+        self.drew = true;
         let (buffer, _) = self.surface.next_buffer().map_err(|err| err.to_string())?;
         let texture =
             if let Some((_, texture)) = self.textures.iter().find(|(drawn, _)| *drawn == buffer) {
@@ -230,8 +233,6 @@ struct DrmDisplay {
     software_brightness: HashMap<String, f32>,
     /// Draws into every output's buffers
     renderer: WgpuData,
-    device: wgpu::Device,
-    queue: wgpu::Queue,
     /// The last scene, redrawn when only the pointer moves
     scene: PrimitiveScene,
     needs_draw: bool,
@@ -404,8 +405,6 @@ impl DrmDisplay {
                 gpu.device.clone(),
                 gpu.queue.clone(),
             ),
-            device: gpu.device.clone(),
-            queue: gpu.queue.clone(),
             scene: PrimitiveScene::new_empty(),
             needs_draw: true,
             unpresented: false,
@@ -647,6 +646,7 @@ impl DrmDisplay {
             origin: [0, 0],
             dirty: true,
             pending: false,
+            drew: false,
         })
     }
 
@@ -687,10 +687,14 @@ impl DrmDisplay {
     fn draw(&mut self) {
         if let Some(scene) = self.ui_content.get_if_dirty() {
             self.scene = scene;
-            // forget what the last scene didn't draw, if it was drawn: one replaced while every monitor
-            // waited for a vblank drew nothing, so forgetting then would drop every text and image
-            if !std::mem::replace(&mut self.unpresented, true) {
+            self.unpresented = true;
+            // forget the images not drawn since the last time, once every monitor drew: one that waited
+            // for its vblank meanwhile hasn't drawn its own, which would be uploaded again
+            if self.outputs.iter().all(|output| output.drew) {
                 self.renderer.forget_undrawn();
+                for output in &mut self.outputs {
+                    output.drew = false;
+                }
             }
         }
         for output in &mut self.outputs {
@@ -824,7 +828,7 @@ impl DrmDisplay {
                         let y = y - scaled(image.hotspot[1]);
                         (
                             UIPrimitiveElement::Texture(image.texture.clone().into()),
-                            DisplayAreaPx::new(x, y, x + w, y + h),
+                            DisplayAreaPx::new(x, y, x.saturating_add(w), y.saturating_add(h)),
                             None,
                         )
                     }
@@ -839,8 +843,8 @@ impl DrmDisplay {
                         DisplayAreaPx::new(
                             x,
                             y,
-                            x + scaled(CURSOR_SIZE[0]),
-                            y + scaled(CURSOR_SIZE[1]),
+                            x.saturating_add(scaled(CURSOR_SIZE[0])),
+                            y.saturating_add(scaled(CURSOR_SIZE[1])),
                         ),
                         None,
                     ),
@@ -879,7 +883,18 @@ impl DrmDisplay {
             ),
         };
 
-        let Self { device, queue, .. } = self;
+        let WgpuData { device, queue, .. } = &self.renderer;
+        // what can't be a texture (wgpu panics on one): the fallback box is drawn
+        let max = device.limits().max_texture_dimension_2d;
+        let bytes = 4 * u64::from(size[0]) * u64::from(size[1]);
+        if size.iter().any(|&side| side == 0 || side > max) || rgba.len() as u64 != bytes {
+            return None;
+        }
+        let scale = if scale.is_finite() && scale > 0.0 {
+            scale
+        } else {
+            1.0
+        };
         let texture = device.create_texture(&wgpu::TextureDescriptor {
             size: wgpu::Extent3d {
                 width: size[0],
@@ -930,24 +945,24 @@ impl DrmDisplay {
 
     /// The closest point on a monitor (not just in their bounding box, which has gaps when their sizes differ)
     fn clamp_to_screen(&self, [x, y]: [f64; 2]) -> [f64; 2] {
+        // within `length` px from `start` (also for an empty length)
+        let clamp = |value: f64, start: u32, length: u32| {
+            value.clamp(
+                f64::from(start),
+                f64::from(start) + f64::from(length.max(1) - 1),
+            )
+        };
         self.outputs
             .iter()
             .map(|output| {
-                let (width, height) = output.mode.size();
-                let [left, top] = output.origin.map(f64::from);
-                [
-                    x.clamp(left, left + f64::from(width) - 1.0),
-                    y.clamp(top, top + f64::from(height) - 1.0),
-                ]
+                let ([left, top], [width, height]) = (output.origin, output.monitor.size);
+                [clamp(x, left, width), clamp(y, top, height)]
             })
             .min_by(|a, b| {
                 let distance = |[px, py]: [f64; 2]| (px - x).hypot(py - y);
                 distance(*a).total_cmp(&distance(*b))
             })
-            .unwrap_or([
-                x.clamp(0.0, f64::from(self.size.width) - 1.0),
-                y.clamp(0.0, f64::from(self.size.height) - 1.0),
-            ])
+            .unwrap_or([clamp(x, 0, self.size.width), clamp(y, 0, self.size.height)])
     }
 
     fn send(&self, event: UIEvent) {
@@ -1020,18 +1035,21 @@ impl DrmDisplay {
                 let button = event.button_code();
                 let pressed = event.state() == ButtonState::Pressed;
                 let device = event.device();
-                let tap = pressed
-                    && device.config_tap_finger_count() > 0
-                    && !physical_button_down(&self.device_fds, &device);
+                let touchpad = device.config_tap_finger_count() > 0;
+                let tap = pressed && touchpad && !physical_button_down(&self.device_fds, &device);
                 let time = event.time().millis();
-                if self.tap_filter.pass(
-                    touchpad_tap::mode(),
-                    touchpad_tap::window_ms(),
-                    tap,
-                    button,
-                    pressed,
-                    time,
-                ) {
+                // only touchpads' buttons are filtered: the filter knows a held tap by its button, so
+                // another device's (eg a mouse click during a tap-and-drag) would be taken for the tap's
+                if !touchpad
+                    || self.tap_filter.pass(
+                        touchpad_tap::mode(),
+                        touchpad_tap::window_ms(),
+                        tap,
+                        button,
+                        pressed,
+                        time,
+                    )
+                {
                     self.send_mouse(MouseEventKind::Button { button, pressed }, time);
                 }
             }
