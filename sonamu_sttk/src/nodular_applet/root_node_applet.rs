@@ -2851,6 +2851,88 @@ mod tests {
         }
     }
 
+    /// What the runner sends is taken in any order, with paths and screens that aren't there: before the screens
+    /// are known, with no screens, a screen without a size, and the active screen going away
+    #[test]
+    fn stale_and_early_messages_are_taken() {
+        let (mut event_loop, mut root, _kept) =
+            start(vec![tab("0", Vec::new()), tab("1", Vec::new())]);
+        let far = || WorldTreePath(vec![Step::Inner(7), Step::Child(3), Step::Inner(0)]);
+        let key = |pressed| {
+            StandardEvent::UIEvent(UIEvent::Key {
+                symbol: Some(KeySymbol::Char('x')),
+                modifiers: KeyModifiers::NONE,
+                raw_keycode: 45,
+                pressed,
+            })
+        };
+        let motion = |position| {
+            StandardEvent::UIEvent(UIEvent::Mouse(MouseEvent {
+                kind: MouseEventKind::Motion,
+                position,
+                time_msec: None,
+            }))
+        };
+        let odd = |screens: Vec<ScreenArea>| {
+            vec![
+                StandardEvent::Screens(screens),
+                StandardEvent::ActivateScreen(5),
+                StandardEvent::Focus(far()),
+                StandardEvent::ToggleCollapsed(far()),
+                StandardEvent::NodeAction(far(), NodeAction::Close),
+                StandardEvent::NodeAction(far(), NodeAction::CloseWithChildren),
+                StandardEvent::Pluck(Some(far())),
+                StandardEvent::Place(
+                    Some(far()),
+                    SpawnPosition::InsertInner { child_index: 9 },
+                    Box::default(),
+                ),
+                // a release without its press, and a press without its release
+                key(false),
+                key(true),
+                motion([-5.0, 1e9]),
+                // a swipe's middle and end without its start
+                swipe(3, SwipePhase::Update([500.0, 0.0])),
+                swipe(3, SwipePhase::End { cancelled: false }),
+                swipe(4, SwipePhase::Update([0.0, 500.0])),
+            ]
+        };
+        let two = named(&[("A", [0, 0, 800, 600]), ("B", [800, 0, 800, 600])]);
+        for screens in [
+            Vec::new(),
+            named(&[("A", [0, 0, 0, 0])]),
+            two.clone(),
+            Vec::new(),
+        ] {
+            for event in odd(screens) {
+                send(&mut event_loop, &mut root, event);
+            }
+            pump(&mut event_loop, &mut root, 100);
+        }
+        // the active screen goes away: the one left is active
+        send(&mut event_loop, &mut root, StandardEvent::ActivateScreen(1));
+        send(&mut event_loop, &mut root, motion([900.0, 300.0]));
+        assert_eq!(root.holder.tree.active_screen(), 1);
+        let one = named(&[("A", [0, 0, 800, 600])]);
+        send(&mut event_loop, &mut root, StandardEvent::Screens(one));
+        send(&mut event_loop, &mut root, motion([100.0, 300.0]));
+        assert_eq!(root.holder.tree.active_screen(), 0);
+        assert_eq!(root.screens.len(), 1);
+
+        // nothing was lost, and the world still answers
+        let mut counts = vec![0; 2];
+        tab_counts(&root.holder.tree.save(), &mut counts);
+        assert_eq!(counts, [1, 1]);
+        let inner = WorldTreePath(vec![Step::Inner(1)]);
+        send(
+            &mut event_loop,
+            &mut root,
+            StandardEvent::Focus(inner.clone()),
+        );
+        pump(&mut event_loop, &mut root, 200);
+        assert_eq!(root.holder.tree.screen_focus_path(0), inner);
+    }
+
     /// Each screen's focus, also inside a group, comes back on the next start (#158)
     #[test]
     fn session_keeps_each_screens_focus() {
