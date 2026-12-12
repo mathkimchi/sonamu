@@ -1342,6 +1342,7 @@ impl UIDisplay {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::ui_element::TextureElement;
 
     fn rect(color: f32, area: [i32; 4]) -> SceneElement {
         let [left, top, right, bottom] = area;
@@ -1556,5 +1557,189 @@ mod tests {
         // removed from under the top one
         let removed = vec![old[1].clone()];
         assert!(damage(&old, &removed, shown).covers(shown));
+    }
+
+    #[test]
+    fn insert_damages_only_itself() {
+        let shown = shown_area([0.0, 0.0], [100, 100]);
+        let old = vec![
+            rect(0.0, [0, 0, 100, 100]),
+            rect(0.1, [10, 10, 20, 20]),
+            rect(0.2, [30, 30, 40, 40]),
+            rect(0.3, [50, 50, 60, 60]),
+        ];
+        let mut inserted = old.clone();
+        inserted.insert(2, rect(1.0, [70, 0, 80, 10]));
+        // recolored too, so not just a common start and end
+        inserted[1] = rect(0.9, [10, 10, 20, 20]);
+        assert_eq!(
+            damage(&old, &inserted, shown),
+            region(&[[10, 10, 20, 20], [70, 0, 80, 10]])
+        );
+    }
+
+    #[test]
+    fn region_merges_closest() {
+        let mut far = region(&[
+            [0, 0, 10, 10],
+            [90, 0, 100, 10],
+            [0, 90, 10, 100],
+            [90, 90, 100, 100],
+        ]);
+        far.add(DisplayAreaPx::new(12, 0, 20, 10));
+        assert_eq!(
+            far,
+            region(&[
+                [0, 0, 20, 10],
+                [90, 0, 100, 10],
+                [0, 90, 10, 100],
+                [90, 90, 100, 100],
+            ])
+        );
+        // inside one: nothing new
+        far.add(DisplayAreaPx::new(2, 2, 5, 5));
+        assert_eq!(far.areas().len(), 4);
+    }
+
+    /// A texture of `size`, sampled and written to
+    fn source(renderer: &WgpuData, [width, height]: [u32; 2]) -> wgpu::Texture {
+        renderer.device.create_texture(&wgpu::TextureDescriptor {
+            label: None,
+            size: wgpu::Extent3d {
+                width,
+                height,
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: wgpu::TextureFormat::Rgba8UnormSrgb,
+            usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+            view_formats: &[],
+        })
+    }
+
+    /// Fills `[x, y, width, height]` of `texture` with a gradient tinted `tint`
+    fn fill(
+        renderer: &WgpuData,
+        texture: &wgpu::Texture,
+        [x, y, width, height]: [u32; 4],
+        tint: u8,
+    ) {
+        let pixels: Vec<u8> = (0..width * height)
+            .flat_map(|i| [(i * 7) as u8, tint, (i * 3) as u8, 255])
+            .collect();
+        renderer.queue.write_texture(
+            wgpu::TexelCopyTextureInfo {
+                texture,
+                mip_level: 0,
+                origin: wgpu::Origin3d { x, y, z: 0 },
+                aspect: wgpu::TextureAspect::All,
+            },
+            &pixels,
+            wgpu::TexelCopyBufferLayout {
+                offset: 0,
+                bytes_per_row: Some(width * 4),
+                rows_per_image: Some(height),
+            },
+            wgpu::Extent3d {
+                width,
+                height,
+                depth_or_array_layers: 1,
+            },
+        );
+    }
+
+    #[test]
+    fn update_damages_its_regions() {
+        let Some(renderer) = renderer() else {
+            eprintln!("no GPU: skipped");
+            return;
+        };
+        let texture = source(&renderer, [40, 30]);
+        let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
+        let first = TextureElement::from(view).updated(vec![[0, 0, 40, 30]]);
+        let second = first.updated(vec![[5, 5, 4, 3]]);
+        let third = second.updated(vec![[30, 20, 2, 2]]);
+        // drawn twice as large
+        let at = |texture: &TextureElement| {
+            (
+                UIPrimitiveElement::Texture(texture.clone()),
+                DisplayAreaPx::new(10, 10, 90, 70),
+                None,
+            )
+        };
+        let shown = shown_area([0.0, 0.0], [100, 100]);
+        let between =
+            |old: &TextureElement, new: &TextureElement| damage(&[at(old)], &[at(new)], shown);
+        // the texels, doubled, and what filtering reaches (2 + 3 px)
+        assert_eq!(between(&first, &second), region(&[[15, 15, 33, 31]]));
+        assert_eq!(
+            between(&first, &third),
+            region(&[[15, 15, 33, 31], [65, 45, 79, 59]])
+        );
+        // another texture, or moved: all of it
+        let other = TextureElement::from(
+            source(&renderer, [40, 30]).create_view(&wgpu::TextureViewDescriptor::default()),
+        );
+        assert_eq!(between(&first, &other), region(&[[10, 10, 90, 70]]));
+        let mut moved = at(&second);
+        moved.1 = DisplayAreaPx::new(0, 0, 80, 60);
+        assert_eq!(
+            damage(&[at(&first)], &[moved], shown),
+            region(&[[10, 10, 90, 70], [0, 0, 80, 60]])
+        );
+    }
+
+    /// Redrawing only an updated texture's regions gives what drawing it whole does
+    #[test]
+    fn partial_redraw_of_update_matches_full() {
+        let Some(mut renderer) = renderer() else {
+            eprintln!("no GPU: skipped");
+            return;
+        };
+        let size = [100, 80];
+        let texture = source(&renderer, [40, 30]);
+        fill(&renderer, &texture, [0, 0, 40, 30], 0);
+        let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
+        let old = TextureElement::from(view).updated(vec![[0, 0, 40, 30]]);
+        let scene_of = |texture: &TextureElement| {
+            scene(vec![
+                rect(0.1, [0, 0, 100, 80]),
+                (
+                    UIPrimitiveElement::Texture(texture.clone()),
+                    DisplayAreaPx::new(10, 10, 90, 70),
+                    None,
+                ),
+                // over it
+                bordered([20, 20, 50, 40], None),
+            ])
+        };
+        let partial = target(&renderer, size);
+        UIDisplay::draw_to(
+            &mut renderer,
+            &partial,
+            &scene_of(&old),
+            false,
+            [0, 0],
+            None,
+        );
+
+        fill(&renderer, &texture, [5, 5, 4, 3], 200);
+        fill(&renderer, &texture, [30, 20, 3, 4], 100);
+        let new = old.updated(vec![[5, 5, 4, 3], [30, 20, 3, 4]]);
+        let shown = shown_area([0.0, 0.0], size);
+        let (old, new) = (scene_of(&old), scene_of(&new));
+        let damage = damage(
+            &shown_elements(&old, shown),
+            &shown_elements(&new, shown),
+            shown,
+        );
+        assert_eq!(damage.areas().len(), 2);
+        let partial =
+            UIDisplay::draw_to(&mut renderer, &partial, &new, true, [0, 0], Some(&damage));
+        let whole = target(&renderer, size);
+        let whole = UIDisplay::draw_to(&mut renderer, &whole, &new, true, [0, 0], None);
+        assert!(partial.expect("copied").bgra == whole.expect("copied").bgra);
     }
 }
