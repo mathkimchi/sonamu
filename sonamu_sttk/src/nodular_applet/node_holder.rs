@@ -687,6 +687,8 @@ impl NodeHolder {
             NodeRequest::AddChild(initializer) => {
                 self.tree.add_child(id, initializer);
             }
+            // one that is gone (eg a wl window asking for focus as its tile closes) has nothing to focus
+            NodeRequest::FocusSelf if !self.tree.contains_node(id) => {}
             // and the holder's node likewise
             NodeRequest::FocusSelf => {
                 self.tree.focus(id, true);
