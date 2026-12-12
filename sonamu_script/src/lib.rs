@@ -1818,6 +1818,27 @@ mod tests {
         }
     }
 
+    /// A background child keeps the pipes open after the program exits: waiting for them can be cancelled too
+    #[test]
+    fn process_output_ends() {
+        let (handle, outputs) = eval(
+            "process.output('sh', {'-c', 'sleep 10 &'})".to_string(),
+            || {},
+        );
+        std::thread::sleep(std::time::Duration::from_millis(200));
+        handle.cancel();
+        let Ok(Output::Done(result)) = outputs.recv_timeout(std::time::Duration::from_secs(5))
+        else {
+            panic!("cancelled");
+        };
+        assert!(result.unwrap_err().contains("cancelled"));
+        assert_eq!(
+            eval_all(r"process.output('printf', {'a\\377b'})").1,
+            Ok(vec![Value::String("a\u{fffd}b".to_string())]),
+            "output that isn't UTF-8 isn't dropped"
+        );
+    }
+
     #[test]
     fn cancel() {
         let (handle, outputs) = eval("while true do end".to_string(), || {});
