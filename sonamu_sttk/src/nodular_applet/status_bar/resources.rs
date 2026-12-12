@@ -7,14 +7,14 @@ use super::{
 };
 use sonamu_common::settings::{ERROR, Palette, Settings};
 use sonamu_ui::{color::Color, ui_element::UITree};
-use std::{cmp::Ordering, time::Duration};
+use std::time::Duration;
 
 const GREEN: Color = Color([0x8f, 0xd1, 0x8f, 0xff]);
 const YELLOW: Color = Color([0xe0, 0xc0, 0x68, 0xff]);
 
 const CPU: &str = "\u{f4bc}";
 const MEM: &str = "\u{f035b}";
-const CHARGING: &str = "\u{f0084}";
+const CHARGING: char = '\u{f0084}';
 /// Shown red beside the battery while it stays awake with the lid closed
 const MOON: &str = "\u{f0594}";
 
@@ -71,7 +71,7 @@ fn battery_color(percent: u8) -> Color {
 /// The battery icon for its level, or charging
 fn battery_icon(battery: &Battery) -> char {
     if battery.charging() {
-        return CHARGING.chars().next().unwrap_or(' ');
+        return CHARGING;
     }
     // 󰂎 (empty), then 󰁺 10% … 󰂂 90% in order, and 󰁹 full
     match battery.percent {
@@ -243,7 +243,7 @@ pub fn draw(
 fn sorted(snapshot: &Snapshot, sort: Sort) -> Vec<&super::system::Process> {
     let mut processes: Vec<_> = snapshot.processes.iter().collect();
     processes.sort_by(|a, b| match sort {
-        Sort::Cpu => b.cpu.partial_cmp(&a.cpu).unwrap_or(Ordering::Equal),
+        Sort::Cpu => b.cpu.total_cmp(&a.cpu),
         Sort::Mem => b.mem.cmp(&a.mem),
     });
     processes

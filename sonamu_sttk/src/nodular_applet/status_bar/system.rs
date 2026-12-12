@@ -234,7 +234,7 @@ struct Reader {
 impl Reader {
     fn read(&mut self, processes: bool) -> Snapshot {
         Snapshot {
-            battery: battery(),
+            battery: battery(Path::new("/sys/class/power_supply")),
             profile: self.profile(),
             cpu: self.cpu(),
             mem: mem().unwrap_or(0.0),
@@ -245,6 +245,15 @@ impl Reader {
                 Vec::new()
             },
         }
+    }
+
+    fn profile(&self) -> Option<String> {
+        zbus::block_on(
+            self.profiles
+                .as_ref()?
+                .get_property::<String>("ActiveProfile"),
+        )
+        .ok()
     }
 
     fn cpu(&mut self) -> f64 {
@@ -317,7 +326,7 @@ fn process_stat(path: &Path) -> Option<(String, u64)> {
     let stat = fs::read_to_string(path.join("stat")).ok()?;
     // the name is in parentheses and may contain spaces
     let (start, end) = (stat.find('(')?, stat.rfind(')')?);
-    let name = stat[start + 1..end].to_string();
+    let name = stat.get(start + 1..end)?.to_string();
     let fields: Vec<&str> = stat[end + 1..].split_whitespace().collect();
     // utime and stime are fields 14 and 15, the 12th and 13th after the name
     let used = fields.get(11)?.parse::<u64>().ok()? + fields.get(12)?.parse::<u64>().ok()?;
@@ -331,7 +340,11 @@ fn page_size() -> u64 {
 
 /// Percent of memory used (`MemTotal - MemAvailable`)
 fn mem() -> Option<f64> {
-    let meminfo = fs::read_to_string("/proc/meminfo").ok()?;
+    mem_used(&fs::read_to_string("/proc/meminfo").ok()?)
+}
+
+/// Percent used, from `/proc/meminfo`'s text
+fn mem_used(meminfo: &str) -> Option<f64> {
     let field = |name: &str| -> Option<u64> {
         meminfo
             .lines()
@@ -342,27 +355,18 @@ fn mem() -> Option<f64> {
             .ok()
     };
     let (total, available) = (field("MemTotal:")?, field("MemAvailable:")?);
-    Some((total - available) as f64 / total as f64 * 100.0)
+    (total > 0).then(|| total.saturating_sub(available) as f64 / total as f64 * 100.0)
 }
 
-impl Reader {
-    fn profile(&self) -> Option<String> {
-        zbus::block_on(
-            self.profiles
-                .as_ref()?
-                .get_property::<String>("ActiveProfile"),
-        )
-        .ok()
-    }
-}
-
-/// The first battery in `/sys/class/power_supply`
-fn battery() -> Option<Battery> {
-    let path = fs::read_dir("/sys/class/power_supply")
+/// The first of the system's batteries in `power_supplies` (sysfs')
+fn battery(power_supplies: &Path) -> Option<Battery> {
+    let path = fs::read_dir(power_supplies)
         .ok()?
         .filter_map(Result::ok)
         .map(|entry| entry.path())
-        .find(|path| read(path, "type").as_deref() == Some("Battery"))?;
+        .filter(|path| read(path, "type").as_deref() == Some("Battery"))
+        // not a peripheral's (eg a wireless mouse's), like the runner's warnings (`sonamu_sar::battery`)
+        .find(|path| read(path, "scope").as_deref() != Some("Device"))?;
     let number = |name: &str| read(&path, name)?.parse::<u64>().ok();
     let status = read(&path, "status").unwrap_or_default();
     // energy (µWh, µW) or charge (µAh, µA); the rate is unsigned
@@ -386,7 +390,7 @@ fn battery() -> Option<Battery> {
         } else {
             return None;
         };
-        Some(Duration::from_secs_f64(left as f64 / rate as f64 * 3600.0))
+        Duration::try_from_secs_f64(left as f64 / rate as f64 * 3600.0).ok()
     });
     Some(Battery {
         percent: number("capacity").map_or(0, |c| u8::try_from(c.min(100)).unwrap_or(100)),
