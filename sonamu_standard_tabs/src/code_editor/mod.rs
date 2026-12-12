@@ -107,7 +107,6 @@ where
     PathBuf: From<P>,
 {
     fn new(file_path: P, hook: AppletContext) -> Self {
-        // Is reader overkill? Should I just have read?
         let read = File::open(&file_path).and_then(|file| Rope::from_reader(BufReader::new(file)));
         let (buffer, load_error) = match read {
             Ok(buffer) => (buffer, None),
@@ -170,22 +169,17 @@ impl CodeEditorApplet {
         )
     }
 
-    fn save_buffer(&self) {
+    /// Writes the buffer to its file, unless the file couldn't be read
+    fn save_buffer(&self) -> Result<(), String> {
         if let Some(err) = &self.load_error {
-            log::warn!(
-                "Not saving {}: it couldn't be read ({err})",
-                self.file_path.display()
-            );
-            return;
+            return Err(format!("not saving: it couldn't be read ({err})"));
         }
         let save = || -> std::io::Result<()> {
             let mut dest = BufWriter::new(File::create(&self.file_path)?);
             self.buffer.write_to(&mut dest)?;
             dest.flush()
         };
-        if let Err(err) = save() {
-            log::error!("Couldn't save {}: {err}", self.file_path.display());
-        }
+        save().map_err(|err| format!("couldn't save {}: {err}", self.file_path.display()))
     }
 
     /// The char index at `column` of `line`, or the end of the line (before its line break) if it's shorter
@@ -224,11 +218,6 @@ impl CodeEditorApplet {
         self.view_offset
             .clamp_to_cursor(self.buffer.char_to_line(self.cursor));
     }
-
-    // fn set_cursor(&mut self, new_cursor: usize) {
-    //     self.cursor = new_cursor;
-    //     self.clamp_view_to_cursor();
-    // }
 
     fn handle_keypress_normal(&mut self, key: KeySymbol, key_modifiers: KeyModifiers) {
         match (key, key_modifiers) {
@@ -284,8 +273,9 @@ impl CodeEditorApplet {
         match (key, key_modifiers) {
             // global keypresses
             (KeySymbol::Char('s'), KeyModifiers::CTRL) => {
-                // log::info!("Saving!");
-                self.save_buffer();
+                if let Err(err) = self.save_buffer() {
+                    log::error!("{err}");
+                }
             }
             (KeySymbol::ArrowKeyLeft, KeyModifiers::NONE) => {
                 self.cursor = self.cursor.saturating_sub(1);
@@ -325,10 +315,7 @@ impl StandardApplet for CodeEditorApplet {
             "path" => Value::String(self.file_path.to_string_lossy().into_owned()),
             "text" => Value::String(self.buffer.to_string()),
             "save" => {
-                if let Some(err) = &self.load_error {
-                    return Err(format!("not saving: it couldn't be read ({err})"));
-                }
-                self.save_buffer();
+                self.save_buffer()?;
                 Value::Nil
             }
             _ => return Err(command::unknown(name)),
@@ -377,9 +364,6 @@ impl StandardApplet for CodeEditorApplet {
             }
             StandardEvent::FocusChanged(focus) => {
                 self.focused = focus;
-                // println!("Yay focus {focus}!");
-                // println!("The text is: {}", &self.buffer.);
-
                 self.hook.damage_window();
             }
             _ => {}
@@ -392,9 +376,6 @@ impl StandardApplet for CodeEditorApplet {
     ) -> UITree {
         let (width, height) = CharGrid::largest_fittable_size(container_size);
 
-        // let line_idx = self.buffer.char_to_line(self.cursor);
-        // log::info!("Cursor position: {}", self.cursor);
-
         // From ropey documentation: `char_idx` can be one-past-the-end, which will return the last line index.
         let cursor_line = self.buffer.char_to_line(self.cursor);
 
@@ -406,21 +387,13 @@ impl StandardApplet for CodeEditorApplet {
                 break;
             };
 
-            for (col, mut c) in line.chars().take(width).enumerate() {
-                if c == '\n' {
-                    // we can't automatically rule out all final characters, bc of the final line
-                    c = ' ';
-                }
-
+            for (col, c) in line.chars().take(width).enumerate() {
+                // a line break (or a CRLF's `\r`, a tab) takes its cell blank
+                let c = if c.is_control() { ' ' } else { c };
                 content
                     .get_char_mut(row, col)
                     .set_char(c)
                     .set_fg(self.palette.fg);
-
-                // // currently scroll is only horizontal
-                // // ^- Erhm actchually, currently, scroll DNE. But the architecture for it only supports horizontal
-                // //    ^- Erhm actchuahllie, scroll exists now
-                // let content_idx = self.buffer.line_to_char(line_idx) + col;
             }
 
             if line_idx == cursor_line {
@@ -442,10 +415,6 @@ impl StandardApplet for CodeEditorApplet {
                             content
                                 .get_char_mut(row, cursor_col)
                                 .combine_style(CharCellStyle::CURSOR_LINE);
-                            // log::debug!(
-                            //     "Cursor style: {}",
-                            //     (content.get_char(row, col).style.0 >> 2) & 1
-                            // );
                         }
                     }
                 }
