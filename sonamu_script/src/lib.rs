@@ -1754,6 +1754,15 @@ mod tests {
         );
     }
 
+    /// `NODE_METHODS` is written by hand: it has every node method
+    #[test]
+    fn node_methods_are_typed() {
+        for name in node_methods() {
+            assert!(node_method_line(&name).is_some(), "{name}");
+        }
+        assert!(definitions().contains("    config: { "));
+    }
+
     #[test]
     fn bindings_and_hooks() {
         let logo = [false, false, false, true];

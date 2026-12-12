@@ -392,5 +392,7 @@ mod tests {
         assert!(applet.contains("file_manager"), "{applet}");
         assert!(call("help", &json!({}), &|| false).starts_with("Tools: help, complete"));
         assert_eq!(call("run_lua", &json!({"code": "1 + 1"}), &|| false), "2");
+        let cancelled = call("run_lua", &json!({"code": "while true do end"}), &|| true);
+        assert!(cancelled.ends_with("cancelled"), "{cancelled}");
     }
 }
