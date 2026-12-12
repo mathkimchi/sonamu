@@ -203,6 +203,36 @@ mod tests {
     }
 
     #[test]
+    fn reads_a_whole_message() {
+        let (mut client, mut server) = UnixStream::pair().unwrap();
+        let message = Message::Open {
+            applet: "file_manager".to_string(),
+            args: vec!["/tmp".to_string()],
+        };
+        client.write_all(&message.encode()).unwrap();
+        client.shutdown(std::net::Shutdown::Write).unwrap();
+        assert_eq!(read_message(&mut server).unwrap(), message);
+    }
+
+    /// The loop waits for the message, so a sender trickling bytes mustn't hold it for longer than one that
+    /// sends nothing
+    #[test]
+    fn a_slow_sender_times_out() {
+        let (mut client, mut server) = UnixStream::pair().unwrap();
+        std::thread::spawn(move || {
+            for _ in 0..20 {
+                std::thread::sleep(MsgSocket::READ_TIMEOUT / 2);
+                if client.write_all(b"o").is_err() {
+                    break;
+                }
+            }
+        });
+        let start = Instant::now();
+        assert!(read_message(&mut server).is_err());
+        assert!(start.elapsed() < MsgSocket::READ_TIMEOUT * 4);
+    }
+
+    #[test]
     fn subscribe_streams_events() {
         let (client, server) = UnixStream::pair().unwrap();
         std::thread::spawn(move || answer_subscribe(server, &["wanted".to_string()]));
