@@ -285,29 +285,30 @@ impl Host {
     fn handle(&mut self, message: ToHost) {
         match message {
             ToHost::Attach {
-                view,
+                view: id,
                 to_view,
                 waker,
             } => {
-                self.views.push(View {
-                    id: view,
+                let view = View {
+                    id,
                     to_view,
                     waker,
                     sizes: vec![None],
                     active: 0,
                     uid: None,
                     offset: 0,
-                });
-                if let Some(timer) = self.unload_timer.take() {
-                    self.loop_handle.remove(timer);
-                }
+                };
                 // what it published while no view could read it
                 for kind in [StateKind::Surface, StateKind::Treeview] {
                     if self.unread[kind as usize] {
-                        self.views.last().unwrap().send(ToView::Damage(kind));
+                        view.send(ToView::Damage(kind));
                     }
                 }
-                self.active.get_or_insert(view);
+                self.views.push(view);
+                if let Some(timer) = self.unload_timer.take() {
+                    self.loop_handle.remove(timer);
+                }
+                self.active.get_or_insert(id);
                 self.send_views();
             }
             ToHost::Detach(view) => {
@@ -373,10 +374,12 @@ impl Host {
             .map_or(0, |view| view.offset + view.active)
     }
 
-    /// A view's event with its screens as the project's (`None`: for no screen the project has)
+    /// A view's event with its screens as the project's (`None`: from no view, or for a screen the view doesn't
+    /// have, eg sent before it had fewer: past its own are the next view's)
     fn on_project_screens(&self, view: ViewId, event: StandardEvent) -> Option<StandardEvent> {
         let view = self.view(view)?;
         let active = self.active_screen();
+        let own = |screen: usize| (screen < view.sizes.len()).then_some(view.offset + screen);
         let mouse = |screen: usize, event: MouseEvent| {
             if screen == active {
                 StandardEvent::UIEvent(UIEvent::Mouse(event))
@@ -388,9 +391,9 @@ impl Host {
             StandardEvent::UIEvent(UIEvent::Mouse(event)) => {
                 mouse(view.offset + view.active, event)
             }
-            StandardEvent::ScreenMouse(screen, event) => mouse(view.offset + screen, event),
+            StandardEvent::ScreenMouse(screen, event) => mouse(own(screen)?, event),
             StandardEvent::FocusChain { screen, chain } => StandardEvent::FocusChain {
-                screen: view.offset + screen,
+                screen: own(screen)?,
                 chain,
             },
             event => event,
@@ -428,7 +431,9 @@ impl Host {
         self.sent = Some(views);
     }
 
-    /// The project's node is the active view's (its keybinds' commands go there; the selector focuses it)
+    /// The project's node is the active view's (its keybinds' commands go there; the selector focuses it). What
+    /// the project only tells its node when it changes, it tells again when its active screen does
+    /// (`ScreenViews`, eg the focused wl surface: `NodeHolder::retell_wl_focus`)
     fn tell_uid(&self) {
         let uid = self
             .active
