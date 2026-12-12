@@ -834,8 +834,7 @@ impl NodeTree {
     pub fn pluck(&mut self, id: NodeId) -> Option<DetachedTree> {
         let parent_id = self.nodes.get(id)?.parent?;
         let index = self.child_index(parent_id, id);
-        self.splice_child(parent_id, index, &[]);
-        if matches!(self.nodes[parent_id].focus, FocusIndex::Here) {
+        if self.splice_child(parent_id, index, &[]) {
             self.selected(parent_id);
         }
         self.damaged = true;
@@ -846,19 +845,21 @@ impl NodeTree {
     }
 
     /// Puts `replacement` where the parent's child at `index` is (none: just takes it out). Focus stays on its
-    /// node, or goes to the parent if it was under that child.
-    fn splice_child(&mut self, parent: NodeId, index: usize, replacement: &[NodeId]) {
+    /// node, or goes to the parent if it was under that child: whether it was.
+    fn splice_child(&mut self, parent: NodeId, index: usize, replacement: &[NodeId]) -> bool {
         let parent = &mut self.nodes[parent];
         parent
             .children
             .splice(index..=index, replacement.iter().copied());
+        let was_focused = matches!(parent.focus, FocusIndex::Child(focused) if focused == index);
         parent.focus = match parent.focus {
-            FocusIndex::Child(focused) if focused == index => FocusIndex::Here,
+            _ if was_focused => FocusIndex::Here,
             FocusIndex::Child(focused) if focused > index => {
                 FocusIndex::Child(focused + replacement.len() - 1)
             }
             focus => focus,
         };
+        was_focused
     }
 
     /// Whether `descendant` is `ancestor` or below it
@@ -911,6 +912,7 @@ impl NodeTree {
     fn move_node(&mut self, id: NodeId, target: NodeId, side: ZoomSide) {
         let old_parent = self.nodes[id].parent.expect("not the root");
         let old_index = self.child_index(old_parent, id);
+        // the zoom-out view moves nodes below the focused one, so focus isn't under it
         self.splice_child(old_parent, old_index, &[]);
         let (parent, index) = if side == ZoomSide::Below {
             let index = self
@@ -2001,8 +2003,7 @@ impl NodeTree {
         for &orphan in &closed.children {
             self.nodes[orphan].parent = Some(parent_id);
         }
-        self.splice_child(parent_id, index, &closed.children);
-        if matches!(self.nodes[parent_id].focus, FocusIndex::Here) {
+        if self.splice_child(parent_id, index, &closed.children) {
             self.selected(parent_id);
         }
 
