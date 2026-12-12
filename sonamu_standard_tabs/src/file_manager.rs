@@ -69,7 +69,6 @@ enum Element {
     Document(usize),
 }
 
-/// A visible row of the file tree
 /// What `command` takes
 const COMMANDS: [Signature; 3] = [
     Signature {
@@ -95,6 +94,7 @@ const COMMANDS: [Signature; 3] = [
     },
 ];
 
+/// A visible row of the file tree
 struct Entry {
     path: PathBuf,
     depth: usize,
@@ -567,8 +567,6 @@ impl FileManagerApplet {
         self.hook.damage_window();
     }
 
-    /// What the document area shows: the previewed file's document, else the active one;
-    /// `Err` shows a note instead
     /// The swipe and the pages it is between (`page_at`)
     fn swiped_pages(&self) -> Option<(&SwipeView, Element, Option<Element>)> {
         let swipe = self.swipe.as_ref()?;
@@ -623,6 +621,8 @@ impl FileManagerApplet {
         )
     }
 
+    /// What the document area shows: the previewed file's document, else the active one;
+    /// `Err` shows a note instead
     fn shown_document(&self) -> Result<&Document, &'static str> {
         let Some(file) = self.previewed() else {
             return self.active_document().ok_or("");
@@ -654,14 +654,16 @@ impl FileManagerApplet {
     /// Takes the document out, keeping the others' order
     fn remove_document(&mut self, index: usize) -> Document {
         let document = self.documents.remove(index);
-        self.active = match self.active {
-            Some(active) if active > index => Some(active - 1),
+        self.active = self.active.and_then(|active| {
             // the next one (or the new last one) takes its place
-            Some(active) if active == index => {
-                (!self.documents.is_empty()).then(|| index.min(self.documents.len() - 1))
-            }
-            active => active,
-        };
+            after_removal(active, index)
+                .or_else(|| (self.documents.len().checked_sub(1)).map(|last| index.min(last)))
+        });
+        // its selector stays on its root if it was on this one
+        if let Some(Element::Document(selected)) = self.selecting {
+            self.selecting =
+                Some(after_removal(selected, index).map_or(Element::Root, Element::Document));
+        }
         if self.active.is_none() {
             self.pane = Pane::Files;
         }
@@ -909,7 +911,7 @@ impl FileManagerApplet {
             )
             .with_pointer();
         let title = header_row.text(
-            ui::text(self.title(), self.palette.inactive),
+            ui::text(ui::one_line(&self.title()), self.palette.inactive),
             PAD + INDENT,
             width,
         );
@@ -956,7 +958,7 @@ impl FileManagerApplet {
                 .iter()
                 .enumerate()
                 .map(|(index, document)| {
-                    let name = document.handle.get_treeview().tree.get_root_value().clone();
+                    let name = ui::one_line(document.handle.get_treeview().tree.get_root_value());
                     let color = if Some(index) == highlighted {
                         self.palette.accent
                     } else {
@@ -1368,7 +1370,15 @@ fn saved_file(saved: &SavedApplet) -> Option<PathBuf> {
     }
 }
 
-/// Directories first, then files, each sorted by name; hidden files are skipped
+/// Where index `at` of a list is once the item at `removed` is taken out of it; `None` if it was that item
+fn after_removal(at: usize, removed: usize) -> Option<usize> {
+    match at.cmp(&removed) {
+        std::cmp::Ordering::Less => Some(at),
+        std::cmp::Ordering::Equal => None,
+        std::cmp::Ordering::Greater => Some(at - 1),
+    }
+}
+
 /// The entry to select after the entries change from `old`'s: itself, else its folder that is still shown (eg collapsed
 /// over it), else the first
 fn kept_selection(old: Option<&Path>, entries: &[Entry]) -> Option<PathBuf> {
@@ -1379,6 +1389,7 @@ fn kept_selection(old: Option<&Path>, entries: &[Entry]) -> Option<PathBuf> {
         .map(Path::to_path_buf)
 }
 
+/// Directories first, then files, each sorted by name; hidden files are skipped
 fn push_entries(dir: &Path, depth: usize, expanded: &HashSet<PathBuf>, entries: &mut Vec<Entry>) {
     let Ok(read_dir) = std::fs::read_dir(dir) else {
         return;
