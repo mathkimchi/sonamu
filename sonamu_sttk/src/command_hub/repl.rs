@@ -30,6 +30,10 @@ static RECALL: Mutex<Vec<String>> = Mutex::new(Vec::new());
 
 /// Longer outputs are cut off
 const MAX_OUTPUT_LINES: usize = 500;
+/// Longer prints are cut off (eg `$ yes`, which never ends): every redraw wraps them
+const MAX_PRINTED_BYTES: usize = MAX_OUTPUT_LINES * 200;
+/// Ends prints that were cut off
+const PRINTS_CUT: &str = "... (cut off)\n";
 /// The agent's last exchanges it's given
 const MAX_CHAT_ENTRIES: usize = 20;
 
@@ -493,10 +497,14 @@ impl Repl {
         }
         let mut finished = Vec::new();
         for eval in &self.evals {
-            // gone if cleared meanwhile
-            let mut entry = self.history.iter_mut().find(
+            let Some(entry) = self.history.iter_mut().find(
                 |entry| matches!(entry.output, Output::Running(running) if running == eval.job),
-            );
+            ) else {
+                // its entry was cleared (or dropped as old): nothing to show it in
+                eval.running.cancel();
+                finished.push(eval.job);
+                continue;
+            };
             loop {
                 let next = match eval.running.try_next() {
                     Ok(next) => next,
@@ -506,11 +514,8 @@ impl Repl {
                         Next::Done(Output::Error("its thread ended".to_string()))
                     }
                 };
-                let Some(entry) = entry.as_deref_mut() else {
-                    break;
-                };
                 match next {
-                    Next::Text(text) => entry.printed.push_str(&text),
+                    Next::Text(text) => print(&mut entry.printed, &text),
                     Next::Ask(answer) => self.asking.push(answer),
                     Next::Message(message) => entry.messages.push(message),
                     Next::Done(output) => {
@@ -519,7 +524,7 @@ impl Repl {
                     }
                 }
             }
-            if !matches!(entry.map(|entry| &entry.output), Some(Output::Running(_))) {
+            if !matches!(entry.output, Output::Running(_)) {
                 finished.push(eval.job);
             }
         }
@@ -596,6 +601,36 @@ impl Repl {
         {
             cell.set_fg(bar_bg(palette)).set_bg(palette.fg);
         }
+    }
+}
+
+/// Its hub closed (or the root ended): nothing waits for what still runs
+impl Drop for Repl {
+    fn drop(&mut self) {
+        for eval in &self.evals {
+            eval.running.cancel();
+        }
+    }
+}
+
+/// Appends a running entry's `text` to its `printed`, cut off (`PRINTS_CUT`) past `MAX_OUTPUT_LINES` lines or
+/// `MAX_PRINTED_BYTES`
+fn print(printed: &mut String, text: &str) {
+    if printed.ends_with(PRINTS_CUT) {
+        return;
+    }
+    printed.push_str(text);
+    let line_end = printed
+        .match_indices('\n')
+        .nth(MAX_OUTPUT_LINES - 1)
+        .map(|(index, _)| index + 1);
+    let end = line_end.unwrap_or(printed.len()).min(MAX_PRINTED_BYTES);
+    if end < printed.len() {
+        printed.truncate(printed.floor_char_boundary(end));
+        if !printed.ends_with('\n') {
+            printed.push('\n');
+        }
+        printed.push_str(PRINTS_CUT);
     }
 }
 
