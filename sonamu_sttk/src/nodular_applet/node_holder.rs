@@ -773,7 +773,14 @@ impl NodeHolder {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use sonamu_common::sap::session::{SavedApplet, SavedTree};
+    use crate::nodular_applet::{AppletSpawner, AppletSpawnerTrait};
+    use sonamu_common::sap::{
+        packets::Treeview,
+        raw_client_initializer::RawClientInitializer,
+        session::{SavedApplet, SavedTree},
+        shared_state::SharedState,
+    };
+    use sonamu_ui::ui_element::UITree;
     use std::{
         collections::BTreeMap,
         sync::{Arc, RwLock},
@@ -808,6 +815,73 @@ mod tests {
             panic!("three tabs");
         };
         (event_loop, holder, [a, b, c])
+    }
+
+    /// A client that has ended, like an applet that panicked
+    struct Ended;
+    impl RawClientInitializer<NodeRequest> for Ended {
+        fn init(
+            self: Box<Self>,
+            _surface: SharedState<UITree>,
+            _treeview: SharedState<Treeview>,
+            _event_queue: calloop::channel::Channel<StandardEvent>,
+            _request_sender: calloop::channel::Sender<NodeRequest>,
+        ) {
+        }
+    }
+
+    /// Makes "tab"s; only for holders that never run them
+    struct TabSpawner;
+    impl AppletSpawnerTrait for TabSpawner {
+        fn create_initializer(&self, _args: &[&str]) -> Option<NodularAppletInitializer> {
+            Some(NodularAppletInitializer::new(|_| unreachable!("never run")))
+        }
+
+        fn duplicate(&self) -> AppletSpawner {
+            Box::new(Self)
+        }
+    }
+
+    /// Like `three_tabs`, but every main in the tree has ended; "tab" can be opened
+    fn three_ended_tabs() -> (NodeHolder, [NodeId; 3]) {
+        let event_loop = calloop::EventLoop::<()>::try_new().unwrap();
+        let spawners: AppletSpawnerRegistry = Arc::new(RwLock::new(BTreeMap::from([(
+            "tab".to_string(),
+            Box::new(TabSpawner) as AppletSpawner,
+        )])));
+        let (_, attach_client) =
+            client_spawners(&event_loop.handle(), spawners.clone(), |(), _, _| {});
+        let handle = event_loop.handle();
+        let spawn_client: SpawnClient = Box::new(move |_, _| {
+            ClientHandle::spawn_new_client(Box::new(Ended), &handle, |_: NodeRequest, ()| {})
+        });
+        let (world, _calls) = calloop::channel::channel();
+        let saved = SavedTree {
+            children: vec![tab(), tab(), tab()],
+            ..SavedTree::default()
+        };
+        let tree = NodeTree::restore(saved, spawn_client, attach_client, world);
+        let holder = NodeHolder::new(tree, Box::new(|_| {}), false, spawners);
+        let &[a, b, c] = holder.tree.children(holder.tree.root()) else {
+            panic!("three tabs");
+        };
+        for id in [a, b, c] {
+            while holder
+                .tree
+                .try_send_event(id, StandardEvent::Deactivate)
+                .is_ok()
+            {
+                std::thread::yield_now();
+            }
+        }
+        (holder, [a, b, c])
+    }
+
+    fn open_tab() -> OpenApplet {
+        OpenApplet {
+            applet: "tab".to_string(),
+            args: Vec::new(),
+        }
     }
 
     fn wl_surface(id: u64) -> NewWlSurface {
@@ -863,6 +937,35 @@ mod tests {
         assert_eq!(holder.tree.focused_wl_surface(), None);
         holder.tree.place(c, SpawnPosition::AppendChild, plucked);
         assert_eq!(holder.tree.focused_wl_surface(), Some(surface));
+        holder.tree.check_invariants();
+    }
+
+    /// A new window or applet for a focused main that has ended isn't lost: its node gets it
+    #[test]
+    fn ended_main_gives_back_what_it_is_passed() {
+        let (mut holder, [a, ..]) = three_ended_tabs();
+        holder.tree.focus(a, true);
+        holder.add_wl_surface(wl_surface(1));
+        assert_eq!(holder.tree.children(a).len(), 1);
+        holder.tree.focus(a, true);
+        holder.open(open_tab());
+        assert_eq!(holder.tree.children(a).len(), 2);
+        holder.tree.check_invariants();
+    }
+
+    /// What an applet gives back after its node closed goes where a new one would: at the focus
+    #[test]
+    fn gone_node_gives_back_to_the_focus() {
+        let (mut holder, [a, b, _]) = three_ended_tabs();
+        holder.tree.close(a);
+        holder.tree.focus(b, true);
+        holder.handle_node_request(a, NodeRequest::AddWlSurface(wl_surface(1)));
+        assert_eq!(holder.tree.children(b).len(), 1);
+        holder.tree.focus(b, true);
+        holder.handle_node_request(a, NodeRequest::Open(open_tab()));
+        holder.tree.focus(b, true);
+        holder.handle_node_request(a, NodeRequest::OpenSibling(open_tab()));
+        assert_eq!(holder.tree.children(b).len(), 3);
         holder.tree.check_invariants();
     }
 }
