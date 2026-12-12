@@ -8,7 +8,7 @@ use std::{
     fmt,
     hash::{BuildHasher, RandomState},
     sync::{
-        LazyLock, Mutex, PoisonError,
+        LazyLock, Mutex, MutexGuard, PoisonError,
         atomic::{AtomicU64, Ordering},
         mpsc,
     },
@@ -170,27 +170,22 @@ pub type World = calloop::channel::Sender<NodeCall>;
 static WORLDS: LazyLock<Mutex<HashMap<NodeUid, World>>> = LazyLock::new(Default::default);
 static ROOT_WORLD: Mutex<Option<World>> = Mutex::new(None);
 
+fn worlds() -> MutexGuard<'static, HashMap<NodeUid, World>> {
+    WORLDS.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
 /// The node is in `world` now
 pub fn register(uid: NodeUid, world: World) {
-    WORLDS
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner)
-        .insert(uid, world);
+    worlds().insert(uid, world);
 }
 
 /// Whether the node is registered in some world
 pub fn is_alive(uid: NodeUid) -> bool {
-    WORLDS
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner)
-        .contains_key(&uid)
+    worlds().contains_key(&uid)
 }
 
 pub fn unregister(uid: NodeUid) {
-    WORLDS
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner)
-        .remove(&uid);
+    worlds().remove(&uid);
 }
 
 /// The root's world, for calls with no node (`call(None, ..)`)
@@ -198,7 +193,8 @@ pub fn set_root_world(world: World) {
     *ROOT_WORLD.lock().unwrap_or_else(PoisonError::into_inner) = Some(world);
 }
 
-/// Runs the command in the node's world (the root's for `None`) and waits for it, until `cancelled`
+/// Runs the command in the node's world (the root's for `None`) and waits for it, until `cancelled`.
+/// Not from that world's own thread, which is the one to answer (eg `GroupApplet::handle_node_call` asks on a thread).
 pub fn call(
     uid: Option<NodeUid>,
     name: &str,
@@ -217,11 +213,7 @@ pub fn call_limited(
     cancelled: &dyn Fn() -> bool,
 ) -> CommandResult {
     let world = match uid {
-        Some(uid) => WORLDS
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .get(&uid)
-            .cloned(),
+        Some(uid) => worlds().get(&uid).cloned(),
         None => ROOT_WORLD
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
@@ -253,11 +245,7 @@ pub fn call_limited(
 
 /// Runs the command in the node's world without waiting for it (eg a keybind); dropped if the node is gone
 pub fn send(uid: NodeUid, name: &str, args: Vec<Value>) {
-    let world = WORLDS
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner)
-        .get(&uid)
-        .cloned();
+    let world = worlds().get(&uid).cloned();
     if let Some(world) = world {
         // no one reads the answer
         let (reply, _) = mpsc::channel();

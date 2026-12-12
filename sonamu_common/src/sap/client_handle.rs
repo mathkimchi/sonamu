@@ -11,9 +11,10 @@ use calloop::{Dispatcher, LoopHandle, channel::Channel};
 use sonamu_ui::ui_element::{UIElement, UITree};
 use std::{any::Any, thread};
 
-/// ~~Implemented by Applet,~~ used by whoever holds a client (the sar server or an sttk node).
+/// Used by whoever holds a client (the sar server or an sttk node).
 ///
-/// Dropping it closes the client's event queue, which should end the client.
+/// Dropping it closes the client's event queue, which should end the client. Requests it sent before ending are still
+/// handled: its channel leaves the holder's loop only once the client dropped its sender.
 pub struct ClientHandle {
     event_queue: calloop::channel::Sender<StandardEvent>,
     surface: SharedState<UITree>,
@@ -40,8 +41,6 @@ impl ClientHandle {
         let (event_tx, event_rx) = calloop::channel::channel();
         let (request_tx, request_rx) = calloop::channel::channel();
 
-        // I don't think order matters,
-        // but just in-case I should start listening before I make the client
         let handle = Self::attach(
             event_tx,
             surface.clone(),
@@ -77,7 +76,9 @@ impl ClientHandle {
                 on_request(request, data);
             }
         });
-        let token = event_loop.register_dispatcher(dispatcher.clone()).unwrap();
+        let token = event_loop
+            .register_dispatcher(dispatcher.clone())
+            .expect("the holder's loop can take a channel");
         let event_loop = event_loop.clone();
 
         Self {
