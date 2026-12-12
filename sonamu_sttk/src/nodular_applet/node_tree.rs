@@ -123,7 +123,21 @@ pub type AttachClient = Box<dyn Fn(NodeId, DetachedClient) -> ClientHandle>;
 
 /// A tree of nodes held by a `NodeHolder` (eg the root's): every node's main is a client of the holder.
 ///
-/// Only touched by the holder's thread; applets talk to it through `NodeRequest`s.
+/// Only touched by the holder's thread; applets talk to it through `NodeRequest`s, tagged with their `NodeId`.
+/// A request may come after its node went (its applet sent it before ending), and one sent by a main that was
+/// replaced since is taken as the new main's: what a holder does with a request's id takes a node that is gone.
+///
+/// Kept by every method (`check_invariants`):
+/// - the nodes are one tree: `root` has no parent, every other node is once among its parent's `children`;
+/// - `FocusIndex::Child` is one of the node's children;
+/// - `view_root` is a node;
+/// - a wl surface's tile has a main (its `WlSurfaceApplet`), and shows no other surface;
+/// - an `awaiting` or `hibernated` node has a main (its stand-in);
+/// - `active_screen` is one of `screens`.
+///
+/// Whatever else holds a `NodeId` (`panes`, `screens`, `swipe`, `last_focus`, `Node::last_child`, the pointer
+/// grab, the zoom-out view's state) may outlive its node, and is checked where it is read. A container (no main)
+/// may be empty: nothing closes it but the user.
 pub struct NodeTree {
     root: NodeId,
     nodes: SlotMap<NodeId, Node>,
@@ -287,12 +301,15 @@ struct Pane {
     framed: bool,
 }
 impl Pane {
-    /// Inside the border
-    const fn inner_size(&self) -> DisplayContainerSize {
-        DisplayContainerSize::new(
-            self.rect[2].cast_unsigned().saturating_sub(2 * self.border),
-            self.rect[3].cast_unsigned().saturating_sub(2 * self.border),
-        )
+    /// Inside the border; nothing if there is no room (a view smaller than its gaps has panes of negative size)
+    fn inner_size(&self) -> DisplayContainerSize {
+        let inside = |length: i32| {
+            length
+                .max(0)
+                .cast_unsigned()
+                .saturating_sub(2 * self.border)
+        };
+        DisplayContainerSize::new(inside(self.rect[2]), inside(self.rect[3]))
     }
 
     fn contains(&self, [x, y]: [f64; 2]) -> bool {
@@ -704,7 +721,7 @@ impl NodeTree {
         node.size = None;
         node.screen_views = None;
         self.send_initial_size(id);
-        // its toplevel's destruction no longer closes the node
+        // the old main's, if it was a wl tile
         self.wl_surfaces.retain(|_, node_id| *node_id != id);
         self.damaged = true;
     }
@@ -1134,9 +1151,10 @@ impl NodeTree {
     }
 
     /// Where something added at the node goes: as its last child, or if `sibling`, right after it
-    /// (as the root has no siblings, it gets a child instead)
+    /// (as the root has no siblings, it gets a child instead; so does a node that is gone, which adds nothing)
     pub fn spawn_target(&self, id: NodeId, sibling: bool) -> (NodeId, SpawnPosition) {
-        match self.nodes[id].parent.filter(|_| sibling) {
+        let parent = self.nodes.get(id).and_then(|node| node.parent);
+        match parent.filter(|_| sibling) {
             Some(parent) => (
                 parent,
                 SpawnPosition::InsertChild {
@@ -1158,9 +1176,7 @@ impl NodeTree {
         ids
     }
 
-    /// Panics unless the tree is consistent: every node is reachable from the root (which has no parent) exactly
-    /// once and knows its parent, focus points at a child that exists, and the view root and wl surfaces' tiles are
-    /// in the tree
+    /// Panics unless the tree is consistent (see `NodeTree`)
     #[cfg(test)]
     pub fn check_invariants(&self) {
         assert!(
@@ -1182,9 +1198,22 @@ impl NodeTree {
         }
         assert_eq!(seen.len(), self.nodes.len(), "nodes outside the tree");
         assert!(self.nodes.contains_key(self.view_root), "view root gone");
+        let mut tiles = std::collections::HashSet::new();
         for (surface, &id) in &self.wl_surfaces {
-            assert!(self.nodes.contains_key(id), "{surface:?}'s tile gone");
+            let tile = self.nodes.get(id);
+            assert!(
+                tile.is_some_and(|node| node.main.is_some()),
+                "{surface:?}'s tile gone"
+            );
+            assert!(tiles.insert(id), "{id:?} shows two surfaces");
         }
+        for (id, node) in &self.nodes {
+            assert!(
+                node.main.is_some() || (node.awaiting.is_none() && node.hibernated.is_none()),
+                "{id:?} stands in without a main"
+            );
+        }
+        assert!(self.active_screen < self.screens.len(), "no active screen");
     }
 
     /// Stops the node's applet, leaving the node inactive like a restored wl tile, until it is focused:
@@ -1251,13 +1280,19 @@ impl NodeTree {
         self.add_wl_surface_at(parent, SpawnPosition::AppendChild, surface);
     }
 
-    /// Like `add_wl_surface`, at `position` among the parent's children
+    /// Like `add_wl_surface`, at `position` among the parent's children; the root's last if the parent is gone
+    /// (eg it closed while its applet was giving the surface back), so the window isn't lost
     pub fn add_wl_surface_at(
         &mut self,
         parent: NodeId,
         position: SpawnPosition,
         surface: NewWlSurface,
     ) {
+        let (parent, position) = if self.nodes.contains_key(parent) {
+            (parent, position)
+        } else {
+            (self.root, SpawnPosition::AppendChild)
+        };
         let surface_id = surface.surface_id;
         if let Some(id) = self.add_child_at(
             parent,
@@ -1269,8 +1304,12 @@ impl NodeTree {
         }
     }
 
-    /// Focuses the node: where its applet's focus is if `inner`, else at the applet's root
+    /// Focuses the node: where its applet's focus is if `inner`, else at the applet's root.
+    /// Does nothing if it is gone (eg its applet asked while it closed).
     pub fn focus(&mut self, id: NodeId, inner: bool) {
+        if !self.nodes.contains_key(id) {
+            return;
+        }
         self.focus_node(id);
         self.nodes[id].focus = FocusIndex::Here;
         if !inner {
@@ -1594,12 +1633,18 @@ impl NodeTree {
     /// Whether its panes on `screen` (as of the last `update_layout`) have its gap around them: not a lone one filling
     /// it unframed (`always_frame` off) that doesn't frame itself either (#159)
     pub fn frames_panes(&self, screen: usize) -> bool {
-        let panes = if screen == self.active_screen {
+        !matches!(self.screen_panes(screen), [pane] if !pane.framed && !self.frames_itself(pane.node, screen))
+    }
+
+    /// What is on `screen`, from the last `update_layout` (nothing if there is no such screen)
+    fn screen_panes(&self, screen: usize) -> &[Pane] {
+        if screen == self.active_screen {
             &self.panes
         } else {
-            &self.screens[screen].panes
-        };
-        !matches!(panes.as_slice(), [pane] if !pane.framed && !self.frames_itself(pane.node, screen))
+            self.screens
+                .get(screen)
+                .map_or(&[], |shown| shown.panes.as_slice())
+        }
     }
 
     /// Its applet's treeview label (or `EMPTY_LABEL`)
@@ -2046,8 +2091,7 @@ impl NodeTree {
         }
 
         let id = self.focused_node();
-        let node = &mut self.nodes[id];
-        if let Some(main) = &node.main {
+        if let Some(main) = &self.nodes[id].main {
             main.send_event(event);
             return;
         }
@@ -2178,12 +2222,11 @@ impl NodeTree {
             self.handle_mouse(mouse_event);
             return;
         }
-        let Some(&pane) = self.screens.get(screen).and_then(|shown| {
-            shown
-                .panes
-                .iter()
-                .find(|pane| pane.contains(mouse_event.position))
-        }) else {
+        let Some(&pane) = self
+            .screen_panes(screen)
+            .iter()
+            .find(|pane| pane.contains(mouse_event.position))
+        else {
             return;
         };
         mouse_event.position[0] -= f64::from(pane.rect[0]) + f64::from(pane.border);
@@ -2299,13 +2342,8 @@ impl NodeTree {
     fn send_screen_views(&mut self) {
         let count = self.screens.len();
         let mut sizes: HashMap<NodeId, Vec<Option<DisplayContainerSize>>> = HashMap::new();
-        for (index, screen) in self.screens.iter().enumerate() {
-            let panes = if index == self.active_screen {
-                &self.panes
-            } else {
-                &screen.panes
-            };
-            for pane in panes {
+        for index in 0..count {
+            for pane in self.screen_panes(index) {
                 sizes.entry(pane.node).or_insert_with(|| vec![None; count])[index] =
                     Some(pane.inner_size());
             }
@@ -3801,10 +3839,11 @@ impl NodeTree {
         let (Some(swipe), Some(size)) = (&self.swipe, self.latest_size) else {
             return view(focused, &self.panes);
         };
-        // an end closed during the swipe
-        if [Some(swipe.from), swipe.to]
+        // an end (or their parent) closed during the swipe
+        if [swipe.from]
             .into_iter()
-            .flatten()
+            .chain(swipe.to)
+            .chain(swipe.strip.map(|(strip, _)| strip))
             .any(|id| !self.nodes.contains_key(id))
         {
             return view(focused, &self.panes);
@@ -3965,10 +4004,7 @@ impl NodeTree {
         if screen == self.active_screen {
             return self.get_window();
         }
-        self.screens.get(screen).map_or_else(
-            || UITree::leaf(UIElement::Nothing),
-            |shown| self.window(&shown.panes, None, screen),
-        )
+        self.window(self.screen_panes(screen), None, screen)
     }
 
     /// The panes on `screen`
