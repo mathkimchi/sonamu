@@ -4382,6 +4382,61 @@ mod tests {
         tree.check_invariants();
     }
 
+    /// Counts the times it is asked to focus (`StandardEvent::Focus`)
+    struct Focused(std::sync::mpsc::Sender<()>);
+    impl crate::nodular_applet::StandardApplet for Focused {
+        fn handle_standard_event(&mut self, _event: StandardEvent) {}
+
+        fn get_window_standard_applet(&self, _size: DisplayContainerSize) -> UITree {
+            UITree::leaf(UIElement::Nothing)
+        }
+
+        fn get_treeview(&self) -> WorldTree<String> {
+            WorldTree::new_base(String::new())
+        }
+
+        fn focus(&mut self, _path: &WorldTreePath) {
+            let _ = self.0.send(());
+        }
+    }
+
+    fn hibernating_tab() -> NodularAppletInitializer {
+        session::hibernate(tab(Vec::new()).main.unwrap())
+    }
+
+    /// A child leaving (closed or plucked) sends its parent's main to its root only if focus was under that
+    /// child: focus inside the parent's main stays where it is
+    #[test]
+    fn a_child_leaving_keeps_focus_inside_its_parent() {
+        let mut tree = new_tree(SavedTree::default());
+        let (told, focused) = std::sync::mpsc::channel();
+        let parent = tree
+            .add_child(
+                tree.root(),
+                NodularAppletInitializer::new(move |_| Box::new(Focused(told))),
+            )
+            .unwrap();
+        let [a, b, c] = [(); 3].map(|()| tree.add_child(parent, hibernating_tab()).unwrap());
+        tree.focus(parent, true);
+        assert!(tree.close(a));
+        tree.pluck(b).unwrap();
+        tree.focus(c, true);
+        assert!(tree.close(c));
+        assert_eq!(tree.focused_node(), parent);
+        // its main ends, having handled what it was sent
+        drop(tree);
+        let timeout = std::time::Duration::from_secs(10);
+        let mut count = 0;
+        loop {
+            match focused.recv_timeout(timeout) {
+                Ok(()) => count += 1,
+                Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => break,
+                Err(std::sync::mpsc::RecvTimeoutError::Timeout) => panic!("the applet never ended"),
+            }
+        }
+        assert_eq!(count, 1, "only the focused child's close");
+    }
+
     /// Where `node`'s pane is drawn in the zoom-out view now
     fn zoom_x(tree: &NodeTree, size: DisplayContainerSize, node: NodeId) -> i32 {
         let layout = tree.zoom_layout(size, 1.0).unwrap();
