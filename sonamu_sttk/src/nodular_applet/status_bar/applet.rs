@@ -205,9 +205,6 @@ impl StatusBarApplet {
             Some(BarAction::SetBrightness(level)) => {
                 let _ = self.request_sender.send(BarRequest::SetBrightness(level));
             }
-            Some(BarAction::Lock) => {
-                let _ = self.request_sender.send(BarRequest::Lock);
-            }
             Some(BarAction::RestartSonamu) => {
                 let _ = self.request_sender.send(BarRequest::Restart);
             }

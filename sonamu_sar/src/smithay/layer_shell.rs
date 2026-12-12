@@ -423,10 +423,6 @@ impl AppletRunner {
     /// Gives the keyboard to the layer surface that should have it, or back to Sonamu's focus if something else
     /// than a tile has it: a layer surface or floating toplevel that shouldn't, or one that's gone
     pub(super) fn refresh_keyboard_focus(&mut self) {
-        if self.smithay_state.is_locked() {
-            self.focus_lock_surface();
-            return;
-        }
         if let Some(layer) = self.smithay_state.keyboard_layer() {
             self.focus_wl_keyboard_on(layer);
             return;

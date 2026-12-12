@@ -1,6 +1,5 @@
 pub mod battery;
 mod brightness;
-mod logind;
 mod msg_socket;
 mod pluck_place;
 pub mod runner;

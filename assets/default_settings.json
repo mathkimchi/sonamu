@@ -97,7 +97,6 @@
   },
   "restore_programs": [],
   "startup": [],
-  "lock_command": "swaylock",
   "env": {
     "XDG_SESSION_TYPE": "wayland",
     "ELECTRON_OZONE_PLATFORM_HINT": "auto",

@@ -61,14 +61,11 @@ impl Section {
 /// A row of the Power section
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum PowerRow {
-    /// Runs `lock_command` (through the runner)
-    Lock,
     /// Quits, saving the session, and starts again
     RestartSonamu,
     Machine(Power),
 }
-const POWER_ROWS: [PowerRow; 6] = [
-    PowerRow::Lock,
+const POWER_ROWS: [PowerRow; 5] = [
     PowerRow::RestartSonamu,
     PowerRow::Machine(Power::Suspend),
     PowerRow::Machine(Power::Hibernate),
@@ -86,7 +83,6 @@ impl PowerRow {
 
     const fn label(self) -> &'static str {
         match self {
-            Self::Lock => "\u{f033e} Lock",
             Self::RestartSonamu => "\u{f0450} Restart Sonamu",
             Self::Machine(Power::Suspend) => "\u{f04b2} Suspend",
             Self::Machine(Power::Hibernate) => "\u{f0717} Hibernate",
@@ -518,10 +514,6 @@ mod tests {
         let open = Some(Section::Power);
         assert!(matches!(
             click(&state, open, ScrollList::default(), (5, 0)),
-            Some(Click::Power(PowerRow::Lock))
-        ));
-        assert!(matches!(
-            click(&state, open, ScrollList::default(), (6, 0)),
             Some(Click::Power(PowerRow::RestartSonamu))
         ));
         assert!(matches!(
