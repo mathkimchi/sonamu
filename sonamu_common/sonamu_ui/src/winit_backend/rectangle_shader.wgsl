@@ -1,12 +1,5 @@
-// From:
-// https://github.com/sotrh/learn-wgpu/blob/master/code/beginner/tutorial3-pipeline/src/shader.wgsl
+// Rounded rects (`RoundRectInstance`), one quad each, cut to its visible bounds
 
-// Vertex shader
-
-struct VertexInput {
-    @location(0) position: vec3<f32>,
-    // @location(1) color: vec3<f32>,
-};
 /// RoundRectInstance:
 /// origin: [f32; 2],
 /// size: [f32; 2],
@@ -25,7 +18,13 @@ struct InstanceInput {
     @location(7) clip_origin: vec2<f32>,
     @location(8) clip_size: vec2<f32>,
     @location(9) clip_radius: f32,
+    // left, top, right, bottom (surface px): nothing drawn outside
+    @location(10) bounds: vec4<f32>,
 }
+
+// xy: the surface's size (px)
+@group(0) @binding(0)
+var<uniform> surface: vec4<f32>;
 
 // is also the input of the fragment shader
 struct VertexOutput {
@@ -43,19 +42,16 @@ struct VertexOutput {
     @location(8) clip_radius: f32,
 };
 
-// @vertex
-// fn vs_main(
-//     model: VertexInput,
-//     @builtin(vertex_index) index: u32,
-// ) -> VertexOutput {
 @vertex
-fn vs_main(
-    model: VertexInput,
-    instance: InstanceInput,
-) -> VertexOutput {
+fn vs_main(@builtin(vertex_index) index: u32, instance: InstanceInput) -> VertexOutput {
+    var corners = array<vec2<f32>, 6>(
+        vec2<f32>(0.0, 0.0), vec2<f32>(1.0, 0.0), vec2<f32>(0.0, 1.0),
+        vec2<f32>(0.0, 1.0), vec2<f32>(1.0, 0.0), vec2<f32>(1.0, 1.0),
+    );
+    let b = instance.bounds;
+    let p = b.xy + corners[index] * max(b.zw - b.xy, vec2<f32>(0.0));
     var out: VertexOutput;
-    out.clip_position = vec4<f32>(model.position, 1.0);
-    // out.color = model.color;
+    out.clip_position = vec4<f32>(p.x / surface.x * 2.0 - 1.0, 1.0 - p.y / surface.y * 2.0, 0.0, 1.0);
     out.main_color = instance.main_color;
     out.origin = instance.origin;
     out.size = instance.size;

@@ -22,9 +22,8 @@ pub(super) struct Vertex {
 impl Vertex {
     const ATTRIBS: [wgpu::VertexAttribute; 1] = wgpu::vertex_attr_array![0 => Float32x3];
 
-    /// Large triangle trick to cover the whole screen
+    /// Large triangle trick to cover the whole screen (images, cut by a scissor)
     /// https://webgpufundamentals.org/webgpu/lessons/webgpu-large-triangle-to-cover-clip-space.html (allegedly 5%)
-    /// TODO: Doing two triangles for tight rectangles will probably boost speed much more, but I might end up only needing one render call so idk...
     pub(super) const VERTICES: &[Self] = &[
         // A
         Self {
@@ -123,10 +122,22 @@ impl Instances {
 
     /// Adds `instance` and binds it to vertex slot 1 (the instance slot)
     fn bind<T: bytemuck::Pod>(&mut self, render_pass: &mut wgpu::RenderPass, instance: T) {
+        let start = self.push(instance);
+        render_pass.set_vertex_buffer(1, self.slice(start..self.bytes.len() as u64));
+    }
+
+    /// Adds `instance`, returning where it starts (bytes)
+    fn push<T: bytemuck::Pod>(&mut self, instance: T) -> u64 {
         let start = self.bytes.len() as u64;
         self.bytes.extend_from_slice(bytemuck::bytes_of(&instance));
-        let buffer = self.buffer.as_ref().expect("prepared before drawing");
-        render_pass.set_vertex_buffer(1, buffer.slice(start..self.bytes.len() as u64));
+        start
+    }
+
+    fn slice(&self, bytes: Range<u64>) -> wgpu::BufferSlice<'_> {
+        self.buffer
+            .as_ref()
+            .expect("prepared before drawing")
+            .slice(bytes)
     }
 
     /// Writes the instances; before submitting the frame
@@ -152,9 +163,11 @@ pub(super) struct RoundRectInstance {
     main_color: [f32; 4],
     border_color: [f32; 4],
     clip: ClipInstance,
+    /// Left, top, right, bottom (surface px): what of it shows (its quad is cut to it, instead of a scissor)
+    bounds: [f32; 4],
 }
 impl RoundRectInstance {
-    const ATTRIBS: [wgpu::VertexAttribute; 9] = wgpu::vertex_attr_array![
+    const ATTRIBS: [wgpu::VertexAttribute; 10] = wgpu::vertex_attr_array![
         1 => Float32x2,
         2 => Float32x2,
         3 => Float32,
@@ -164,6 +177,7 @@ impl RoundRectInstance {
         7 => Float32x2,
         8 => Float32x2,
         9 => Float32,
+        10 => Float32x4,
     ];
 
     pub(super) const fn desc() -> wgpu::VertexBufferLayout<'static> {
@@ -175,15 +189,46 @@ impl RoundRectInstance {
     }
 }
 
+/// Rounded rects, batched: one instanced draw of quads for consecutive ones
 pub struct RectangleRenderer {
     render_pipeline: RenderPipeline,
+    /// The surface's size, for the vertex shader
+    surface: wgpu::Buffer,
+    bind_group: wgpu::BindGroup,
 }
 impl RectangleRenderer {
     pub fn new(device: &Device, surface_config: &SurfaceConfiguration) -> Self {
+        let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("rect_bind_group_layout"),
+            entries: &[wgpu::BindGroupLayoutEntry {
+                binding: 0,
+                visibility: wgpu::ShaderStages::VERTEX,
+                ty: wgpu::BindingType::Buffer {
+                    ty: wgpu::BufferBindingType::Uniform,
+                    has_dynamic_offset: false,
+                    min_binding_size: None,
+                },
+                count: None,
+            }],
+        });
+        let surface = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("rect_surface_size"),
+            size: 16,
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        let bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("rect_bind_group"),
+            layout: &layout,
+            entries: &[wgpu::BindGroupEntry {
+                binding: 0,
+                resource: surface.as_entire_binding(),
+            }],
+        });
         let rectangle_render_pipeline_layout =
             device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
                 label: Some("Render Pipeline Layout"),
-                bind_group_layouts: &[],
+                bind_group_layouts: &[Some(&layout)],
                 immediate_size: 0,
             });
         let rectangle_shader = device.create_shader_module(include_wgsl!("rectangle_shader.wgsl"));
@@ -193,7 +238,7 @@ impl RectangleRenderer {
             vertex: wgpu::VertexState {
                 module: &rectangle_shader,
                 entry_point: Some("vs_main"),
-                buffers: &[Vertex::desc(), RoundRectInstance::desc()],
+                buffers: &[RoundRectInstance::desc()],
                 compilation_options: PipelineCompilationOptions::default(),
             },
             fragment: Some(wgpu::FragmentState {
@@ -213,7 +258,7 @@ impl RectangleRenderer {
                 topology: wgpu::PrimitiveTopology::TriangleList,
                 strip_index_format: None,
                 front_face: wgpu::FrontFace::Ccw,
-                cull_mode: Some(wgpu::Face::Back),
+                cull_mode: None,
                 // Setting this to anything other than Fill requires Features::POLYGON_MODE_LINE
                 // or Features::POLYGON_MODE_POINT
                 polygon_mode: wgpu::PolygonMode::Fill,
@@ -235,7 +280,20 @@ impl RectangleRenderer {
             cache: None,
         });
 
-        Self { render_pipeline }
+        Self {
+            render_pipeline,
+            surface,
+            bind_group,
+        }
+    }
+
+    /// Before the frame's pass: the surface it draws on is `size`
+    fn prepare(&self, queue: &wgpu::Queue, [width, height]: [u32; 2]) {
+        queue.write_buffer(
+            &self.surface,
+            0,
+            bytemuck::cast_slice(&[width as f32, height as f32, 0.0, 0.0]),
+        );
     }
 }
 
@@ -411,13 +469,16 @@ pub(super) struct DrawingSharedData<'a> {
     queue: &'a wgpu::Queue,
     /// The surface's top left in scene px, for showing part of a larger scene (eg one monitor of several)
     origin: [f32; 2],
-    /// Bound in `render_pass`, if one of ours
-    pipeline: Option<Pipeline>,
+    /// The image pipeline is bound in `render_pass`
+    image_bound: bool,
 }
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Pipeline {
-    Rect,
-    Image,
+
+/// Consecutive elements drawn as one instanced draw
+enum Batch {
+    /// Text and grids: their glyphs' instances in `TextRenderer`'s buffer
+    Text(Range<u32>),
+    /// Rects: their bytes in `Instances`
+    Rects(Range<u64>),
 }
 
 impl WgpuData {
@@ -532,28 +593,28 @@ impl DrawingSharedData<'_> {
         ]
     }
 
-    /// Binds `pipeline` and the large triangle, unless bound already (each bind costs the driver a state flush)
-    fn use_pipeline(&mut self, pipeline: Pipeline) {
-        if self.pipeline == Some(pipeline) {
+    /// Binds the image pipeline and the large triangle, unless bound already (each bind costs the driver a state flush)
+    fn bind_image_pipeline(&mut self) {
+        if self.image_bound {
             return;
         }
-        self.pipeline = Some(pipeline);
-        self.render_pass.set_pipeline(match pipeline {
-            Pipeline::Rect => &self.rectangle_renderer.render_pipeline,
-            Pipeline::Image => &self.image_renderer.render_pipeline,
-        });
+        self.image_bound = true;
+        self.render_pass
+            .set_pipeline(&self.image_renderer.render_pipeline);
         self.render_pass
             .set_vertex_buffer(0, self.vertex_buffer.slice(..));
     }
 
-    fn draw_rect(
+    /// Adds the rect's instance, cut to `visible`, returning its bytes in `instances`
+    fn push_rect(
         &mut self,
         round_rect: &RoundRect,
         display_area_px: DisplayAreaPx,
         clip: Option<Clip>,
-    ) {
-        self.use_pipeline(Pipeline::Rect);
-
+        visible: DisplayAreaPx,
+    ) -> Range<u64> {
+        let [left, top] = self.shift(visible);
+        let size = visible.size();
         let instance = RoundRectInstance {
             // this currently takes in top left
             origin: self.shift(display_area_px),
@@ -566,9 +627,15 @@ impl DrawingSharedData<'_> {
             main_color: round_rect.main_color,
             border_color: round_rect.border_color,
             clip: ClipInstance::new(clip, self.origin),
+            bounds: [
+                left,
+                top,
+                left + size.width as f32,
+                top + size.height as f32,
+            ],
         };
-        self.instances.bind(&mut self.render_pass, instance);
-        self.render_pass.draw(0..Vertex::VERTICES.len() as _, 0..1); // 1 bc we only draw 1 rect at a time (which I am not happy about)
+        let start = self.instances.push(instance);
+        start..start + size_of::<RoundRectInstance>() as u64
     }
 
     fn draw_texture(
@@ -578,7 +645,7 @@ impl DrawingSharedData<'_> {
         clip: Option<Clip>,
         opaque: bool,
     ) {
-        self.use_pipeline(Pipeline::Image);
+        self.bind_image_pipeline();
 
         // set bind group (which holds the image texture)
         {
@@ -612,11 +679,10 @@ impl DrawingSharedData<'_> {
         clip: Option<Clip>,
     ) {
         match element {
-            UIPrimitiveElement::RoundRect(round_rect) => {
-                self.draw_rect(round_rect, display_area_px, clip);
-            }
             // drawn in batches (`draw_primitive_scene`)
-            UIPrimitiveElement::Text(..) | UIPrimitiveElement::CharGrid(_) => {}
+            UIPrimitiveElement::RoundRect(_)
+            | UIPrimitiveElement::Text(..)
+            | UIPrimitiveElement::CharGrid(_) => {}
             UIPrimitiveElement::Texture(texture) => {
                 let size = texture.view.texture().size();
                 let drawn = display_area_px.size();
@@ -640,35 +706,73 @@ impl DrawingSharedData<'_> {
         }
     }
 
-    /// Draws the text batch so far (consecutive text and grid elements' glyphs, each cut by its own bounds)
-    fn flush_text(&mut self, batch: &mut Option<Range<u32>>, [width, height]: [u32; 2]) {
-        if let Some(instances) = batch.take()
-            && !instances.is_empty()
-        {
-            self.render_pass.set_scissor_rect(0, 0, width, height);
-            self.text_renderer.draw(&mut self.render_pass, instances);
-            self.pipeline = None;
-            profile::add("text draws", 1.0);
+    /// Draws the batch so far, each instance cut by its own bounds (so unscissored)
+    fn flush(&mut self, batch: &mut Option<Batch>, [width, height]: [u32; 2]) {
+        let Some(batch) = batch.take() else {
+            return;
+        };
+        self.render_pass.set_scissor_rect(0, 0, width, height);
+        self.image_bound = false;
+        match batch {
+            Batch::Text(instances) => {
+                if instances.is_empty() {
+                    return;
+                }
+                self.text_renderer.draw(&mut self.render_pass, instances);
+                profile::add("text draws", 1.0);
+            }
+            Batch::Rects(bytes) => {
+                let count = (bytes.end - bytes.start) / size_of::<RoundRectInstance>() as u64;
+                let renderer = self.rectangle_renderer;
+                self.render_pass.set_pipeline(&renderer.render_pipeline);
+                self.render_pass
+                    .set_bind_group(0, Some(&renderer.bind_group), &[]);
+                self.render_pass
+                    .set_vertex_buffer(0, self.instances.slice(bytes));
+                self.render_pass.draw(0..6, 0..count as u32);
+                profile::add("rect draws", 1.0);
+            }
         }
     }
 
-    /// Only the elements on the surface (eg not another monitor's), each scissored to its visible part:
-    /// the pipelines draw one triangle over the whole surface, so otherwise every element shades every pixel.
-    /// Consecutive text and grids are one draw (`TextRenderer::prepare` made their glyphs).
+    /// Only the elements on the surface (eg not another monitor's), each cut to its visible part: images by a
+    /// scissor (their pipeline draws one triangle over the whole surface, so otherwise every image shades every
+    /// pixel), rects, text and grids by their quads. Consecutive rects are one draw, as are consecutive text and
+    /// grids (`TextRenderer::prepare` made their glyphs).
     fn draw_primitive_scene(&mut self, scene: &PrimitiveScene, size: [u32; 2]) {
         let shown = shown_area(self.origin, size);
         let [x, y] = self.origin.map(|coord| coord as i32);
-        let mut batch: Option<Range<u32>> = None;
+        let mut batch: Option<Batch> = None;
         for (index, (element, display_area_px, clip)) in scene.elements.iter().enumerate() {
             let Some(visible) = visible_area(*display_area_px, *clip, shown) else {
                 continue;
             };
-            if let UIPrimitiveElement::Text(..) | UIPrimitiveElement::CharGrid(_) = element {
-                let instances = self.text_renderer.instances(index);
-                batch = Some(batch.map_or(instances.clone(), |batch| batch.start..instances.end));
-                continue;
+            match element {
+                UIPrimitiveElement::Text(..) | UIPrimitiveElement::CharGrid(_) => {
+                    let instances = self.text_renderer.instances(index);
+                    if let Some(Batch::Text(batch)) = &mut batch {
+                        batch.end = instances.end;
+                    } else {
+                        self.flush(&mut batch, size);
+                        batch = Some(Batch::Text(instances));
+                    }
+                    continue;
+                }
+                UIPrimitiveElement::RoundRect(round_rect) => {
+                    if !matches!(batch, Some(Batch::Rects(_))) {
+                        self.flush(&mut batch, size);
+                    }
+                    let bytes = self.push_rect(round_rect, *display_area_px, *clip, visible);
+                    if let Some(Batch::Rects(batch)) = &mut batch {
+                        batch.end = bytes.end;
+                    } else {
+                        batch = Some(Batch::Rects(bytes));
+                    }
+                    continue;
+                }
+                _ => {}
             }
-            self.flush_text(&mut batch, size);
+            self.flush(&mut batch, size);
             let visible_size = visible.size();
             let [[left, top], _] = visible.0;
             // inside `shown`, so non-negative
@@ -680,7 +784,7 @@ impl DrawingSharedData<'_> {
             );
             self.draw_primitive_element(element, *display_area_px, *clip);
         }
-        self.flush_text(&mut batch, size);
+        self.flush(&mut batch, size);
     }
 }
 
@@ -956,6 +1060,7 @@ impl UIDisplay {
         let origin_px = origin;
         let origin = origin.map(|coord| coord as f32);
         text_renderer.prepare(device, queue, content, origin, size);
+        rectangle_renderer.prepare(queue, size);
         let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
 
         let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
@@ -981,7 +1086,7 @@ impl UIDisplay {
                 device,
                 queue,
                 origin,
-                pipeline: None,
+                image_bound: false,
             };
 
             let encode = profile::start();
