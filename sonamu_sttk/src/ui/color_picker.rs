@@ -37,7 +37,8 @@ enum Part {
 /// Picks a color by hue, saturation and value (each 0..=1). Placed by its top left; `height` is the square's side
 #[derive(Debug, Clone)]
 pub struct ColorPicker {
-    pub hsv: [f32; 3],
+    /// Set through `set_hue`, which keeps `square` at its hue
+    hsv: [f32; 3],
     /// The color it opened with
     pub original: Color,
     /// The part being dragged
@@ -82,7 +83,14 @@ impl ColorPicker {
 
     /// The pointer moved to `at` while pressed; whether the color changed
     pub fn drag(&mut self, [x, y]: [f32; 2], height: f32) -> bool {
-        let fraction = |offset: f32| (offset / height).clamp(0.0, 1.0);
+        // 0 for no square at all, not NaN
+        let fraction = |offset: f32| {
+            if height > 0.0 {
+                (offset / height).clamp(0.0, 1.0)
+            } else {
+                0.0
+            }
+        };
         match self.dragging {
             Some(Part::Square) => {
                 self.hsv[1] = fraction(x);
