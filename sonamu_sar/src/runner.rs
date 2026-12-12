@@ -40,8 +40,6 @@ pub struct AppletRunner {
     /// A button went down outside the bar and is still held (eg a treeview drag): the bar gets nothing until release
     held_outside_bar: bool,
 
-    // // TODO: later
-    // subsurfaces: SlotMap<TextureId, EncapsulatedLock<UIElement>>,
     pub(crate) smithay_state: SmithayState,
 
     window_size: DisplayContainerSize,
@@ -120,7 +118,6 @@ impl AppletRunner {
             bar_input: BarInput::default(),
             pointer_on_bar: false,
             held_outside_bar: false,
-            // subsurfaces: SlotMap::with_key(),
             // idk if there's a way to actually get this
             window_size: DisplayContainerSize {
                 width: 100,
@@ -196,7 +193,8 @@ impl AppletRunner {
         let msg_socket = MsgSocket::bind(msg::socket_path(&smithay_state.socket_name))
             .inspect_err(|err| eprintln!("Failed to open the message socket: {err}"))
             .ok();
-        // SAFETY: nothing else runs yet (the display, root and applet threads start below)
+        // SAFETY: the only threads yet (the settings' watcher, the battery's) read the env through std, which locks
+        // it; the display, root and applet threads start below
         unsafe {
             std::env::set_var(
                 sonamu_common::WAYLAND_DISPLAY_ENV,
@@ -241,8 +239,6 @@ impl AppletRunner {
             })
             .unwrap();
         clipboard::serve(clipboard);
-
-        dbg!("Will run event loop");
 
         event_loop
             .run(None, &mut runner, |runner| {
@@ -844,6 +840,7 @@ impl AppletRunner {
                 Vec::new()
             } else {
                 let size = [self.window_size.width, self.window_size.height];
+                let full_window = || Style::absolute([0.0, 0.0], size.map(|side| side as f32));
                 let mut layers: Vec<UITree> = self
                     .wallpaper
                     .element(size, &self.ui_handle.device, &self.ui_handle.queue)
@@ -855,27 +852,9 @@ impl AppletRunner {
                     &self.ui_handle.queue,
                 ));
                 // over the whole window; its screens leave the exclusive zones free
-                layers.push(UITree::new_container_styled(
-                    Style::absolute(
-                        [0.0, 0.0],
-                        [
-                            self.window_size.width as f32,
-                            self.window_size.height as f32,
-                        ],
-                    ),
-                    vec![root],
-                ));
+                layers.push(UITree::new_container_styled(full_window(), vec![root]));
                 // over the root, under top layers (like one): it draws itself atop each screen
-                layers.push(UITree::new_container_styled(
-                    Style::absolute(
-                        [0.0, 0.0],
-                        [
-                            self.window_size.width as f32,
-                            self.window_size.height as f32,
-                        ],
-                    ),
-                    vec![bar],
-                ));
+                layers.push(UITree::new_container_styled(full_window(), vec![bar]));
                 layers
             };
         if let (Some(surface_id), Some([x, y, width, height])) = (
@@ -907,7 +886,6 @@ impl AppletRunner {
     }
 }
 
-/// Runs the settings keybind or `keymap.set` binding for this key press, if any
 /// Replaces this process with Sonamu started again as it was (by `argv[0]`, so a rebuilt binary is picked up)
 fn restart() {
     use std::os::unix::process::CommandExt;
@@ -920,6 +898,7 @@ fn restart() {
     eprintln!("Failed to restart: {err}");
 }
 
+/// Runs the settings keybind (a shell one) or `keymap.set` binding for this key press, if any; whether there was one
 fn run_binding(event: &UIEvent) -> bool {
     let &UIEvent::Key {
         symbol,

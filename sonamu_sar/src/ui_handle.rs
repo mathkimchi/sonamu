@@ -52,7 +52,7 @@ impl UIHandle {
             },
             None => pollster::block_on(adapter.request_device(desc)),
         }
-        .unwrap()
+        .expect("the adapter gives a device")
     }
 
     /// Only timestamp queries, for the GPU timer when profiling
@@ -131,22 +131,16 @@ impl UIHandle {
             compatible_surface: None,
             force_fallback_adapter: false,
         }))
-        .unwrap();
+        .expect("a GPU adapter");
         let (device, queue) = Self::request_device(
             &adapter,
             &wgpu::DeviceDescriptor {
                 label: None,
                 required_features: Self::required_features(&adapter),
                 experimental_features: wgpu::ExperimentalFeatures::disabled(),
-                // WebGL doesn't support all of wgpu's features, so if
-                // we're building for the web we'll have to disable some.
-                required_limits: if cfg!(target_arch = "wasm32") {
-                    wgpu::Limits::downlevel_webgl2_defaults()
-                } else {
-                    wgpu::Limits::default()
-                },
+                required_limits: wgpu::Limits::default(),
                 memory_hints: wgpu::MemoryHints::default(),
-                trace: wgpu::Trace::Off, // Trace path
+                trace: wgpu::Trace::Off,
             },
         );
 
@@ -171,14 +165,15 @@ impl UIHandle {
                     run_display(is_running, tx, ui_content, gpu, &proxy_tx, notification_tx);
                 })
                 .expect("can spawn the display thread");
-
-            dbg!("Started UI thread");
         }
 
         Self {
             is_running,
             ui_content,
-            display_proxy: proxy_rx.recv().unwrap(),
+            // both displays send it before anything else that can fail, but for a window's event loop
+            display_proxy: proxy_rx
+                .recv()
+                .expect("the display thread sends its proxy (else its own panic is above)"),
 
             device,
             queue,
