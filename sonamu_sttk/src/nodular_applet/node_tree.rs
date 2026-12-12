@@ -4427,6 +4427,10 @@ mod tests {
         fn focus(&mut self, _path: &WorldTreePath) {
             let _ = self.0.send(());
         }
+
+        fn save(&self) -> Option<SavedApplet> {
+            tab(Vec::new()).main
+        }
     }
 
     fn hibernating_tab() -> NodularAppletInitializer {
@@ -4791,30 +4795,50 @@ mod tests {
                 tree.set_swipe((rng.below(3) != 0).then_some(view));
             }
             18 => tree.deactivate(id),
-            // what a holder does with a request from an applet whose node is gone
-            _ => {
-                let Some(&gone) = gone.first() else {
-                    return;
+            // a group made of the node and its descendants (here they just end)
+            19 => {
+                let path = tree.path_of(id).unwrap();
+                let focused = tree.focused_node();
+                let inside = tree.contains(id, focused);
+                let (told, _) = std::sync::mpsc::channel();
+                let wrapper = |subtree| {
+                    NodularAppletInitializer::new(move |_| {
+                        drop(subtree);
+                        Box::new(Focused(told))
+                    })
                 };
-                tree.focus(gone, rng.below(2) == 0);
-                let (parent, position) = tree.spawn_target(gone, rng.below(2) == 0);
-                assert!(
-                    tree.add_child_at(parent, position, hibernating_tab())
-                        .is_none()
-                );
-                assert!(!tree.close(gone));
-                assert!(tree.pluck(gone).is_none());
-                tree.swap_sibling(gone, 1);
-                tree.toggle_half(gone);
-                tree.toggle_collapsed(gone);
-                tree.set_inner_wl_focus(gone, None);
-                tree.replace_applet(gone, hibernating_tab());
-                tree.send_event(gone, StandardEvent::Deactivate);
-                assert!(tree.path_of(gone).is_none());
-                assert!(!tree.has_main(gone) && !tree.is_inner(gone) && !tree.holds_children(gone));
-                assert_eq!(uids(tree), before, "{}", context());
+                let new = tree.wrap(id, wrapper).unwrap();
+                assert_eq!(tree.path_of(new), Some(path), "{}", context());
+                let focus = if inside { new } else { focused };
+                assert_eq!(tree.focused_node(), focus, "{}", context());
+            }
+            _ => {
+                if let Some(&gone) = gone.first() {
+                    gone_requests(tree, rng, gone);
+                    assert_eq!(uids(tree), before, "{}", context());
+                }
             }
         }
+    }
+
+    /// What a holder does with a request from an applet whose node is gone
+    fn gone_requests(tree: &mut NodeTree, rng: &mut Rng, gone: NodeId) {
+        tree.focus(gone, rng.below(2) == 0);
+        let (parent, position) = tree.spawn_target(gone, rng.below(2) == 0);
+        assert!(
+            tree.add_child_at(parent, position, hibernating_tab())
+                .is_none()
+        );
+        assert!(!tree.close(gone));
+        assert!(tree.pluck(gone).is_none());
+        tree.swap_sibling(gone, 1);
+        tree.toggle_half(gone);
+        tree.toggle_collapsed(gone);
+        tree.set_inner_wl_focus(gone, None);
+        tree.replace_applet(gone, hibernating_tab());
+        tree.send_event(gone, StandardEvent::Deactivate);
+        assert!(tree.path_of(gone).is_none());
+        assert!(!tree.has_main(gone) && !tree.is_inner(gone) && !tree.holds_children(gone));
     }
 
     /// Random edits, as the treeview, keys, zoom-out drags, screens and history make them: the tree stays
@@ -4836,7 +4860,7 @@ mod tests {
             for _ in 0..150 {
                 let ids: Vec<NodeId> = tree.nodes.keys().collect();
                 let id = rng.pick(&ids);
-                let op = rng.below(20);
+                let op = rng.below(21);
                 log.push(format!("{op} on {:?}", tree.path_of(id).unwrap().0));
                 let context = || format!("seed {seed}: {log:#?}");
                 random_edit(&mut tree, &mut rng, op, id, &gone, &context);
