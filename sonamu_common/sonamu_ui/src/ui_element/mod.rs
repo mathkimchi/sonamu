@@ -1,6 +1,6 @@
 use crate::{
     color::Color,
-    display_units::{DisplayArea, DisplayAreaPx, DisplayContainerSize, ToPx},
+    display_units::{DisplayAreaPx, DisplayContainerSize, ToPx},
 };
 pub use smithay::reexports::winit::cursor::CursorIcon;
 use std::collections::HashMap;
@@ -20,8 +20,7 @@ pub struct RoundRect {
     pub corner_radius: f32,
     /// Eats into content
     pub border_width: f32,
-    /// I think this should be rgba?
-    /// REVIEW: confirm or deny above
+    /// RGBA, like `border_color`
     pub main_color: [f32; 4],
     pub border_color: [f32; 4],
 }
@@ -272,119 +271,6 @@ impl PrimitiveScene {
             cursor_scale: 1.0,
         }
     }
-
-    pub fn add_primitive(
-        &mut self,
-        primitive_element: UIPrimitiveElement,
-        container_area: DisplayArea,
-        screen_size: DisplayContainerSize,
-    ) {
-        self.elements.push((
-            primitive_element,
-            container_area.map_onto_px_size(screen_size),
-            None,
-        ));
-    }
-
-    /* TODO: replace with taffy layout pass (old DisplayArea-based conversion kept for reference)
-    fn add_ui_element(
-        &mut self,
-        element: UIElement,
-        container_area: DisplayArea,
-        screen_size: DisplayContainerSize,
-        subsurfaces: &impl Fn(u64) -> UIElement,
-    ) {
-        match element {
-            UIElement::Container(children) => {
-                for child_element in children {
-                    // draw the inner widget
-                    self.add_ui_element(child_element, container_area, screen_size, subsurfaces);
-                }
-            }
-            UIElement::Contained(inner_element, area) => {
-                self.add_ui_element(
-                    *inner_element,
-                    area.map_onto(container_area),
-                    screen_size,
-                    subsurfaces,
-                );
-            }
-            // FIXME: there are weird border lines
-            UIElement::Bordered(inner_element, border_color) => {
-                self.add_primitive(
-                    UIPrimitiveElement::RoundRect(RoundRect {
-                        corner_radius: 1.0,
-                        border_width: 1.0,
-                        main_color: Color::TRANSPARENT.to_rgba_f32_array(),
-                        border_color: border_color.to_rgba_f32_array(),
-                    }),
-                    container_area,
-                    screen_size,
-                );
-
-                let inner_area = DisplayArea(
-                    DisplayCoord::new(1.into(), 1.into()),
-                    DisplayCoord::new(
-                        DisplayUnits::from_mixed(-1, 1.0),
-                        DisplayUnits::from_mixed(-1, 1.0),
-                    ),
-                )
-                .map_onto(container_area);
-
-                // dbg!(&container_area);
-                // dbg!(&container_area.size());
-                // dbg!(&inner_area);
-
-                // draw the inner widget
-                self.add_ui_element(*inner_element, inner_area, screen_size, subsurfaces);
-            }
-            UIElement::Backgrounded(inner_element, bg_color) => {
-                // clear the inside of the border
-                // ^^^ no idea what I meant by this, just keeping it
-                self.add_primitive(
-                    UIPrimitiveElement::RoundRect(RoundRect {
-                        corner_radius: 0.0,
-                        border_width: 0.0,
-                        main_color: bg_color.to_rgba_f32_array(),
-                        // shouldn't matter
-                        border_color: [0.; 4],
-                    }),
-                    container_area,
-                    screen_size,
-                );
-
-                // draw the inner widget
-                self.add_ui_element(*inner_element, container_area, screen_size, subsurfaces);
-            }
-            UIElement::Text(text) => {
-                self.add_primitive(UIPrimitiveElement::Text(text), container_area, screen_size);
-            }
-            UIElement::CharGrid(char_grid) => {
-                self.add_primitive(
-                    UIPrimitiveElement::CharGrid(char_grid),
-                    container_area,
-                    screen_size,
-                );
-            }
-            UIElement::Texture(texture_view) => {
-                self.add_primitive(
-                    UIPrimitiveElement::Texture(texture_view),
-                    container_area,
-                    screen_size,
-                );
-            }
-            UIElement::Subsurface(surface_id) => {
-                self.add_ui_element(
-                    subsurfaces(surface_id),
-                    container_area,
-                    screen_size,
-                    subsurfaces,
-                );
-            }
-            UIElement::Nothing => {}
-        }
-    }
-    */
 
     /// Adds `ui_tree` into `taffy` with each node's `UIElement` and cursor as its context.
     /// A subsurface node gets an empty child standing in for its content (`SceneLayout::fill`), put in `holes`.
@@ -850,25 +736,6 @@ impl UITree {
         self.children.push(child);
     }
 
-    /// Wraps self in a full-size node with a 1px border
-    #[must_use]
-    pub fn bordered(self, border: Color) -> Self {
-        Self::new_styled(
-            UIElement::border(border),
-            Style {
-                border: Length::uniform_rect(Length::Px(1.0)),
-                ..Style::full_size()
-            },
-            vec![self],
-        )
-    }
-
-    /// Wraps self in a full-size backgrounded node
-    #[must_use]
-    pub fn fill_bg(self, bg: Color) -> Self {
-        Self::new(UIElement::Backgrounded(bg), vec![self])
-    }
-
     /// No node content, just children
     pub fn new_container(children: Vec<Self>) -> Self {
         Self::new(UIElement::Nothing, children)
@@ -877,22 +744,6 @@ impl UITree {
     /// No node content, just children
     pub fn new_container_styled(style: Style, children: Vec<Self>) -> Self {
         Self::new_styled(UIElement::Nothing, style, children)
-    }
-
-    /// Takes in a list of full-size elements and returns a combined ui element where they are equally spaced
-    /// across the horizontal axis and take full height.
-    /// TODO: take in horizontal vs vertical as input or make this into two functions
-    pub fn combine_displays(subdisplays: Vec<Self>) -> Self {
-        Self::new_container_styled(
-            Style {
-                display: Display::Grid,
-                // one equal column per subdisplay, one full-height row
-                grid_template_columns: vec![TrackSize::Fr(1.0); subdisplays.len()],
-                grid_template_rows: vec![TrackSize::Fr(1.0)],
-                ..Style::full_size()
-            },
-            subdisplays,
-        )
     }
 }
 impl From<UIElement> for UITree {
@@ -911,44 +762,6 @@ impl UIElement {
     #[must_use]
     pub const fn border(color: Color) -> Self {
         Self::Bordered { color, radius: 0.0 }
-    }
-
-    #[must_use]
-    pub const fn inner_size_of_bordered(
-        container_size: DisplayContainerSize,
-    ) -> DisplayContainerSize {
-        DisplayContainerSize {
-            // TODO: figure out all the edge cases like this
-            width: container_size.width.saturating_sub(2),
-            height: container_size.height.saturating_sub(2),
-        }
-    }
-
-    pub fn as_tree(self) -> UITree {
-        self.into()
-    }
-
-    /// Taffy equivalent of the old `Contained(DisplayArea)`:
-    /// absolutely positioned, with each side's distance from the matching side of the parent.
-    /// Size is determined by the insets.
-    ///
-    /// Ex: area `[[0.2, 0.0], [1.0, 1.0]]` is
-    /// `left: Percent(0.2), right: Percent(0.0), top: Percent(0.0), bottom: Percent(0.0)`.
-    #[must_use]
-    pub fn contained(self, inset: taffy::Rect<LengthAuto>) -> UITree {
-        UITree::leaf_styled(
-            self,
-            Style {
-                position: taffy::Position::Absolute,
-                inset,
-                ..Default::default()
-            },
-        )
-    }
-}
-impl From<Option<Self>> for UIElement {
-    fn from(value: Option<Self>) -> Self {
-        value.unwrap_or(Self::Nothing)
     }
 }
 impl From<String> for UIElement {
