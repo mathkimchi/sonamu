@@ -103,7 +103,8 @@ pub enum TreeAction<Id> {
     Open(Id),
     /// Collapse or expand it
     Toggle(Id),
-    /// `dragged` was dropped on `onto` (never itself), at `zone`
+    /// `dragged` (maybe no longer a row, if the rows changed since its press) was dropped on `onto` (never
+    /// itself), at `zone`
     Drop {
         dragged: Id,
         onto: Id,
@@ -181,21 +182,16 @@ pub enum Move {
     Sibling(isize),
 }
 
-/// The row a move from `from` (a row of `depths`) lands on; from no row, children are the top level's
+/// The row a move from `from` (a row of `depths`; none from a row past them) lands on; from no row, children are
+/// the top level's
 pub fn target(depths: &[usize], from: Option<usize>, to: Move) -> Option<usize> {
     let count = depths.len();
-    let children = || -> Box<dyn Iterator<Item = usize> + '_> {
-        match from {
-            None => Box::new((0..count).filter(|&row| depths[row] == 0)),
-            Some(from) => {
-                let depth = depths[from];
-                Box::new(
-                    (from + 1..count)
-                        .take_while(move |&row| depths[row] > depth)
-                        .filter(move |&row| depths[row] == depth + 1),
-                )
-            }
-        }
+    // rows under `from` (all, from no row) one level deeper (the top level)
+    let children = || {
+        let (start, depth) = from.map_or((0, 0), |from| (from + 1, depths[from] + 1));
+        (start..count)
+            .take_while(move |&row| depths[row] >= depth)
+            .filter(move |&row| depths[row] == depth)
     };
     let siblings = |from: usize, ahead: bool| {
         let depth = depths[from];
@@ -208,7 +204,8 @@ pub fn target(depths: &[usize], from: Option<usize>, to: Move) -> Option<usize> 
             .filter(move |&row| depths[row] == depth)
     };
     match (to, from) {
-        (_, _) if count == 0 => None,
+        (_, Some(from)) if from >= count => None,
+        (_, None) if count == 0 => None,
         (Move::Next, None) => Some(0),
         (Move::Prev, None) => Some(count - 1),
         (Move::Next, Some(from)) => Some((from + 1) % count),
@@ -312,12 +309,12 @@ impl<Id: Clone + PartialEq> TreeList<Id> {
         Rows::new(area.top).scrolled(self.scroll(count, area))
     }
 
-    /// The row at `position`, if it is on one
+    /// The row at `position`, if it is on one that is drawn (`draw`: the `shown` whole rows from the scroll)
     fn row_at(&self, count: usize, area: &TreeArea, [x, y]: [f64; 2]) -> Option<usize> {
-        let inside = (f64::from(area.left)..f64::from(area.left + area.width)).contains(&x)
-            && y < f64::from(area.top + area.height);
-        let row = self.layout(count, area).row_at(y)?;
-        (inside && row < count).then_some(row)
+        let inside = (f64::from(area.left)..f64::from(area.left + area.width)).contains(&x);
+        let layout = self.layout(count, area);
+        let row = layout.row_at(y)?;
+        (inside && row < count.min(layout.scroll + shown(area))).then_some(row)
     }
 
     pub const fn hovered(&self) -> Option<usize> {
