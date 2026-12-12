@@ -39,3 +39,6 @@ log = { workspace = true }
 default = ["winit_backend"]
 winit_backend = []
 
+[dev-dependencies]
+# a GPU for the renderer's tests
+pollster = { workspace = true }

@@ -1535,3 +1535,50 @@ fn refresh_millihertz(mode: &Mode) -> u32 {
         / (f64::from(htotal) * f64::from(vtotal) * f64::from(mode.vscan().max(1)));
     (hz * 1000.0 + 0.5) as u32
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn rect(color: f32, [left, top, right, bottom]: [i32; 4]) -> SceneElement {
+        (
+            UIPrimitiveElement::RoundRect(RoundRect {
+                corner_radius: 0.0,
+                border_width: 0.0,
+                main_color: [color, 0.0, 0.0, 1.0],
+                border_color: [0.0; 4],
+            }),
+            DisplayAreaPx::new(left, top, right, bottom),
+            None,
+        )
+    }
+
+    #[test]
+    fn damage_by_buffer_age() {
+        let shown = DisplayAreaPx::new(0, 0, 100, 100);
+        let frame = |at: i32| vec![rect(0.0, [0, 0, 100, 100]), rect(1.0, [at, 0, at + 10, 10])];
+        let mut history = History::default();
+        // nothing known: all
+        assert_eq!(history.next(frame(0), shown, 1), None);
+        // a buffer one frame old: this change
+        assert_eq!(
+            history.next(frame(20), shown, 1),
+            Some(DisplayAreaPx::new(0, 0, 30, 10))
+        );
+        // two frames old: both changes
+        assert_eq!(
+            history.next(frame(40), shown, 2),
+            Some(DisplayAreaPx::new(0, 0, 50, 10))
+        );
+        // unknown age, or older than kept: all
+        assert_eq!(history.next(frame(40), shown, 0), None);
+        assert_eq!(history.next(frame(40), shown, MAX_AGE as u8 + 1), None);
+        // unchanged: nothing
+        assert_eq!(
+            history.next(frame(40), shown, 1).map(|d| d.size().width),
+            Some(0)
+        );
+        history.forget();
+        assert_eq!(history.next(frame(40), shown, 1), None);
+    }
+}

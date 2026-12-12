@@ -1259,4 +1259,152 @@ mod tests {
         assert!(!changed_on(&old, &off, left));
         assert!(!changed_on(&old, &off, right));
     }
+
+    /// A renderer on any GPU; `None` without one (the test is skipped)
+    fn renderer() -> Option<WgpuData> {
+        let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
+        let adapter =
+            pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions::default()))
+                .ok()?;
+        let (device, queue) =
+            pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor::default())).ok()?;
+        Some(WgpuData::offscreen(
+            wgpu::TextureFormat::Rgba8UnormSrgb,
+            device,
+            queue,
+        ))
+    }
+
+    fn target(renderer: &WgpuData, [width, height]: [u32; 2]) -> wgpu::Texture {
+        renderer.device.create_texture(&wgpu::TextureDescriptor {
+            label: None,
+            size: wgpu::Extent3d {
+                width,
+                height,
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: wgpu::TextureFormat::Rgba8UnormSrgb,
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
+            view_formats: &[],
+        })
+    }
+
+    fn text(text: &str, area: [i32; 4]) -> SceneElement {
+        let [left, top, right, bottom] = area;
+        (
+            UIPrimitiveElement::Text(
+                vec![crate::text::Span::new(text, crate::color::Color::WHITE)],
+                1.0,
+            ),
+            DisplayAreaPx::new(left, top, right, bottom),
+            None,
+        )
+    }
+
+    fn bordered(area: [i32; 4], clip: Option<[i32; 4]>) -> SceneElement {
+        let [left, top, right, bottom] = area;
+        let clip = clip.map(|[left, top, right, bottom]| {
+            let area = DisplayAreaPx::new(left, top, right, bottom);
+            Clip {
+                area,
+                rounded: area,
+                radius: 6.0,
+            }
+        });
+        (
+            UIPrimitiveElement::RoundRect(RoundRect {
+                corner_radius: 8.0,
+                border_width: 3.0,
+                main_color: [0.2, 0.4, 0.6, 0.7],
+                border_color: [0.9, 0.9, 0.1, 1.0],
+            }),
+            DisplayAreaPx::new(left, top, right, bottom),
+            clip,
+        )
+    }
+
+    /// Redrawing only the damage over the old frame gives the new frame drawn whole (eg a second monitor's)
+    #[test]
+    fn partial_redraw_matches_full() {
+        let Some(mut renderer) = renderer() else {
+            eprintln!("no GPU: skipped");
+            return;
+        };
+        let size = [160, 120];
+        for origin in [[0, 0], [100, 40]] {
+            let [x, y] = origin.map(u32::cast_signed);
+            let at =
+                |[left, top, right, bottom]: [i32; 4]| [left + x, top + y, right + x, bottom + y];
+            let old = scene(vec![
+                rect(0.1, at([0, 0, 160, 120])),
+                bordered(at([10, 10, 70, 60]), None),
+                text("old text", at([10, 70, 150, 90])),
+                bordered(at([90, 10, 150, 60]), Some(at([95, 15, 140, 50]))),
+                rect(0.9, at([140, 100, 200, 160])),
+            ]);
+            let new = scene(vec![
+                rect(0.1, at([0, 0, 160, 120])),
+                // moved
+                bordered(at([20, 15, 80, 65]), None),
+                text("new text", at([10, 70, 150, 90])),
+                bordered(at([90, 10, 150, 60]), Some(at([95, 15, 140, 50]))),
+                rect(0.5, at([140, 100, 200, 160])),
+                // added
+                text("+", at([0, 100, 20, 120])),
+            ]);
+            let shown = shown_area(origin.map(|coord| coord as f32), size);
+            let damage = damage(
+                &shown_elements(&old, shown),
+                &shown_elements(&new, shown),
+                shown,
+            );
+            assert!(damage.size().width < size[0] || damage.size().height < size[1]);
+
+            let partial = target(&renderer, size);
+            UIDisplay::draw_to(&mut renderer, &partial, &old, false, origin, None);
+            let partial =
+                UIDisplay::draw_to(&mut renderer, &partial, &new, true, origin, Some(damage));
+            let whole = target(&renderer, size);
+            let whole = UIDisplay::draw_to(&mut renderer, &whole, &new, true, origin, None);
+            assert!(
+                partial.expect("copied").bgra == whole.expect("copied").bgra,
+                "at {origin:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn damage_covers_changes() {
+        let shown = shown_area([0.0, 0.0], [100, 100]);
+        let old = vec![rect(0.0, [0, 0, 100, 100]), rect(0.5, [10, 10, 20, 20])];
+        // nothing
+        assert_eq!(damage(&old, &old, shown).size().width, 0);
+        // recolored: just it
+        let mut recolored = old.clone();
+        recolored[1] = rect(1.0, [10, 10, 20, 20]);
+        assert_eq!(
+            damage(&old, &recolored, shown),
+            DisplayAreaPx::new(10, 10, 20, 20)
+        );
+        // moved: where it was and is
+        let mut moved = old.clone();
+        moved[1] = rect(0.5, [30, 30, 40, 40]);
+        assert_eq!(
+            damage(&old, &moved, shown),
+            DisplayAreaPx::new(10, 10, 40, 40)
+        );
+        // added on top, cut to the surface
+        let mut added = old.clone();
+        added.push(rect(1.0, [90, 90, 120, 120]));
+        assert_eq!(
+            damage(&old, &added, shown),
+            DisplayAreaPx::new(90, 90, 100, 100)
+        );
+        // removed from under the top one
+        let removed = vec![old[1].clone()];
+        assert_eq!(damage(&old, &removed, shown), shown);
+    }
 }
