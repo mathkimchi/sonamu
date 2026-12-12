@@ -12,4 +12,4 @@
 - Tray: a small zbus program serving `StatusNotifierItem` + `dbusmenu` in the same `dbus-run-session`.
 - Frame timings: `SONAMU_PROFILE=1` (see `sonamu_common/sonamu_ui/CLAUDE.md`), release build.
 - Real session log: `~/.local/state/sonamu.log`. Fuzz (seeded xorshift `Rng`, replayable): `root_node_applet::tests::swipes_keep_every_tab`, `node_tree::tests::random_edits_keep_the_tree`, `tree_list::tests::random_use_stays_consistent`, `layout::tests::random_layouts_never_overlap`, `settings_file::tests::format_reads_back`, `touchpad_tap::tests::random_input_keeps_buttons_paired`; raise their counts locally to hunt.
-- In-process tests (`root_node_applet::tests`) run the real tree on a calloop loop; their project store is a temp dir (`projects_path` under `cfg(test)`). Links: `closing_one_link_keeps_the_other`.
+- In-process tests (`root_node_applet::tests`, started by `start`) run the real tree on a calloop loop; their project store is a temp dir (`projects_path` under `cfg(test)`). The key capture is the process's: a test starting one holds `CAPTURE` alone. Links: `closing_one_link_keeps_the_other`.

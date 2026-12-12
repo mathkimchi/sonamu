@@ -82,13 +82,15 @@ pub struct NodeHolder {
     /// (`true`) right after it. By node, not index, as its siblings may change before the window comes.
     wl_target: Option<(NodeId, bool)>,
 
-    /// At most one at a time, since the holder's node sends one at a time
+    /// At most one at a time, since the holder's node sends one at a time. Stays if its applet never answers
+    /// (it ended while asked): the holder's node then waits for good
     pending: Option<Pending>,
     /// Plucked after the event batch: detaching a client inside its own request callback panics
     to_pluck: Option<NodeId>,
     /// Wrapped after the event batch, for the same reason
     to_wrap: Option<(NodeId, WrapInitializer)>,
-    /// Last sent with `StandardRequest::WlKeyboardFocus`
+    /// Last sent with `StandardRequest::WlKeyboardFocus`. Only changes are sent, so the holder's node keeps the
+    /// last one: the runner (`wl_target`), or a node (`inner_wl_focus`, which moves with it when plucked)
     focused_wl_surface: Option<WlSurfaceId>,
     /// A group's root was closed, so the group should give its contents back
     pub dissolve: bool,
