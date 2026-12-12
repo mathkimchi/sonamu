@@ -714,3 +714,65 @@ impl RawClientInitializer<NodeRequest> for AppletClient {
             .unwrap();
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use sonamu_ui::ui_element::UIElement;
+    use std::{
+        sync::atomic::{AtomicUsize, Ordering},
+        time::Instant,
+    };
+
+    /// Animates for good, showing the same frame, and counts its updates
+    struct Animated {
+        hook: AppletContext,
+        updates: Arc<AtomicUsize>,
+    }
+    impl StandardApplet for Animated {
+        fn handle_standard_event(&mut self, _standard_event: StandardEvent) {}
+
+        fn get_window_standard_applet(&self, _container_size: DisplayContainerSize) -> UITree {
+            UITree::leaf(UIElement::Nothing)
+        }
+
+        fn get_treeview(&self) -> WorldTree<String> {
+            WorldTree::Base(String::new())
+        }
+
+        fn update(&mut self) {
+            self.updates.fetch_add(1, Ordering::Relaxed);
+            self.hook.animate();
+        }
+    }
+
+    /// An animating applet whose frame isn't read (or is equal to the last, so brings no ack) keeps looking, a
+    /// tick at a time: it doesn't spin its loop
+    #[test]
+    fn animating_ticks() {
+        let updates = Arc::new(AtomicUsize::new(0));
+        let initializer = {
+            let updates = Arc::clone(&updates);
+            NodularAppletInitializer::new(move |hook| Box::new(Animated { hook, updates }))
+        };
+        let client = Box::new(AppletClient {
+            initializer,
+            applet_spawners: Arc::default(),
+        });
+        let event_loop = EventLoop::<()>::try_new().unwrap();
+        let handle =
+            ClientHandle::spawn_new_client(client, &event_loop.handle(), |_: NodeRequest, ()| {});
+        // its first batch
+        handle.send_event(StandardEvent::FocusChanged(true));
+        let started = Instant::now();
+        while updates.load(Ordering::Relaxed) < 5 {
+            assert!(started.elapsed() < Duration::from_secs(10), "it stopped");
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        let ticks = started.elapsed().as_millis() / ANIMATION_TICK.as_millis();
+        assert!(
+            updates.load(Ordering::Relaxed) as u128 <= ticks + 5,
+            "it spins"
+        );
+    }
+}
