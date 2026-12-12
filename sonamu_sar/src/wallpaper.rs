@@ -190,7 +190,9 @@ fn glsl_module(user: &str, source: &str) -> Result<naga::Module, String> {
                 .iter()
                 .map(|error| {
                     let start = error.meta.to_range().map_or(0, |range| range.start);
-                    let at = &user[..start.saturating_sub(PREAMBLE.len()).min(user.len())];
+                    // in the epilogue: the user's end
+                    let at =
+                        &user[..user.floor_char_boundary(start.saturating_sub(PREAMBLE.len()))];
                     let line = at.matches('\n').count() + 1;
                     let column = at.len() - at.rfind('\n').map_or(0, |newline| newline + 1) + 1;
                     format!("glsl:{line}:{column}: {}", error.kind)
@@ -389,7 +391,7 @@ impl Shader {
                 0.0,
                 0.0,
             ];
-            self.frame += 1;
+            self.frame = self.frame.wrapping_add(1);
             let bytes: Vec<u8> = globals
                 .iter()
                 .flat_map(|value| value.to_ne_bytes())
@@ -478,7 +480,9 @@ impl Wallpaper {
         // tried once per change of the file, so a broken one isn't retried (and reported) every frame
         self.watched = file.clone().map(Watched::now);
         let loaded = match (&self.setting, file) {
-            (Setting::Image(_), Some(path)) => load_image(&path).map(State::Image),
+            (Setting::Image(_), Some(path)) => {
+                load_image(&path, device.limits().max_texture_dimension_2d).map(State::Image)
+            }
             (Setting::Shader(shader), Some(path)) => {
                 Shader::new(shader, &path, device).map(|shader| State::Shader(Box::new(shader)))
             }
@@ -547,16 +551,26 @@ fn cover(image: [u32; 2], window: [f32; 2]) -> Style {
     )
 }
 
-fn load_image(path: &Path) -> Result<Image, String> {
+/// `max_side`: the GPU's largest texture's
+fn load_image(path: &Path, max_side: u32) -> Result<Image, String> {
     let image = image::ImageReader::open(path)
         .and_then(image::ImageReader::with_guessed_format)
         .map_err(|err| format!("{}: {err}", path.display()))?
         .decode()
-        .map_err(|err| format!("{}: {err}", path.display()))?
-        .to_rgba8();
+        .map_err(|err| format!("{}: {err}", path.display()))?;
+    let image = fit(image, max_side).to_rgba8();
     let (width, height) = image.dimensions();
     Image::new(width, height, image.into_raw())
         .ok_or_else(|| format!("{}: bad image", path.display()))
+}
+
+/// `image` scaled down to at most `max_side` a side (a bigger one isn't drawn), keeping its shape
+fn fit(image: image::DynamicImage, max_side: u32) -> image::DynamicImage {
+    if image.width() > max_side || image.height() > max_side {
+        image.resize(max_side, max_side, image::imageops::FilterType::Triangle)
+    } else {
+        image
+    }
 }
 
 #[cfg(test)]
