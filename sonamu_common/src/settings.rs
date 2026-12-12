@@ -29,6 +29,9 @@ use std::{
 const PROGRAM_TIMEOUT: Duration = Duration::from_secs(5);
 /// Every setting; a settings file or program only gives the ones it changes
 pub(crate) const DEFAULTS: &str = include_str!("../../assets/default_settings.json");
+/// `DEFAULTS`, parsed once
+pub(crate) static DEFAULTS_VALUE: LazyLock<serde_json::Value> =
+    LazyLock::new(|| serde_json::from_str(DEFAULTS).expect("the default settings are JSON"));
 
 /// Every field can be left out, since the defaults fill it in
 fn optional_fields(schema: &mut Schema) {
@@ -118,8 +121,10 @@ pub struct Settings {
 impl Default for Settings {
     /// Parsed once: `Palette::default` is asked for often (eg the bar's every tick)
     fn default() -> Self {
-        static DEFAULT: LazyLock<Settings> =
-            LazyLock::new(|| serde_json::from_str(DEFAULTS).expect("valid default settings"));
+        static DEFAULT: LazyLock<Settings> = LazyLock::new(|| {
+            Settings::deserialize(&*DEFAULTS_VALUE)
+                .expect("the default settings have every setting")
+        });
         DEFAULT.clone()
     }
 }
@@ -797,9 +802,12 @@ pub fn load(dir: &Path) -> Result<Loaded, LoadError> {
 
 /// `text`'s settings over the defaults
 pub(crate) fn parse(text: &str) -> Result<Loaded, LoadError> {
-    let mut value: serde_json::Value =
-        serde_json::from_str(DEFAULTS).expect("valid default settings");
-    let over: serde_json::Value = serde_json::from_str(text)?;
+    over_defaults(serde_json::from_str(text)?)
+}
+
+/// `over`'s settings over the defaults
+pub(crate) fn over_defaults(over: serde_json::Value) -> Result<Loaded, LoadError> {
+    let mut value = DEFAULTS_VALUE.clone();
     // given keybinds replace the defaults' groups, not merge with them
     if over.get("keybinds").is_some()
         && let Some(defaults) = value.as_object_mut()
@@ -952,8 +960,6 @@ pub fn load_and_watch() {
         dir,
         dirs: HashSet::new(),
         extra: HashSet::new(),
-        // suspects: HashMap::new(),
-        ignored: HashSet::new(),
     };
     watcher.sync(extra.unwrap_or_default());
     thread::spawn(move || watcher.run(&events));
@@ -961,10 +967,6 @@ pub fn load_and_watch() {
 
 /// How long changes must stop before reloading
 const SETTLE: Duration = Duration::from_millis(100);
-// /// Runs in a row a file must change during before it's taken as written by the program.
-// /// Once could be a coincidence (eg DMS writes its settings while the program reads its colors).
-// const LOOP_RUNS: u32 = 3;
-
 struct Watcher {
     watcher: notify::RecommendedWatcher,
     dir: PathBuf,
@@ -972,10 +974,6 @@ struct Watcher {
     dirs: HashSet<PathBuf>,
     /// The extra paths from the last load
     extra: HashSet<PathBuf>,
-    // /// Extra paths that changed while the program ran, by how many runs in a row
-    // suspects: HashMap<PathBuf, u32>,
-    /// Extra paths the program changes itself, which would reload forever
-    ignored: HashSet<PathBuf>,
 }
 impl Watcher {
     fn run(mut self, events: &Receiver<notify::Result<notify::Event>>) {
@@ -983,35 +981,17 @@ impl Watcher {
             if self.changed_paths(event).is_empty() {
                 continue;
             }
-            let mut pending = true;
-            while pending {
+            // Again while something changed during the load. A program that changes its own `watch` files reloads
+            // forever: telling that apart was dropped, since DMS writing its settings continuously (eg while dragging
+            // a slider) looked the same.
+            loop {
                 self.settle(events);
-                // let ran_program = is_executable(&self.dir.join("settings"));
                 if let Some(extra) = reload_from(&self.dir, true) {
                     self.sync(extra);
                 }
-                // changed while loading: reload again
-                let changed = self.settle(events);
-                // Loop detection is off: DMS writes its settings continuously (eg while dragging a slider),
-                // which looked like the program changing them. A program that changes its own `watch` files
-                // reloads forever.
-                // self.suspects.retain(|path, _| ran_program && changed.contains(path));
-                // for path in &changed {
-                //     if !ran_program || !self.extra.contains(path) {
-                //         continue;
-                //     }
-                //     let runs = self.suspects.entry(path.clone()).or_default();
-                //     *runs += 1;
-                //     if *runs >= LOOP_RUNS {
-                //         log::warn!(
-                //             "The settings program changes {}, ignoring it so settings don't reload forever",
-                //             path.display()
-                //         );
-                //         self.suspects.remove(path);
-                //         self.ignored.insert(path.clone());
-                //     }
-                // }
-                pending = changed.iter().any(|path| !self.ignored.contains(path));
+                if self.settle(events).is_empty() {
+                    break;
+                }
             }
         }
     }
@@ -1048,7 +1028,7 @@ impl Watcher {
         // `settings.json` is unused while there is a program
         path == program
             || (path == self.dir.join("settings.json") && !is_executable(&program))
-            || (self.extra.contains(path) && !self.ignored.contains(path))
+            || self.extra.contains(path)
     }
 
     fn sync(&mut self, extra: Vec<PathBuf>) {

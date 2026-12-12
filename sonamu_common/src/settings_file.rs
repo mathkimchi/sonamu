@@ -1,11 +1,10 @@
 //! Editing the user's `settings.json` (the settings editor, #107): only what differs from the defaults is kept
 
-use crate::settings::{DEFAULTS, LoadError, is_executable, parse};
+use crate::settings::{DEFAULTS_VALUE, LoadError, is_executable, over_defaults};
 use serde_json::{Map, Value};
 use std::{
     fs, io,
     path::{Path, PathBuf},
-    sync::LazyLock,
 };
 
 /// Where the settings come from
@@ -36,10 +35,6 @@ pub fn read(path: &Path) -> Result<Option<Value>, LoadError> {
         Err(err) => Err(err.into()),
     }
 }
-
-/// Every setting's default, parsed once
-static DEFAULTS_VALUE: LazyLock<Value> =
-    LazyLock::new(|| serde_json::from_str(DEFAULTS).expect("valid default settings"));
 
 /// Every setting's default
 #[must_use]
@@ -88,7 +83,7 @@ pub fn migrate(user: &mut Value) {
 
 /// Whether `user` parses as settings
 pub fn check(user: &Value) -> Result<(), LoadError> {
-    parse(&user.to_string()).map(|_| ())
+    over_defaults(user.clone()).map(|_| ())
 }
 
 /// Writes `user` to `path` (through a temporary file, so the watcher never reads half of it); `None` deletes it
