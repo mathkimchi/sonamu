@@ -120,7 +120,66 @@ fn read(power_supplies: &Path) -> Option<(u8, bool)> {
 
 #[cfg(test)]
 mod tests {
-    use super::warning;
+    use super::{read, warning};
+    use std::fs;
+
+    /// A power supply dir like sysfs'
+    fn power_supplies(name: &str, supplies: &[(&str, &[(&str, &str)])]) -> std::path::PathBuf {
+        let dir =
+            std::env::temp_dir().join(format!("sonamu-battery-{name}-{}", std::process::id()));
+        for (supply, files) in supplies {
+            fs::create_dir_all(dir.join(supply)).unwrap();
+            for (file, content) in *files {
+                fs::write(dir.join(supply).join(file), format!("{content}\n")).unwrap();
+            }
+        }
+        dir
+    }
+
+    #[test]
+    fn reads_the_system_batteries() {
+        let dir = power_supplies(
+            "system",
+            &[
+                ("AC", &[("type", "Mains")]),
+                (
+                    "BAT0",
+                    &[
+                        ("type", "Battery"),
+                        ("capacity", "40"),
+                        ("status", "Charging"),
+                    ],
+                ),
+                (
+                    "BAT1",
+                    &[
+                        ("type", "Battery"),
+                        ("capacity", "60"),
+                        ("status", "Discharging"),
+                    ],
+                ),
+            ],
+        );
+        assert_eq!(read(&dir), Some((50, true)));
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// A wireless mouse's battery is always discharging, and isn't what Sonamu runs on
+    #[test]
+    fn peripherals_batteries_dont_count() {
+        let mouse: &[(&str, &str)] = &[
+            ("type", "Battery"),
+            ("scope", "Device"),
+            ("capacity", "5"),
+            ("status", "Discharging"),
+        ];
+        let dir = power_supplies(
+            "mouse",
+            &[("AC", &[("type", "Mains")]), ("hidpp_battery_0", mouse)],
+        );
+        assert_eq!(read(&dir), None);
+        fs::remove_dir_all(dir).unwrap();
+    }
 
     #[test]
     fn warns_once_per_threshold() {
