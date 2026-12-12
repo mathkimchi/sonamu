@@ -597,4 +597,15 @@ mod tests {
         set_link(link_back, Some(x));
         assert!(inside(link_back, x));
     }
+    /// Worlds held by each other's nodes (never entered that way, but nothing here depends on it) end the search
+    #[test]
+    fn inside_ends_on_a_cycle() {
+        let [a, b] = [(); 2].map(|()| NodeUid::new());
+        let [a_world, b_world] = [9101, 9102];
+        set_world_parent(a_world, WorldParent::Node(b));
+        set_world_parent(b_world, WorldParent::Node(a));
+        enter_world(a, a_world);
+        enter_world(b, b_world);
+        assert!(!inside(a, id(0x201)));
+    }
 }
