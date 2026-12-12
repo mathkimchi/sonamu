@@ -686,16 +686,26 @@ impl NodeTree {
 
     /// The tile shows the surface in place of the applet standing in for it
     fn fill_awaiting(&mut self, id: NodeId, surface: NewWlSurface) {
-        self.wl_surfaces.insert(surface.surface_id, id);
-        let main = (self.spawn_client)(id, WlSurfaceApplet::get_boxed_initiator(surface));
+        let surface_id = surface.surface_id;
+        self.set_main(id, WlSurfaceApplet::get_boxed_initiator(surface));
+        self.wl_surfaces.insert(surface_id, id);
+        self.nodes[id].awaiting = None;
+    }
+
+    /// Runs `initializer` as the node's main, in place of the one it has (which ends); what the node knew of
+    /// that one goes with it
+    fn set_main(&mut self, id: NodeId, initializer: NodularAppletInitializer) {
+        let main = (self.spawn_client)(id, initializer);
         let node = &mut self.nodes[id];
-        node.awaiting = None;
         main.send_event(StandardEvent::NodeUid(node.uid));
         node.main = Some(main);
+        node.inner_wl_focus = None;
         // so the new applet gets its size
         node.size = None;
         node.screen_views = None;
         self.send_initial_size(id);
+        // its toplevel's destruction no longer closes the node
+        self.wl_surfaces.retain(|_, node_id| *node_id != id);
         self.damaged = true;
     }
 
@@ -707,10 +717,7 @@ impl NodeTree {
     /// Detaches the node and its descendants (already removed from its parent's children)
     fn detach_subtree(&mut self, id: NodeId) -> DetachedTree {
         let node = self.nodes.remove(id).unwrap();
-        let wl_surface = self
-            .wl_surfaces
-            .iter()
-            .find_map(|(&surface_id, &node_id)| (node_id == id).then_some(surface_id));
+        let wl_surface = self.wl_surface_of(id);
         if let Some(surface_id) = wl_surface {
             self.wl_surfaces.remove(&surface_id);
         }
@@ -726,6 +733,13 @@ impl NodeTree {
                 .map(|child| self.detach_subtree(child))
                 .collect(),
         }
+    }
+
+    /// The wl surface the node's main (a `WlSurfaceApplet`) shows
+    fn wl_surface_of(&self, id: NodeId) -> Option<WlSurfaceId> {
+        self.wl_surfaces
+            .iter()
+            .find_map(|(&surface_id, &node_id)| (node_id == id).then_some(surface_id))
     }
 
     /// A guess until `update_layout` shows it: the whole tree's size
@@ -820,14 +834,8 @@ impl NodeTree {
     pub fn pluck(&mut self, id: NodeId) -> Option<DetachedTree> {
         let parent_id = self.nodes.get(id)?.parent?;
         let index = self.child_index(parent_id, id);
-        let parent = &mut self.nodes[parent_id];
-        parent.children.remove(index);
-        parent.focus = match parent.focus {
-            FocusIndex::Child(focused) if focused == index => FocusIndex::Here,
-            FocusIndex::Child(focused) if focused > index => FocusIndex::Child(focused - 1),
-            focus => focus,
-        };
-        if matches!(parent.focus, FocusIndex::Here) {
+        self.splice_child(parent_id, index, &[]);
+        if matches!(self.nodes[parent_id].focus, FocusIndex::Here) {
             self.selected(parent_id);
         }
         self.damaged = true;
@@ -835,6 +843,22 @@ impl NodeTree {
             self.view_root = parent_id;
         }
         Some(self.detach_subtree(id))
+    }
+
+    /// Puts `replacement` where the parent's child at `index` is (none: just takes it out). Focus stays on its
+    /// node, or goes to the parent if it was under that child.
+    fn splice_child(&mut self, parent: NodeId, index: usize, replacement: &[NodeId]) {
+        let parent = &mut self.nodes[parent];
+        parent
+            .children
+            .splice(index..=index, replacement.iter().copied());
+        parent.focus = match parent.focus {
+            FocusIndex::Child(focused) if focused == index => FocusIndex::Here,
+            FocusIndex::Child(focused) if focused > index => {
+                FocusIndex::Child(focused + replacement.len() - 1)
+            }
+            focus => focus,
+        };
     }
 
     /// Whether `descendant` is `ancestor` or below it
@@ -887,13 +911,7 @@ impl NodeTree {
     fn move_node(&mut self, id: NodeId, target: NodeId, side: ZoomSide) {
         let old_parent = self.nodes[id].parent.expect("not the root");
         let old_index = self.child_index(old_parent, id);
-        let old = &mut self.nodes[old_parent];
-        old.children.remove(old_index);
-        old.focus = match old.focus {
-            FocusIndex::Child(focused) if focused == old_index => FocusIndex::Here,
-            FocusIndex::Child(focused) if focused > old_index => FocusIndex::Child(focused - 1),
-            focus => focus,
-        };
+        self.splice_child(old_parent, old_index, &[]);
         let (parent, index) = if side == ZoomSide::Below {
             let index = self
                 .remembered_child(target)
@@ -1180,14 +1198,8 @@ impl NodeTree {
             return;
         };
         let stand_in = match treeview.saved {
-            Some(SavedApplet::Wl(_))
-                if !self.wl_surfaces.values().any(|&node_id| node_id == id) =>
-            {
-                return;
-            }
+            Some(SavedApplet::Wl(_)) if self.wl_surface_of(id).is_none() => return,
             Some(saved @ SavedApplet::Wl(_)) => {
-                // its toplevel's destruction no longer closes the node
-                self.wl_surfaces.retain(|_, node_id| *node_id != id);
                 // a wl tile asks its client, without asking its node to close
                 self.send_event(
                     id,
@@ -1205,22 +1217,13 @@ impl NodeTree {
             }
             None => return,
         };
-        let main = (self.spawn_client)(id, session::hibernate(stand_in.clone()));
-        let node = &mut self.nodes[id];
-        main.send_event(StandardEvent::NodeUid(node.uid));
-        node.main = Some(main);
-        node.hibernated = Some(stand_in);
-        node.inner_wl_focus = None;
-        // so the new applet gets its size
-        node.size = None;
-        node.screen_views = None;
-        self.send_initial_size(id);
+        self.set_main(id, session::hibernate(stand_in.clone()));
+        self.nodes[id].hibernated = Some(stand_in);
         if self.focused_node() == id
             && let Some(parent) = self.nodes[id].parent
         {
             self.focus(parent, false);
         }
-        self.damaged = true;
     }
 
     /// Stops what every node's applet holds, before the tree is dropped (its holder is deactivated)
@@ -1230,7 +1233,7 @@ impl NodeTree {
             if let Some(main) = &node.main
                 && node.hibernated.is_none()
             {
-                main.send_event(if self.wl_surfaces.values().any(|&node_id| node_id == id) {
+                main.send_event(if self.wl_surface_of(id).is_some() {
                     StandardEvent::CloseRequest {
                         with_children: false,
                     }
@@ -1573,8 +1576,7 @@ impl NodeTree {
             .is_some_and(|main| main.get_treeview().holds_children)
     }
 
-    /// Its main frames what it shows itself (see `StandardApplet::frames_itself`)
-    /// Its window on `screen` frames itself
+    /// Its main frames what it shows on `screen` itself (see `StandardApplet::frames_itself`)
     fn frames_itself(&self, id: NodeId, screen: usize) -> bool {
         self.nodes[id].main.as_ref().is_some_and(|main| {
             let treeview = main.get_treeview();
@@ -1642,7 +1644,7 @@ impl NodeTree {
     /// eg the help), for commands
     pub fn applet_type(&self, id: NodeId) -> String {
         let node = &self.nodes[id];
-        if self.wl_surfaces.values().any(|&node_id| node_id == id) {
+        if self.wl_surface_of(id).is_some() {
             return "wl_surface".to_string();
         }
         let Some(main) = &node.main else {
@@ -1735,20 +1737,13 @@ impl NodeTree {
         initializer: NodularAppletInitializer,
         awaiting: Option<AwaitedWl>,
     ) {
-        let main = (self.spawn_client)(id, initializer);
+        self.set_main(id, initializer);
         let node = &mut self.nodes[id];
-        main.send_event(StandardEvent::NodeUid(node.uid));
-        node.main = Some(main);
         node.awaiting = awaiting;
         // what it saved is replaced too
         node.hibernated = None;
-        // so the new applet gets its size
-        node.size = None;
-        node.screen_views = None;
-        self.send_initial_size(id);
         // before what's sent next (eg the focus that woke it), so that goes to the right screen
         self.send_screen_views();
-        self.damaged = true;
     }
 
     /// Hides or shows the inner tree of the node's main in the treeview, if it has one
@@ -1850,7 +1845,7 @@ impl NodeTree {
         let node = &self.nodes[id];
         let parent = node.parent.unwrap();
         let siblings = &self.nodes[parent].children;
-        let index = siblings.iter().position(|&child| child == id).unwrap();
+        let index = self.child_index(parent, id);
         let ancestors =
             std::iter::successors(Some(parent), |&ancestor| self.nodes[ancestor].parent)
                 .map(|ancestor| self.nodes[ancestor].uid)
@@ -1999,29 +1994,15 @@ impl NodeTree {
             self.view_root = parent_id;
         }
         self.record_closed(id);
+        let index = self.child_index(parent_id, id);
         let closed = self.nodes.remove(id).unwrap();
         unregister(closed.uid);
         sonamu_script::emit("close", vec![Value::Node(closed.uid)]);
         for &orphan in &closed.children {
             self.nodes[orphan].parent = Some(parent_id);
         }
-        let parent = &mut self.nodes[parent_id];
-        let index = parent
-            .children
-            .iter()
-            .position(|&child| child == id)
-            .unwrap();
-        parent
-            .children
-            .splice(index..=index, closed.children.iter().copied());
-        parent.focus = match parent.focus {
-            FocusIndex::Child(focused) if focused == index => FocusIndex::Here,
-            FocusIndex::Child(focused) if focused > index => {
-                FocusIndex::Child(focused + closed.children.len() - 1)
-            }
-            focus => focus,
-        };
-        if matches!(parent.focus, FocusIndex::Here) {
+        self.splice_child(parent_id, index, &closed.children);
+        if matches!(self.nodes[parent_id].focus, FocusIndex::Here) {
             self.selected(parent_id);
         }
 
@@ -2041,10 +2022,7 @@ impl NodeTree {
 
     pub fn focused_wl_surface(&self) -> Option<WlSurfaceId> {
         let id = self.focused_node();
-        self.wl_surfaces
-            .iter()
-            .find_map(|(&surface_id, &node_id)| (node_id == id).then_some(surface_id))
-            .or(self.nodes[id].inner_wl_focus)
+        self.wl_surface_of(id).or(self.nodes[id].inner_wl_focus)
     }
 
     pub fn handle_event(&mut self, event: StandardEvent) {
@@ -3209,10 +3187,7 @@ impl NodeTree {
     /// Where 4 fingers down (Alt+Enter) go from the focus, as a path of this tree: the zoom-out view's center
     /// if focus is at a node without a main, else as far into the focused main as it says (its `zoom_focus`)
     pub fn zoom_target(&self) -> Option<WorldTreePath> {
-        let world_path = |id| {
-            let path = self.path_of(id)?;
-            Some(WorldTreePath(path.0.into_iter().map(Step::Child).collect()))
-        };
+        let world_path = |id| Some(WorldTreePath::from_tree_path(&self.path_of(id)?));
         let focused = self.focused_node();
         let Some(main) = &self.nodes[focused].main else {
             return world_path(self.zoom_center()?);
@@ -4044,56 +4019,39 @@ impl NodeTree {
 
     /// The screen's view root's subtree; its root is at `view_root_path`
     pub fn get_view_treeview(&self, screen: usize) -> WorldTree<String> {
-        self.get_treeview_of(self.screen_view_root(screen))
+        WorldTree::World(Box::new(
+            self.get_treeview_of(self.screen_view_root(screen)),
+        ))
     }
 
     pub fn get_treeview(&self) -> WorldTree<String> {
-        self.get_treeview_of(self.root)
+        WorldTree::World(Box::new(self.get_treeview_of(self.root)))
     }
 
-    fn get_treeview_of(&self, id: NodeId) -> WorldTree<String> {
+    /// The node's row (its main's treeview) over its children's, unless collapsed
+    fn get_treeview_of(&self, id: NodeId) -> RecursiveTreeNode<WorldTree<String>> {
         let node = &self.nodes[id];
-        let mut raw_treeview = RecursiveTreeNode::from_value(self.applet_treeview(id));
-        if node.collapsed {
-            return WorldTree::World(Box::new(raw_treeview));
-        }
-
-        for &child in &node.children {
-            match self.get_treeview_of(child) {
-                WorldTree::World(recursive_tree_node) => {
-                    raw_treeview.push_child_node(*recursive_tree_node);
-                }
-                child_treeview => {
-                    // REVIEW: should this ever even happen?
-                    raw_treeview.push_child_node(RecursiveTreeNode::from_value(child_treeview));
-                }
+        let mut treeview = RecursiveTreeNode::from_value(self.applet_treeview(id));
+        if !node.collapsed {
+            for &child in &node.children {
+                treeview.push_child_node(self.get_treeview_of(child));
             }
         }
-
-        WorldTree::World(Box::new(raw_treeview))
+        treeview
     }
 
+    /// Down the focused children, then the focus inside the focused node's main
     pub fn get_focus_path(&self) -> WorldTreePath {
-        self.get_focus_path_of(self.root)
-    }
-
-    fn get_focus_path_of(&self, id: NodeId) -> WorldTreePath {
-        let node = &self.nodes[id];
-        match node.focus {
-            // this node, then the focus inside its main's inner tree
-            FocusIndex::Here => {
-                let mut path = WorldTreePath::root();
-                if let Some(main) = &node.main {
-                    path.push_inner(&main.get_treeview().focus);
-                }
-                path
-            }
-            FocusIndex::Child(child_index) => {
-                let mut path = self.get_focus_path_of(node.children[child_index]);
-                path.0.insert(0, Step::Child(child_index));
-                path
-            }
+        let mut path = WorldTreePath::root();
+        let mut id = self.root;
+        while let FocusIndex::Child(index) = self.nodes[id].focus {
+            path.0.push(Step::Child(index));
+            id = self.nodes[id].children[index];
         }
+        if let Some(main) = &self.nodes[id].main {
+            path.push_inner(&main.get_treeview().focus);
+        }
+        path
     }
 }
 
@@ -4185,192 +4143,6 @@ fn icon(saved: Option<&SavedApplet>) -> Option<String> {
 fn has_inner_elements(treeview: &WorldTree<String>) -> bool {
     matches!(treeview, WorldTree::World(node) if node.safe_get(&TreeNodePath(vec![0])).is_some())
 }
-
-/*
-// /// Has a list of inner applets and displays them in vertical or horizontal division.
-// pub struct DividedApplet {
-//     shared_resource: Arc<MultiAppletHolder>,
-// }
-// impl DividedApplet {
-//     fn new(
-//         inner_initiator: impl FnOnce(Box<dyn NodularRunnerHook>) -> Box<dyn NodularApplet>,
-//         // hook: Box<dyn NodularRunnerHook>,
-//         hook: Box<dyn NodularRunnerHook>,
-//     ) -> Self {
-//         let s = Self {
-//             shared_resource: Arc::new(MultiAppletHolder::new(hook)),
-//         };
-
-//         MultiAppletHolder::add_child(Arc::downgrade(&s.shared_resource), inner_initiator);
-
-//         s
-//     }
-
-//     /// Partial application
-//     pub fn get_initializer(
-//         inner_initializer: impl FnOnce(Box<dyn NodularRunnerHook>) -> Box<dyn NodularApplet>,
-//     ) -> impl FnOnce(Box<dyn NodularRunnerHook>) -> Self {
-//         move |hook: Box<dyn NodularRunnerHook>| Self::new(inner_initializer, hook)
-//     }
-
-//     /// Takes in a list of full-size elements and returns a combined ui element where they are equally spaced
-//     /// across the horizontal axis and take full height.
-//     fn combine_displays(subdisplays: Vec<UIElement>) -> UIElement {
-//         // proportional units so widths out of 1
-//         let widths = 1. / subdisplays.len() as f32;
-//         UIElement::Container(
-//             subdisplays
-//                 .into_iter()
-//                 .enumerate()
-//                 .map(|(i, subdisplay)| {
-//                     subdisplay
-//                         .bordered(Color::LIGHT_GREEN)
-//                         .contain(DisplayArea::new(
-//                             (widths * (i as f32), 0.),
-//                             (DisplayUnits::from_mixed(-1, widths * ((i + 1) as f32)), 1.),
-//                         ))
-//                 })
-//                 .collect(),
-//         )
-//     }
-
-//     fn get_display(&self) -> UIElement {
-//         let mut applet_displays = Vec::new();
-
-//         for applet in self.shared_resource.applets.read().unwrap().iter() {
-//             applet_displays.push(applet.get_window());
-//         }
-
-//         Self::combine_displays(applet_displays)
-//     }
-// }
-// impl BasicApplet for DividedApplet {
-//     fn handle_ui_event(&mut self, ui_event: UIEvent) {
-//         if let UIEvent::KeyPress(
-//             key,
-//             KeyModifiers {
-//                 ctrl: true,
-//                 alt: false,
-//                 shift: false,
-//                 caps_lock: false,
-//                 logo: false,
-//             },
-//         ) = &ui_event
-//             && key.to_char() == Some('\t')
-//         {
-//             self.shared_resource.applets.read().unwrap()[self
-//                 .shared_resource
-//                 .focus_index
-//                 .load(std::sync::atomic::Ordering::Relaxed)]
-//             .immut_handle_nodular_event(NodularEvent::Focused(false));
-
-//             self.shared_resource
-//                 .focus_index
-//                 .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-//             self.shared_resource.focus_index.fetch_min(
-//                 self.shared_resource.applets.read().unwrap().len() - 1,
-//                 std::sync::atomic::Ordering::Relaxed,
-//             );
-
-//             self.shared_resource.applets.read().unwrap()[self
-//                 .shared_resource
-//                 .focus_index
-//                 .load(std::sync::atomic::Ordering::Relaxed)]
-//             .immut_handle_nodular_event(NodularEvent::Focused(true));
-
-//             return;
-//         }
-
-//         if let UIEvent::KeyPress(
-//             key,
-//             KeyModifiers {
-//                 ctrl: true,
-//                 alt: false,
-//                 shift: true,
-//                 caps_lock: false,
-//                 logo: false,
-//             },
-//         ) = &ui_event
-//             && key.raw_code == 15
-//         {
-//             // Ctrl+Shift+Tab
-//             self.shared_resource.applets.read().unwrap()[self
-//                 .shared_resource
-//                 .focus_index
-//                 .load(std::sync::atomic::Ordering::Relaxed)]
-//             .immut_handle_nodular_event(NodularEvent::Focused(false));
-
-//             self.shared_resource
-//                 .focus_index
-//                 .fetch_sub(1, std::sync::atomic::Ordering::Relaxed);
-//             self.shared_resource.focus_index.fetch_min(
-//                 self.shared_resource.applets.read().unwrap().len() - 1,
-//                 std::sync::atomic::Ordering::Relaxed,
-//             );
-
-//             self.shared_resource.applets.read().unwrap()[self
-//                 .shared_resource
-//                 .focus_index
-//                 .load(std::sync::atomic::Ordering::Relaxed)]
-//             .immut_handle_nodular_event(NodularEvent::Focused(true));
-//             return;
-//         }
-
-//         let applet_holder = self.shared_resource.applets.read().unwrap()[self
-//             .shared_resource
-//             .focus_index
-//             .load(std::sync::atomic::Ordering::Relaxed)]
-//         .clone();
-//         applet_holder.immut_handle_ui_event(ui_event);
-//     }
-
-//     fn get_window(&self) -> UIElement {
-//         // TODO: return cached if damaged is already false?
-//         self.shared_resource
-//             .window_damaged
-//             .store(false, std::sync::atomic::Ordering::Relaxed);
-
-//         self.get_display()
-//     }
-// }
-// impl NodularApplet for DividedApplet {
-//     fn handle_nodular_event(&mut self, nodular_event: NodularEvent) {
-//         match nodular_event {
-//             NodularEvent::Highlighted(_) => todo!(),
-//             NodularEvent::Focused(state) => {
-//                 self.shared_resource.applets.read().unwrap()[self
-//                     .shared_resource
-//                     .focus_index
-//                     .load(std::sync::atomic::Ordering::Relaxed)]
-//                 .immut_handle_nodular_event(NodularEvent::Focused(state));
-//             }
-//         }
-//     }
-
-//     fn get_treeview(&self) -> RootedTree<String> {
-//         self.shared_resource
-//             .treeview_damaged
-//             .store(false, std::sync::atomic::Ordering::Relaxed);
-
-//         // RootedTree::
-//         todo!()
-//     }
-// }
-
-*/
-
-// /// Ideally, this would've been a function,
-// /// but I couldn't get the types working.
-// macro_rules! get_focused_applet {
-//     ($s:expr, $f:literal) => {
-//         match $s.shared_resource.focus_index.get() {
-//             FocusIndex::Focusing | FocusIndex::Inner => ($f)($s.main_applet),
-//             FocusIndex::Child(child_index) => {
-//                 ($f)($s.shared_resource.children.read().unwrap()[child_index])
-//             }
-//         }
-//     };
-// }
 
 /// What the client shows on `screen`: its window for it, if it has one per screen (`Treeview::screen_windows`)
 fn screen_surface(main: &ClientHandle, screen: usize) -> UITree {
