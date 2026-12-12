@@ -1499,47 +1499,60 @@ fn global_names(lua: &Lua) -> Vec<String> {
     names
 }
 
+/// Tables nested deeper can't be passed: one holding itself would never end
+const MAX_TABLE_DEPTH: usize = 64;
+
 fn from_lua(value: &LuaValue) -> mlua::Result<Value> {
-    Ok(match value {
-        LuaValue::Nil => Value::Nil,
-        LuaValue::Boolean(value) => Value::Bool(*value),
-        LuaValue::Integer(value) => Value::Number(*value as f64),
-        LuaValue::Number(value) => Value::Number(*value),
-        LuaValue::String(value) => Value::String(value.to_str()?.to_string()),
-        LuaValue::UserData(data) => Value::Node(data.borrow::<Node>()?.0),
-        // a sequence (or empty): a list; else string keys
-        LuaValue::Table(table)
-            if table.pairs::<LuaValue, LuaValue>().count() == table.raw_len() =>
-        {
-            Value::List(
-                table
-                    .sequence_values::<LuaValue>()
-                    .map(|value| from_lua(&value?))
-                    .collect::<mlua::Result<_>>()?,
-            )
-        }
-        LuaValue::Table(table) => Value::Map(
+    from_lua_nested(value, MAX_TABLE_DEPTH)
+}
+
+/// `from_lua` for a value that may hold tables `depth` deep
+fn from_lua_nested(value: &LuaValue, depth: usize) -> mlua::Result<Value> {
+    let LuaValue::Table(table) = value else {
+        return Ok(match value {
+            LuaValue::Nil => Value::Nil,
+            LuaValue::Boolean(value) => Value::Bool(*value),
+            LuaValue::Integer(value) => Value::Number(*value as f64),
+            LuaValue::Number(value) => Value::Number(*value),
+            LuaValue::String(value) => Value::String(value.to_str()?.to_string()),
+            LuaValue::UserData(data) => Value::Node(data.borrow::<Node>()?.0),
+            other => {
+                return Err(mlua::Error::runtime(format!(
+                    "can't pass a {}",
+                    other.type_name()
+                )));
+            }
+        });
+    };
+    let depth = depth.checked_sub(1).ok_or_else(|| {
+        mlua::Error::runtime(format!(
+            "can't pass tables nested over {MAX_TABLE_DEPTH} deep (eg one holding itself)"
+        ))
+    })?;
+    // a sequence (or empty): a list; else string keys
+    if table.pairs::<LuaValue, LuaValue>().count() == table.raw_len() {
+        return Ok(Value::List(
             table
-                .pairs::<LuaValue, LuaValue>()
-                .map(|pair| {
-                    let (key, value) = pair?;
-                    let LuaValue::String(key) = key else {
-                        return Err(mlua::Error::runtime(format!(
-                            "can't pass a table with a {} key (only a list or string keys)",
-                            key.type_name()
-                        )));
-                    };
-                    Ok((key.to_str()?.to_string(), from_lua(&value)?))
-                })
+                .sequence_values::<LuaValue>()
+                .map(|value| from_lua_nested(&value?, depth))
                 .collect::<mlua::Result<_>>()?,
-        ),
-        other => {
-            return Err(mlua::Error::runtime(format!(
-                "can't pass a {}",
-                other.type_name()
-            )));
-        }
-    })
+        ));
+    }
+    Ok(Value::Map(
+        table
+            .pairs::<LuaValue, LuaValue>()
+            .map(|pair| {
+                let (key, value) = pair?;
+                let LuaValue::String(key) = key else {
+                    return Err(mlua::Error::runtime(format!(
+                        "can't pass a table with a {} key (only a list or string keys)",
+                        key.type_name()
+                    )));
+                };
+                Ok((key.to_str()?.to_string(), from_lua_nested(&value, depth)?))
+            })
+            .collect::<mlua::Result<_>>()?,
+    ))
 }
 
 /// A returned value; what commands can't take is shown as text
