@@ -577,9 +577,26 @@ fn to_url(typed: &str) -> String {
         typed.to_owned()
     } else if typed.starts_with('/') {
         format!("file://{typed}")
-    } else {
+    } else if !typed.contains(char::is_whitespace)
+        && (typed.contains(['.', ':']) || typed.starts_with("localhost"))
+    {
         format!("https://{typed}")
+    } else {
+        format!("https://www.google.com/search?q={}", query_encoded(typed))
     }
+}
+
+/// Percent-encodes all but unreserved chars, spaces as `+`
+fn query_encoded(text: &str) -> String {
+    text.bytes()
+        .map(|byte| match byte {
+            b'a'..=b'z' | b'A'..=b'Z' | b'0'..=b'9' | b'-' | b'.' | b'_' | b'~' => {
+                (byte as char).to_string()
+            }
+            b' ' => "+".to_owned(),
+            _ => format!("%{byte:02X}"),
+        })
+        .collect()
 }
 
 #[cfg(test)]

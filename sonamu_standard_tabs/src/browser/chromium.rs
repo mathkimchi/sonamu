@@ -243,6 +243,8 @@ impl Browser {
         let mut command = chromium_command();
         command.args([
             "--remote-debugging-pipe",
+            // The pipe sets `navigator.webdriver`, so Google refuses sign-in ("may not be secure")
+            "--disable-blink-features=AutomationControlled",
             "--no-first-run",
             "--no-default-browser-check",
             &format!("--app={}", marker_url(marker)),
