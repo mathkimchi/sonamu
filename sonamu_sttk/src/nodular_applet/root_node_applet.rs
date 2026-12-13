@@ -2304,7 +2304,11 @@ fn buffer_line(
         ui::rect(ui::raised_bg(palette), [0.0, 0.0], [width, height]),
     ];
     if !shown.is_empty() {
-        children.push(grid.element().into());
+        // its own rows only: unsized, it'd stretch over the prompt row too
+        children.push(UITree::leaf_styled(
+            grid.element(),
+            Style::absolute([0.0, 0.0], [width, output]),
+        ));
     }
     children.extend(field.map(|field| {
         let text = bar_rows.text(field, ui::PAD, width - ui::PAD);
