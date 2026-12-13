@@ -3,7 +3,7 @@
 
 mod chromium;
 
-use chromium::{Listener, Page, PageEvent};
+use chromium::{History, Listener, Page, PageEvent};
 use sonamu_common::{
     command::{self, CommandResult, Signature, Value},
     sap::{
@@ -105,6 +105,8 @@ pub struct BrowserApplet {
     sender: Sender<PageEvent>,
     surface: Option<Surface>,
     url: String,
+    /// Its page's back/forward list, saved
+    history: History,
     title: String,
     loading: bool,
     /// Typing in the url bar: the keys come here, not to the page
@@ -117,8 +119,8 @@ pub struct BrowserApplet {
 }
 
 impl BrowserApplet {
-    /// `url`: opened at once; none: the url bar takes the keys
-    fn new(url: Option<String>, hook: AppletContext) -> Self {
+    /// `history`: opened at once; none: the url bar takes the keys
+    fn new(history: Option<History>, hook: AppletContext) -> Self {
         let (sender, events) = channel();
         let mut applet = Self {
             hook,
@@ -127,6 +129,7 @@ impl BrowserApplet {
             sender,
             surface: None,
             url: String::new(),
+            history: History::of(String::new()),
             title: String::new(),
             loading: false,
             editing: None,
@@ -135,8 +138,8 @@ impl BrowserApplet {
             size: DisplayContainerSize::new(0, 0),
             palette: Palette::default(),
         };
-        match url {
-            Some(url) => applet.navigate(&url),
+        match history {
+            Some(history) => applet.open(history),
             None => applet.set_editing(true),
         }
         applet
@@ -147,9 +150,9 @@ impl BrowserApplet {
         struct Spawner;
         impl AppletSpawnerTrait for Spawner {
             fn create_initializer(&self, args: &[&str]) -> Option<NodularAppletInitializer> {
-                let url = args.first().map(|url| (*url).to_owned());
+                let history = parse_args(args);
                 Some(NodularAppletInitializer::new(move |hook| {
-                    Box::new(BrowserApplet::new(url, hook))
+                    Box::new(BrowserApplet::new(history, hook))
                 }))
             }
 
@@ -170,22 +173,32 @@ impl BrowserApplet {
         if url.is_empty() {
             return;
         }
-        self.url.clone_from(&url);
-        if let Some(page) = &self.page {
-            page.navigate(url);
-        } else {
-            let listener = Listener {
-                events: self.sender.clone(),
-                waker: self.hook.waker(),
-            };
-            match Page::open(url, listener) {
-                Ok(page) => {
-                    self.page = Some(page);
-                    self.error = None;
-                }
-                Err(err) => self.error = Some(format!("Can't start Chromium: {err}")),
+        match &self.page {
+            Some(page) => {
+                self.url.clone_from(&url);
+                page.navigate(url);
+                self.hook.damage_treeview();
+                self.hook.damage_window();
             }
+            None => self.open(History::of(url)),
         }
+    }
+
+    /// Opens its page at `history`'s url, with its back/forward list
+    fn open(&mut self, history: History) {
+        let listener = Listener {
+            events: self.sender.clone(),
+            waker: self.hook.waker(),
+        };
+        match Page::open(&history, listener) {
+            Ok(page) => {
+                self.page = Some(page);
+                self.error = None;
+            }
+            Err(err) => self.error = Some(format!("Can't start Chromium: {err}")),
+        }
+        history.url().clone_into(&mut self.url);
+        self.history = history;
         self.hook.damage_treeview();
         self.hook.damage_window();
     }
@@ -433,6 +446,10 @@ impl StandardApplet for BrowserApplet {
                     self.url = url;
                     self.hook.damage_treeview();
                 }
+                PageEvent::History(history) => {
+                    self.history = history;
+                    self.hook.damage_treeview();
+                }
                 PageEvent::Loading(loading) => self.loading = loading,
                 // a new tab is a new page beside this one
                 PageEvent::OpenPage(url) => {
@@ -495,17 +512,36 @@ impl StandardApplet for BrowserApplet {
         WorldTree::Base(label)
     }
 
-    /// Its url, opened again on restore
+    /// Its url and back/forward list, opened again on restore (`parse_args`)
     fn save(&self) -> Option<SavedApplet> {
+        let mut args = Vec::new();
+        if !self.url.is_empty() {
+            args.push(self.url.clone());
+            // a url typed but not gone to yet isn't the history's
+            if self.history.urls.len() > 1 && self.history.url() == self.url {
+                args.push(self.history.current.to_string());
+                args.extend(self.history.urls.iter().cloned());
+            }
+        }
         Some(SavedApplet::Spawner {
             name: BROWSER_SPAWNER.to_owned(),
-            args: (!self.url.is_empty())
-                .then(|| self.url.clone())
-                .into_iter()
-                .collect(),
+            args,
             inner: None,
         })
     }
+}
+
+/// `[url [current urls...]]`: the url, then its back/forward list and the index of the url in it
+fn parse_args(args: &[&str]) -> Option<History> {
+    let (url, rest) = args.split_first()?;
+    let history = rest.split_first().and_then(|(current, urls)| {
+        let history = History {
+            urls: urls.iter().map(|url| (*url).to_owned()).collect(),
+            current: current.parse().ok()?,
+        };
+        (history.urls.get(history.current).map(String::as_str) == Some(url)).then_some(history)
+    });
+    history.or_else(|| Some(History::of(to_url(url))).filter(|history| !history.url().is_empty()))
 }
 
 /// A url bar button's width: an icon (2 columns) and room around it

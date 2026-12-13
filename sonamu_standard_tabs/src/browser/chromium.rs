@@ -1,12 +1,12 @@
 //! Sonamu's own Chromium (#163): one process with its own profile, driven over the DevTools protocol on a pipe
 //! (`--remote-debugging-pipe`: fds 3 and 4, messages JSON ended by a NUL). Each page is an app window (`--app`: no
 //! tab strip or toolbar), opened at a marker url (`data:,sonamu-<pid>-<n>`) so its app id names it for good
-//! (`app_id`), then sent to its url.
+//! (`app_id`), then sent to its url, or its history rebuilt (`Restore`).
 
 use serde_json::{Value, json};
 use sonamu_sttk::{nodular_applet::AppletWaker, session, standard_keybinds};
 use std::{
-    collections::HashMap,
+    collections::{HashMap, VecDeque},
     io::{self, BufRead, BufReader, PipeWriter, Write},
     os::{fd::AsRawFd, unix::process::CommandExt},
     path::PathBuf,
@@ -23,10 +23,33 @@ use std::{
 pub enum PageEvent {
     /// Its url changed (its title comes as its window's, which Chromium keeps current; the protocol doesn't)
     Url(String),
+    /// Its back/forward list, after its url changed
+    History(History),
     Loading(bool),
     /// It opened a link in a new window without a way back to it (eg `target=_blank`): that window is closed, and
     /// this url should open in a new page
     OpenPage(String),
+}
+
+/// A page's back/forward list
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct History {
+    pub urls: Vec<String>,
+    /// Index of the url it's at
+    pub current: usize,
+}
+impl History {
+    /// Just `url`
+    pub fn of(url: String) -> Self {
+        Self {
+            urls: vec![url],
+            current: 0,
+        }
+    }
+
+    pub fn url(&self) -> &str {
+        &self.urls[self.current]
+    }
 }
 
 /// Where a page's events go: sent, then the applet woken
@@ -48,8 +71,8 @@ pub struct Page {
     browser: Arc<Browser>,
 }
 impl Page {
-    /// In a new app window, starting Chromium if it isn't running
-    pub fn open(url: String, listener: Listener) -> io::Result<Self> {
+    /// In a new app window with `history` (rebuilt: `Restore`), starting Chromium if it isn't running
+    pub fn open(history: &History, listener: Listener) -> io::Result<Self> {
         static NEXT: AtomicU64 = AtomicU64::new(0);
         let marker = format!(
             "sonamu-{}-{}",
@@ -60,7 +83,7 @@ impl Page {
             listener,
             target: None,
             session: None,
-            url: Some(url),
+            restore: Restore::new(history),
             fresh: true,
         };
         let mut running = lock(&BROWSER);
@@ -96,10 +119,15 @@ impl Page {
         };
         match &entry.session {
             Some(session) => {
+                // it stops rebuilding its history
+                if entry.restore.take().is_some_and(|restore| restore.faking) {
+                    self.browser
+                        .send("Fetch.disable", &json!({}), Some(session));
+                }
                 self.browser
                     .send("Page.navigate", &json!({ "url": url }), Some(session));
             }
-            None => entry.url = Some(url),
+            None => entry.restore = Restore::new(&History::of(url)),
         }
     }
 
@@ -186,6 +214,8 @@ enum Waiting {
     Attach(String),
     /// `Page.getNavigationHistory`: the entry this far from the current one is gone to
     Go(i64),
+    /// `Page.getNavigationHistory`: told to its page (by session)
+    History,
 }
 
 struct Entry {
@@ -193,8 +223,8 @@ struct Entry {
     target: Option<String>,
     /// Its flat-mode session, once attached
     session: Option<String>,
-    /// To go to once attached
-    url: Option<String>,
+    /// Its history to build once attached, until built
+    restore: Option<Restore>,
     /// Its history still holds the marker url, cleared once its first url commits
     fresh: bool,
 }
@@ -241,6 +271,35 @@ impl Browser {
 
     fn alive(&self) -> bool {
         self.alive.load(Ordering::Relaxed)
+    }
+
+    /// `entry`'s url is `url` now: if it's rebuilding its history, the next url is gone to, or once rebuilt, the
+    /// current one loaded. Else its history is asked for. A call whose answer is used, with its id.
+    fn committed(&self, entry: &mut Entry, url: &str, session: &str) -> Option<(u64, Waiting)> {
+        if let Some(restore) = entry.restore.as_mut().filter(|restore| restore.faking) {
+            // else eg its title changed
+            if restore.urls.front().is_none_or(|next| next != url) {
+                return None;
+            }
+            restore.urls.pop_front();
+            if let Some(next) = restore.urls.front() {
+                self.send("Page.navigate", &json!({ "url": next }), Some(session));
+                return None;
+            }
+            let back = restore.back;
+            entry.restore = None;
+            self.send("Fetch.disable", &json!({}), Some(session));
+            if back == 0 {
+                self.send("Page.reload", &json!({}), Some(session));
+                return None;
+            }
+            let id = self.send("Page.getNavigationHistory", &json!({}), Some(session));
+            return Some((id, Waiting::Go(-back)));
+        }
+        // its one url committed (perhaps redirected)
+        entry.restore = None;
+        let id = self.send("Page.getNavigationHistory", &json!({}), Some(session));
+        Some((id, Waiting::History))
     }
 
     /// Sends a call, returning its id. Its answer is only read for `waiting` calls.
@@ -314,11 +373,18 @@ impl Browser {
                     if url != marker_url(marker) {
                         entry.listener.send(PageEvent::Url(url.to_owned()));
                         // its url committed (`Page.frameNavigated` may come before `Page.enable` took)
-                        if entry.fresh
-                            && let Some(session) = &entry.session
-                        {
-                            entry.fresh = false;
-                            self.send("Page.resetNavigationHistory", &json!({}), Some(session));
+                        if let Some(session) = entry.session.clone() {
+                            if entry.fresh {
+                                entry.fresh = false;
+                                self.send(
+                                    "Page.resetNavigationHistory",
+                                    &json!({}),
+                                    Some(&session),
+                                );
+                            }
+                            if let Some((id, waiting)) = self.committed(entry, url, &session) {
+                                state.waiting.insert(id, waiting);
+                            }
                         }
                     }
                 } else if !url.is_empty()
@@ -336,6 +402,26 @@ impl Browser {
                 if let Some((_, entry)) = by_target(&mut state.pages, target) {
                     entry.target = None;
                     entry.session = None;
+                }
+            }
+            Some("Fetch.requestPaused") => {
+                let session = message["sessionId"].as_str();
+                let faking = by_session(&mut state.pages, session.unwrap_or_default())
+                    .and_then(|entry| entry.restore.as_ref())
+                    .is_some_and(|restore| restore.faking);
+                let request = json!({ "requestId": params["requestId"] });
+                if faking {
+                    let mut fake = request;
+                    fake["responseCode"] = 200.into();
+                    fake["responseHeaders"] = json!([
+                        { "name": "Content-Type", "value": "text/html" },
+                        // nor cached
+                        { "name": "Cache-Control", "value": "no-store" },
+                    ]);
+                    fake["body"] = FAKE_PAGE.into();
+                    self.send("Fetch.fulfillRequest", &fake, session);
+                } else {
+                    self.send("Fetch.continueRequest", &request, session);
                 }
             }
             Some(method @ ("Page.frameStartedLoading" | "Page.frameStoppedLoading")) => {
@@ -367,8 +453,21 @@ impl Browser {
                 {
                     entry.session = Some(session.to_owned());
                     self.send("Page.enable", &json!({}), Some(session));
-                    if let Some(url) = entry.url.take() {
-                        self.send("Page.navigate", &json!({ "url": url }), Some(session));
+                    if let Some(restore) = &entry.restore {
+                        if restore.faking {
+                            let documents =
+                                json!([{ "urlPattern": "*", "resourceType": "Document" }]);
+                            self.send(
+                                "Fetch.enable",
+                                &json!({ "patterns": documents }),
+                                Some(session),
+                            );
+                        }
+                        self.send(
+                            "Page.navigate",
+                            &json!({ "url": restore.urls[0] }),
+                            Some(session),
+                        );
                     }
                 }
             }
@@ -384,9 +483,85 @@ impl Browser {
                     );
                 }
             }
+            Some(Waiting::History) => {
+                let urls: Option<Vec<String>> = result["entries"].as_array().map(|entries| {
+                    entries
+                        .iter()
+                        .filter_map(|entry| entry["url"].as_str().map(str::to_owned))
+                        .collect()
+                });
+                let current = result["currentIndex"]
+                    .as_u64()
+                    .and_then(|index| usize::try_from(index).ok());
+                if let Some((urls, current)) = urls
+                    .zip(current)
+                    .filter(|(urls, current)| current < &urls.len())
+                    && let Some(entry) = by_session(
+                        &mut state.pages,
+                        message["sessionId"].as_str().unwrap_or_default(),
+                    )
+                {
+                    entry
+                        .listener
+                        .send(PageEvent::History(History { urls, current }));
+                }
+            }
             None => {}
         }
     }
+}
+
+/// A page's history rebuilt (Chromium's protocol can't set it): each url gone to in turn, faked (`Fetch` answers
+/// with an empty page: `FAKE_PAGE`, which nothing keeps), then the current one loaded for real. Just one url: it's
+/// just loaded. Unlike Chromium's own restore, scroll positions and form contents aren't kept, and a POST is a GET.
+struct Restore {
+    /// Still to go to, the next one being loaded
+    urls: VecDeque<String>,
+    /// Entries back from the last one it ends at
+    back: i64,
+    /// `Fetch` is enabled
+    faking: bool,
+}
+
+impl Restore {
+    /// None for no urls. Only urls a navigation commits are kept (else it'd wait for the commit forever), the
+    /// current one always, and none the same as the one before (a navigation to the same url adds no entry).
+    fn new(history: &History) -> Option<Self> {
+        let mut urls = VecDeque::new();
+        let mut back = 0;
+        for (index, url) in history.urls.iter().enumerate() {
+            let current = index == history.current;
+            if current || urls.back() != Some(url) && rebuildable(url) {
+                if urls.back() != Some(url) {
+                    urls.push_back(url.clone());
+                }
+                // counting those after it
+                back = if current { 0 } else { back + 1 };
+            }
+        }
+        (!urls.is_empty()).then_some(Self {
+            faking: urls.len() > 1,
+            urls,
+            back,
+        })
+    }
+}
+
+/// A url `Restore` can go to: Chromium commits it however it loads
+fn rebuildable(url: &str) -> bool {
+    ["http://", "https://", "file://", "data:", "about:"]
+        .iter()
+        .any(|scheme| url.starts_with(scheme))
+}
+
+/// A fake history entry's page (base64): shown again from the back/forward cache, it loads for real
+const FAKE_PAGE: &str = "PHNjcmlwdD5hZGRFdmVudExpc3RlbmVyKCdwYWdlc2hvdycsZT0+ZS5wZXJzaXN0ZWQmJmxvY2F0aW9uLnJlbG9hZCgpKTwvc2NyaXB0Pg==";
+
+/// The page attached as `session`
+fn by_session<'a>(pages: &'a mut HashMap<String, Entry>, session: &str) -> Option<&'a mut Entry> {
+    pages
+        .values_mut()
+        .find(|entry| entry.session.as_deref() == Some(session))
 }
 
 /// The page showing `target`, with its marker
