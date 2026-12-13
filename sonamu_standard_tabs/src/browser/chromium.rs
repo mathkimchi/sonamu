@@ -155,6 +155,11 @@ impl Page {
         }
     }
 
+    /// It was clicked in: a new window without an opener (eg a Ctrl+click's tab) is taken as its
+    pub fn clicked(&self) {
+        lock(&self.browser.state).clicked = Some(self.marker.clone());
+    }
+
     pub fn reload(&self) {
         self.on_session("Page.reload", &json!({}));
     }
@@ -206,6 +211,8 @@ struct State {
     waiting: HashMap<u64, Waiting>,
     /// Windows our pages opened whose url isn't known yet: their opener's marker, by target id
     orphans: HashMap<String, String>,
+    /// The page last clicked in (`Page::clicked`)
+    clicked: Option<String>,
 }
 
 enum Waiting {
@@ -360,10 +367,10 @@ impl Browser {
                 } else if url.starts_with(MARKER_URL) {
                     // its page was dropped before it opened
                     self.send("Target.closeTarget", &json!({ "targetId": target }), None);
-                } else if let Some(opener) = info["openerId"].as_str()
-                    && let Some((marker, _)) = by_target(&mut state.pages, opener)
+                } else if !url.starts_with("devtools://")
+                    && let Some(opener) = opener(state, info["openerId"].as_str())
                 {
-                    state.orphans.insert(target.to_owned(), marker.clone());
+                    state.orphans.insert(target.to_owned(), opener);
                 }
             }
             Some("Target.targetInfoChanged") => {
@@ -556,6 +563,19 @@ fn rebuildable(url: &str) -> bool {
 
 /// A fake history entry's page (base64): shown again from the back/forward cache, it loads for real
 const FAKE_PAGE: &str = "PHNjcmlwdD5hZGRFdmVudExpc3RlbmVyKCdwYWdlc2hvdycsZT0+ZS5wZXJzaXN0ZWQmJmxvY2F0aW9uLnJlbG9hZCgpKTwvc2NyaXB0Pg==";
+
+/// Which page opened a new window: its opener if it's ours, else (none named: eg a Ctrl+click's tab, which
+/// Chromium opens itself) the page last clicked in, else any
+fn opener(state: &mut State, opener: Option<&str>) -> Option<String> {
+    match opener {
+        Some(opener) => by_target(&mut state.pages, opener).map(|(marker, _)| marker.clone()),
+        None => state
+            .clicked
+            .clone()
+            .filter(|marker| state.pages.contains_key(marker))
+            .or_else(|| state.pages.keys().next().cloned()),
+    }
+}
 
 /// The page attached as `session`
 fn by_session<'a>(pages: &'a mut HashMap<String, Entry>, session: &str) -> Option<&'a mut Entry> {

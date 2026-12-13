@@ -288,10 +288,12 @@ impl BrowserApplet {
             if matches!(
                 mouse_event.kind,
                 MouseEventKind::Button { pressed: true, .. }
-            ) && self.editing.is_some()
-                && self.page.is_some()
+            ) && let Some(page) = &self.page
             {
-                self.set_editing(false);
+                page.clicked();
+                if self.editing.is_some() {
+                    self.set_editing(false);
+                }
             }
             self.set_hovered(None);
             mouse_event.position = [x, y - bar];
