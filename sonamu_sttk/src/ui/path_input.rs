@@ -4,7 +4,7 @@
 use super::fields::{Edit, TextInput};
 use sonamu_common::settings::Palette;
 use sonamu_ui::{
-    color::Color,
+    text::Span,
     ui_event::{KeyModifiers, KeySymbol},
 };
 use std::path::{Path, PathBuf};
@@ -150,7 +150,7 @@ impl PathInput {
 
     /// Its text and cursor (`TextInput::spans`), for after a label
     #[must_use]
-    pub fn spans(&self, palette: &Palette, columns: usize) -> [(String, Color); 3] {
+    pub fn spans(&self, palette: &Palette, columns: usize) -> [Span; 3] {
         self.input.spans(true, palette, columns)
     }
 

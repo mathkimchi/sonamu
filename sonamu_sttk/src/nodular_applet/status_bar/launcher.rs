@@ -75,13 +75,12 @@ impl Launcher {
         let lines = Lines::new();
         let mut items = vec![
             lines.highlight(0, [0, COLUMNS], ui::raised_bg(palette)),
-            lines.text(
+            lines.text(0, 0, vec![(format!("{SEARCH} "), palette.inactive)]),
+            lines.element(
                 0,
-                0,
-                [(format!("{SEARCH} "), palette.inactive)]
-                    .into_iter()
-                    .chain(self.query.spans(true, palette, COLUMNS - NAME_COLUMN))
-                    .collect(),
+                NAME_COLUMN,
+                COLUMNS - NAME_COLUMN,
+                ui::styled(self.query.spans(true, palette, COLUMNS - NAME_COLUMN)),
             ),
         ];
         let matches = self.matches();

@@ -4,7 +4,8 @@ use super::{Rows, guide};
 use sonamu_common::settings::Palette;
 use sonamu_ui::{
     color::Color,
-    ui_element::{Style, UIElement, UITree, font_size},
+    text::Span,
+    ui_element::{CharCellStyle, Style, UIElement, UITree, font_size},
     ui_event::{KeyModifiers, KeySymbol},
 };
 
@@ -140,12 +141,14 @@ impl TextInput {
     /// accent color
     #[must_use]
     pub fn element_within(&self, focused: bool, palette: &Palette, columns: usize) -> UIElement {
-        super::spans(self.spans(focused, palette, columns))
+        super::styled(self.spans(focused, palette, columns))
     }
 
-    /// `element_within`'s runs of text, for a field after other text on its line (eg a label)
+    /// `element_within`'s runs of text, for a field after other text on its line (eg a label). The cursor is a line
+    /// at the left of the char after it (a space at the end), like the code editor's in insert mode: it takes no
+    /// room of its own.
     #[must_use]
-    pub fn spans(&self, focused: bool, palette: &Palette, columns: usize) -> [(String, Color); 3] {
+    pub fn spans(&self, focused: bool, palette: &Palette, columns: usize) -> [Span; 3] {
         let text = if self.selected {
             palette.accent
         } else {
@@ -159,12 +162,17 @@ impl TextInput {
             }
             before.insert(0, '…');
         }
-        let cursor = if focused { "│" } else { "" };
-        [
-            (before, text),
-            (cursor.to_owned(), palette.accent),
-            (super::one_line(after), text),
-        ]
+        let after = super::one_line(after);
+        let (at, after) = match after.chars().next() {
+            Some(c) => (c.to_string(), after[c.len_utf8()..].to_owned()),
+            None if focused => (" ".to_owned(), String::new()),
+            None => (String::new(), String::new()),
+        };
+        let mut at = Span::new(at, text);
+        if focused {
+            at.style |= CharCellStyle::CURSOR_LINE;
+        }
+        [Span::new(before, text), at, Span::new(after, text)]
     }
 }
 

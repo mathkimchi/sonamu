@@ -38,6 +38,7 @@ use sonamu_common::{
 use sonamu_ui::{
     color::Color,
     display_units::{DisplayContainerSize, ToPx},
+    text::Span,
     ui_element::{Style, UIElement, UITree, font_size},
     ui_event::{KeyModifiers, KeySymbol, MouseEvent, MouseEventKind, UIEvent},
 };
@@ -1235,7 +1236,7 @@ impl GroupApplet {
         match &self.renaming {
             Some(input) => {
                 let field = input.spans(true, &settings::get().palette, usize::MAX);
-                ui::spans([(icon, color)].into_iter().chain(field))
+                ui::styled([Span::new(icon, color)].into_iter().chain(field))
             }
             None => ui::text(icon + &self.name, color),
         }
@@ -1264,8 +1265,8 @@ impl GroupApplet {
                 hint(),
             )
         };
-        let label = (label, settings.palette.fg);
-        (ui::spans([label].into_iter().chain(field)), hint)
+        let label = Span::new(label, settings.palette.fg);
+        (ui::styled([label].into_iter().chain(field)), hint)
     }
 
     fn get_overview(&self, size: DisplayContainerSize) -> UITree {

@@ -241,7 +241,7 @@ impl FileChooser {
                         .text(text(UP, palette.accent), POPUP_PAD, up_right())
                         .with_pointer(),
                     header.text(
-                        super::spans(self.input.spans(palette, usize::MAX)),
+                        super::styled(self.input.spans(palette, usize::MAX)),
                         up_right() + POPUP_PAD,
                         width - POPUP_PAD,
                     ),

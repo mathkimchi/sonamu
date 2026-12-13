@@ -225,13 +225,22 @@ impl Lines {
 
     /// `spans` on line `index` from `column`
     fn text(&self, index: usize, column: usize, spans: Spans) -> UITree {
-        let left = POPUP_PAD + column as f32 * char_width();
         let width = spans_width(&spans);
+        self.placed(index, column, width, ui::spans(spans))
+    }
+
+    /// A text element (eg a `TextInput`'s) on line `index` from `column`, `columns` wide
+    fn element(&self, index: usize, column: usize, columns: usize, text: UIElement) -> UITree {
+        self.placed(index, column, columns as f32 * char_width(), text)
+    }
+
+    fn placed(&self, index: usize, column: usize, width: f32, text: UIElement) -> UITree {
+        let left = POPUP_PAD + column as f32 * char_width();
         self.rows.row(
             index,
             left + width,
             None,
-            vec![self.rows.text(ui::spans(spans), left, left + width)],
+            vec![self.rows.text(text, left, left + width)],
         )
     }
 

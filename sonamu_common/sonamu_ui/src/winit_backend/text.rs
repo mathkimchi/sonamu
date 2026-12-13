@@ -772,8 +772,12 @@ impl TextRenderer {
                 placed.columns,
                 place,
             );
+            let [x, y] = [x.round(), y.round()];
+            if style.contains(CharCellStyle::CURSOR_LINE) {
+                let width = (cell[0] / 8.0).round().max(1.0);
+                self.solid([x, y, width, cell[1].round()], placed.color, place);
+            }
             if style.contains(CharCellStyle::UNDERLINE) {
-                let [x, y] = [x.round(), y.round()];
                 let width = (x + placed.columns as f32 * cell[0]).round() - x;
                 self.underline([x, y, width], cell, placed.color, place);
             }
