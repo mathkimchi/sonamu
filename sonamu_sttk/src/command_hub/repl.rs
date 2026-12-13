@@ -789,6 +789,7 @@ mod tests {
         assert!(Kind::of("hi", Kind::Agent) == (Kind::Agent, "hi"));
         assert!(Kind::of("!print(1)", Kind::Agent) == (Kind::Luau, "print(1)"));
         assert!(Kind::of("$ls", Kind::Luau) == (Kind::Shell, "ls"));
+        assert!(Kind::of("?rust & lua", Kind::Agent) == (Kind::Search, "rust & lua"));
     }
 
     #[test]
@@ -894,5 +895,14 @@ mod tests {
             panic!("no error");
         };
         assert!(err.contains("`$` runs shell, `!` runs Luau"), "{err}");
+    }
+
+    #[test]
+    fn searches_are_encoded() {
+        assert_eq!(url_encoded("rust & lua/ü"), "rust+%26+lua%2F%C3%BC");
+        assert_eq!(
+            search_code(" a]==]b "),
+            "context.focus():add_child(\"browser\", { [==[https://www.google.com/search?q=a%5D%3D%3D%5Db]==] })"
+        );
     }
 }

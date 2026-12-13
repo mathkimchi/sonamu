@@ -417,6 +417,28 @@ mod tests {
         ));
     }
 
+    /// Super+/ opens the buffer line for a search
+    #[test]
+    fn slash_searches() {
+        let key = UIEvent::Key {
+            symbol: Some(KeySymbol::Char('/')),
+            modifiers: KeyModifiers {
+                logo: true,
+                ..KeyModifiers::NONE
+            },
+            raw_keycode: 61,
+            pressed: true,
+        };
+        let modifiers = KeyModifiers {
+            logo: true,
+            ..KeyModifiers::NONE
+        };
+        assert_eq!(
+            settings::keybind_command(&key, modifiers).map(|(command, _)| command),
+            Some("search".to_owned())
+        );
+    }
+
     /// Each traversal kind parses, with a number when it takes one
     #[test]
     fn traversal_kinds_parse() {
