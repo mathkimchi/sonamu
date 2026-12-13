@@ -175,9 +175,13 @@ impl FileChooser {
                     let option = self.input.options[at].clone();
                     return self.open(&option.path, option.dir);
                 }
-                if Rows::new(POPUP_PAD).row_at(f64::from(y)) == Some(0) && x < up_right() {
-                    self.input.up();
-                    self.scroll = 0;
+                if Rows::new(POPUP_PAD).row_at(f64::from(y)) == Some(0) {
+                    if x < up_right() {
+                        self.input.up();
+                        self.scroll = 0;
+                    } else {
+                        self.input.click(x - path_left(), usize::MAX);
+                    }
                 }
             }
             MouseEventKind::Scroll { delta, v120, .. } if inside => {
@@ -240,11 +244,13 @@ impl FileChooser {
                     header
                         .text(text(UP, palette.accent), POPUP_PAD, up_right())
                         .with_pointer(),
-                    header.text(
-                        super::styled(self.input.spans(palette, usize::MAX)),
-                        up_right() + POPUP_PAD,
-                        width - POPUP_PAD,
-                    ),
+                    header
+                        .text(
+                            super::styled(self.input.spans(palette, usize::MAX)),
+                            path_left(),
+                            width - POPUP_PAD,
+                        )
+                        .with_text_cursor(),
                 ],
             ),
             line(
@@ -411,6 +417,11 @@ fn tile_size() -> [f32; 2] {
 /// Below the path and the hint
 fn grid_top() -> f32 {
     POPUP_PAD + 2.0 * row_height() + POPUP_PAD / 2.0
+}
+
+/// Where the typed path starts, after the up button
+fn path_left() -> f32 {
+    up_right() + POPUP_PAD
 }
 
 fn up_right() -> f32 {

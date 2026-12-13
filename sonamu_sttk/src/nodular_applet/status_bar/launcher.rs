@@ -76,12 +76,14 @@ impl Launcher {
         let mut items = vec![
             lines.highlight(0, [0, COLUMNS], ui::raised_bg(palette)),
             lines.text(0, 0, vec![(format!("{SEARCH} "), palette.inactive)]),
-            lines.element(
-                0,
-                NAME_COLUMN,
-                COLUMNS - NAME_COLUMN,
-                ui::styled(self.query.spans(true, palette, COLUMNS - NAME_COLUMN)),
-            ),
+            lines
+                .element(
+                    0,
+                    NAME_COLUMN,
+                    COLUMNS - NAME_COLUMN,
+                    ui::styled(self.query.spans(true, palette, COLUMNS - NAME_COLUMN)),
+                )
+                .with_text_cursor(),
         ];
         let matches = self.matches();
         if matches.is_empty() {
@@ -143,13 +145,19 @@ impl Launcher {
     }
 
     /// Starts the app on `line`; whether there was one
-    pub fn click(&self, line: usize) -> bool {
+    /// A click on `line`, `x` px into the popup: in the search, puts its cursor there; on an app, starts it
+    pub fn click(&mut self, line: usize, x: f32) -> KeyResult {
+        if line == 0 {
+            let left = ui::POPUP_PAD + NAME_COLUMN as f32 * ui::char_width();
+            self.query.click(x - left, COLUMNS - NAME_COLUMN);
+            return KeyResult::Changed;
+        }
         let matches = self.matches();
         let Some(index) = self.list.item_at(line, 1, matches.len(), SHOWN) else {
-            return false;
+            return KeyResult::Ignored;
         };
         launch(matches[index]);
-        true
+        KeyResult::Close
     }
 }
 

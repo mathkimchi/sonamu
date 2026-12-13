@@ -1077,14 +1077,16 @@ impl StatusBar {
                 return true;
             }
             Popup::Launcher => {
-                let launched = self
-                    .launcher
-                    .as_ref()
-                    .is_some_and(|launcher| launcher.click(cell.0));
-                if launched {
-                    self.set_popup(None);
-                }
-                return launched;
+                let x = position[0] as f32;
+                let clicked = (self.launcher.as_mut()).map(|launcher| launcher.click(cell.0, x));
+                return match clicked {
+                    Some(launcher::KeyResult::Close) => {
+                        self.set_popup(None);
+                        true
+                    }
+                    Some(launcher::KeyResult::Changed) => true,
+                    Some(launcher::KeyResult::Ignored) | None => false,
+                };
             }
         };
         if let Some(popup) = popup {
