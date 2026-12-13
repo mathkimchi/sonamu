@@ -915,6 +915,17 @@ impl GroupApplet {
         })
     }
 
+    /// The middle of a plain group's button making it a project, in its overview (default icon, named `name`)
+    #[cfg(test)]
+    pub fn make_project_point(name: &str) -> [f64; 2] {
+        let left = PAD + ui::text_width(&format!("{GROUP_ICON}{TITLE_GAP}{name}{TITLE_GAP}"));
+        let rows = overview_rows();
+        [
+            f64::from(left + ui::text_width(MAKE_PROJECT) / 2.0),
+            f64::from(rows.top_of(0) + rows.height / 2.0),
+        ]
+    }
+
     /// Whether `x` on the title row is on its button making it a project
     fn on_make_project(&self, x: f64) -> bool {
         self.make_project_button()

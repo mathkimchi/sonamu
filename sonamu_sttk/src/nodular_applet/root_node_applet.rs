@@ -3293,6 +3293,89 @@ mod tests {
         assert_eq!(root.holder.tree.screen_focus_path(0), inner(&[0, 0]));
     }
 
+    /// A group's `make project` button turns it into a new project under the root, with its name and live contents,
+    /// its node a link to it (#186)
+    #[test]
+    fn group_becomes_a_project() {
+        use crate::nodular_applet::project_link;
+        let mut registry = tab_registry();
+        project_link::register(&mut registry);
+        let (mut event_loop, mut root, _kept) = start_with(
+            vec![group("made", vec![tab("0", Vec::new())])],
+            registry,
+            Saving::default(),
+        );
+        let inner =
+            |steps: &[usize]| WorldTreePath(steps.iter().map(|&i| Step::Inner(i)).collect());
+        send(
+            &mut event_loop,
+            &mut root,
+            StandardEvent::Screens(named(&[("A", [0, 0, 800, 600])])),
+        );
+        // the group's overview
+        send(
+            &mut event_loop,
+            &mut root,
+            StandardEvent::Focus(inner(&[0])),
+        );
+        pump(&mut event_loop, &mut root, 200);
+        // in the group's pane, framed beside the pinned treeview
+        let settings = settings::get();
+        let (gap, border) = settings.gap_and_border_px();
+        let frame = f64::from(gap + border);
+        let left = f64::from(root.applet_area(&settings)[0]) + frame;
+        let [x, y] = GroupApplet::make_project_point("made");
+        let position = [left + x, frame + y];
+        for kind in [
+            MouseEventKind::Motion,
+            MouseEventKind::Button {
+                button: ui::BTN_LEFT,
+                pressed: true,
+            },
+            MouseEventKind::Button {
+                button: ui::BTN_LEFT,
+                pressed: false,
+            },
+        ] {
+            let event = MouseEvent {
+                position,
+                kind,
+                time_msec: None,
+            };
+            send(
+                &mut event_loop,
+                &mut root,
+                StandardEvent::UIEvent(UIEvent::Mouse(event)),
+            );
+        }
+        pump(&mut event_loop, &mut root, 300);
+
+        let saved = root.holder.tree.save();
+        let Some(SavedApplet::Spawner {
+            inner: Some(world), ..
+        }) = &saved.main
+        else {
+            panic!("the root's group isn't saved: {saved:?}");
+        };
+        let project = world.children[0]
+            .main
+            .as_ref()
+            .and_then(project_link::target)
+            .expect("the group is a link now");
+        assert_eq!(project_link::name(project).as_deref(), Some("made"));
+        let store = project_link::store().unwrap();
+        let under_root = store.load_tree().children.iter().any(|p| p.id == project);
+        assert!(under_root);
+        // its contents are the project's: focus goes inside the link to the tab
+        send(
+            &mut event_loop,
+            &mut root,
+            StandardEvent::Focus(inner(&[0, 0])),
+        );
+        pump(&mut event_loop, &mut root, 200);
+        assert_eq!(root.holder.tree.screen_focus_path(0), inner(&[0, 0]));
+    }
+
     /// The world's root group never closes, nor its contents: not by Super+W on its overview, Close, nor Close with
     /// children
     #[test]
