@@ -306,13 +306,14 @@ pub fn handle_standard_keybinds(ui_event: &UIEvent, hook: &AppletContext) -> boo
     let Some(keybind) = standard_keybind(ui_event) else {
         return false;
     };
-    match hook.uid() {
-        Some(uid) => command::send(uid, &keybind.name, keybind.args),
-        None => {
-            if let Some(request) = keybind.request() {
-                hook.request(request);
-            }
+    match (keybind.request(), hook.uid()) {
+        // a new node is focused (the `add_child` command, like Luau's, leaves focus)
+        (Some(request @ (NodeRequest::Open(_) | NodeRequest::OpenSibling(_))), _)
+        | (Some(request), None) => {
+            hook.request(request);
         }
+        (_, Some(uid)) => command::send(uid, &keybind.name, keybind.args),
+        (None, None) => {}
     }
     true
 }

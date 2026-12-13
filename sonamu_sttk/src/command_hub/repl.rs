@@ -746,7 +746,7 @@ pub(crate) fn draw_lines<'a>(
     }
 }
 
-/// Opens a Google search for `query` like `spawn_browser` does: in the focused node
+/// Opens a Google search for `query` like `spawn_browser` does: in the focused node, focused
 fn search_code(query: &str) -> String {
     let url = format!(
         "https://www.google.com/search?q={}",
@@ -755,7 +755,7 @@ fn search_code(query: &str) -> String {
     // percent-encoded, so no `]` ends the long string
     match standard_keybinds::browser() {
         Browser::Applet(applet) => {
-            format!("context.focus():add_child({applet:?}, {{ [==[{url}]==] }})")
+            format!("context.focus():add_child({applet:?}, {{ [==[{url}]==] }}):focus()")
         }
         Browser::Program(program) => {
             format!("context.focus():spawn([==[{program}]==], {{ [==[{url}]==] }})")
@@ -902,7 +902,7 @@ mod tests {
         assert_eq!(url_encoded("rust & lua/ü"), "rust+%26+lua%2F%C3%BC");
         assert_eq!(
             search_code(" a]==]b "),
-            "context.focus():add_child(\"browser\", { [==[https://www.google.com/search?q=a%5D%3D%3D%5Db]==] })"
+            "context.focus():add_child(\"browser\", { [==[https://www.google.com/search?q=a%5D%3D%3D%5Db]==] }):focus()"
         );
     }
 }
