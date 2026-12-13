@@ -304,7 +304,7 @@ mod tests {
     #[test]
     fn typing_inserts_at_cursor() {
         let mut input = TextInput::new("ac".to_owned());
-        assert_eq!(key(&mut input, KeySymbol::ArrowKeyLeft), Edit::Ignored);
+        assert_eq!(key(&mut input, KeySymbol::ArrowKeyLeft), Edit::Moved);
         assert_eq!(key(&mut input, KeySymbol::Char('b')), Edit::Changed);
         assert_eq!(input.text, "abc");
     }
@@ -314,6 +314,7 @@ mod tests {
         let mut input = TextInput::new("é".to_owned());
         key(&mut input, KeySymbol::ArrowKeyLeft);
         assert_eq!(key(&mut input, KeySymbol::Backspace), Edit::Ignored);
+        assert_eq!(key(&mut input, KeySymbol::ArrowKeyRight), Edit::Moved);
         assert_eq!(key(&mut input, KeySymbol::ArrowKeyRight), Edit::Ignored);
         assert_eq!(key(&mut input, KeySymbol::Backspace), Edit::Changed);
         assert_eq!(input.text, "");
