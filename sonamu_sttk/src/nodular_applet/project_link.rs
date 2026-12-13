@@ -5,6 +5,7 @@
 use crate::{
     nodular_applet::{
         AppletSpawner, AppletSpawnerTrait, NodularAppletInitializer,
+        group_applet::GroupApplet,
         project_host::{self, LinkView},
     },
     project_store::{Place, ProjectId, ProjectMeta, ProjectStore, projects_path},
@@ -13,7 +14,10 @@ use crate::{
 };
 use sonamu_common::{
     command::NodeUid,
-    sap::session::{SavedApplet, SavedTree},
+    sap::{
+        detached::DetachedTree,
+        session::{SavedApplet, SavedTree},
+    },
 };
 use std::{
     collections::{BTreeMap, HashMap, HashSet},
@@ -399,13 +403,57 @@ fn load(args: &[&str], inner: Option<SavedTree>) -> Option<NodularAppletInitiali
     if id == ProjectId::ROOT || ancestors.contains(&id) {
         return Some(broken_initializer());
     }
-    let contents = move || {
+    let work_space = move || {
         let mut contents = inner.or_else(|| load_contents(id))?;
         let within: Vec<ProjectId> = std::iter::once(id).chain(ancestors).collect();
         mark_ancestors(&mut contents, &within);
-        Some(contents)
+        Some(GroupApplet::project(id, contents))
     };
-    Some(LinkView::initializer(id, contents))
+    Some(LinkView::initializer(id, work_space))
+}
+
+/// The project the node is in: the nearest one up through the worlds (the root's world is the root project's)
+pub fn project_of(uid: NodeUid) -> ProjectId {
+    let worlds = worlds();
+    let mut uid = uid;
+    let mut seen = HashSet::new();
+    while seen.insert(uid) {
+        let parent = (worlds.node_world.get(&uid)).and_then(|world| worlds.parents.get(world));
+        match parent {
+            Some(WorldParent::Node(holder)) => uid = *holder,
+            Some(WorldParent::Project(id)) => return *id,
+            None => break,
+        }
+    }
+    ProjectId::ROOT
+}
+
+/// A new project under `parent` (the root if it's gone) for a group with the look `look` (its label, directory,
+/// icon, color) to become (#186, `adopt`)
+pub fn create_for_group(parent: ProjectId, look: &SavedTree) -> Result<ProjectId, String> {
+    let store = store().ok_or("No project store")?;
+    let meta = ProjectMeta {
+        name: look.label.clone().unwrap_or_default(),
+        directory: look.directory.clone(),
+        icon: look.icon.clone(),
+        color: look.color,
+    };
+    let mut tree = store.load_tree();
+    let parent = if tree.find(parent).is_some() {
+        parent
+    } else {
+        ProjectId::ROOT
+    };
+    store
+        .create(&mut tree, parent, &meta)
+        .map_err(|err| format!("Couldn't make a project: {err}"))
+}
+
+/// A link to the new project `id`, whose work space is a group's live `contents` with its look, to replace the group
+pub fn adopt(id: ProjectId, contents: DetachedTree, look: SavedTree) -> NodularAppletInitializer {
+    LinkView::initializer(id, move || {
+        Some(GroupApplet::adopted_project(id, contents, look))
+    })
 }
 
 /// The project's work space in the store, its look on its root

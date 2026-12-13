@@ -11,7 +11,7 @@ use crate::{
         project_link::{self, WorldParent},
         project_manager::ProjectManagerApplet,
     },
-    project_store::{ProjectId, ProjectMeta, ProjectTree},
+    project_store::{ProjectId, ProjectMeta, ProjectTree, projects_path},
     session,
     standard_keybinds::terminal,
     ui::{
@@ -145,8 +145,10 @@ const ICONS: [(char, &str); 20] = [
 const MAX_OPTIONS: usize = 20;
 /// Before the directory, on its row
 const DIRECTORY_LABEL: &str = "directory: ";
-/// Between the icon and the name, on the title row
+/// Between the icon and the name, on the title row; also before the button making a group a project
 const TITLE_GAP: &str = "  ";
+/// The title row's button making a group a project (#186), right of its name
+const MAKE_PROJECT: &str = "make project";
 
 /// What a `NEW_ROWS` row adds
 #[derive(Clone, Copy)]
@@ -208,6 +210,8 @@ pub struct GroupApplet {
     dissolved: bool,
     /// A stored project's work space (#112): its node is a link, closing it closes it
     project: Option<ProjectId>,
+    /// Its button was clicked: it becomes a project after the batch (`make_project`)
+    making_project: bool,
     /// A project's overview lists its sub-projects below the new rows, once expanded (`h`)
     sub_projects: SubProjects,
     name: String,
@@ -364,7 +368,24 @@ impl GroupApplet {
     }
 
     /// Makes a group again around placed contents (`NodeTree::restore_closed`), with the look saved in `inner`
-    pub fn rewrapper(contents: DetachedTree, mut inner: SavedTree) -> NodularAppletInitializer {
+    pub fn rewrapper(contents: DetachedTree, inner: SavedTree) -> NodularAppletInitializer {
+        Self::rewrapping(contents, inner, None)
+    }
+
+    /// A new project's work space holding a group's live contents (`root` of its tree), with its look (#186)
+    pub fn adopted_project(
+        id: ProjectId,
+        root: DetachedTree,
+        look: SavedTree,
+    ) -> NodularAppletInitializer {
+        Self::rewrapping(root, look, Some(id))
+    }
+
+    fn rewrapping(
+        contents: DetachedTree,
+        mut inner: SavedTree,
+        project: Option<ProjectId>,
+    ) -> NodularAppletInitializer {
         NodularAppletInitializer::holding_children(move |hook| {
             let mut group = Self::with_tree(hook, |spawn_client, attach_client, world| {
                 NodeTree::from_detached(contents, spawn_client, attach_client, world)
@@ -373,6 +394,7 @@ impl GroupApplet {
             group.icon = inner.icon.take();
             group.color = inner.color.take();
             group.holder.directory = inner.directory.take();
+            group.project = project;
             Box::new(group) as Box<dyn StandardApplet>
         })
     }
@@ -479,6 +501,7 @@ impl GroupApplet {
             dragging_hue: false,
             hovered: None,
             project: None,
+            making_project: false,
             sub_projects: SubProjects::default(),
             options_scroll: 0,
             options_scrolled: ui::ScrollSteps::default(),
@@ -879,6 +902,63 @@ impl GroupApplet {
         PAD + ui::text_width(&format!("{}{TITLE_GAP}", self.shown_icon()))
     }
 
+    /// The title row's button making it a project, right of its name: its left and width, if it shows (a plain
+    /// group, not being renamed, with a project store)
+    fn make_project_button(&self) -> Option<[f32; 2]> {
+        let shows = self.project.is_none()
+            && self.renaming.is_none()
+            && !self.is_world_root()
+            && projects_path().is_some();
+        shows.then(|| {
+            let name = self.title_left() + ui::text_width(&format!("{}{TITLE_GAP}", self.name));
+            [name - PAD / 2.0, ui::text_width(MAKE_PROJECT) + PAD]
+        })
+    }
+
+    /// Whether `x` on the title row is on its button making it a project
+    fn on_make_project(&self, x: f64) -> bool {
+        self.make_project_button()
+            .is_some_and(|[left, width]| (f64::from(left)..f64::from(left + width)).contains(&x))
+    }
+
+    /// The button making it a project, drawn over the title row
+    fn make_project_cell(&self) -> Option<UITree> {
+        let [left, width] = self.make_project_button()?;
+        Some(
+            UITree::leaf_styled(
+                ui::text(MAKE_PROJECT, settings::get().palette.fg),
+                overview_rows().style(0, left + PAD / 2.0, width - PAD / 2.0),
+            )
+            .with_pointer(),
+        )
+    }
+
+    /// Becomes a new project under the one it is in (#186): its live contents go to the project's work space,
+    /// its node becomes a link to it
+    fn make_project(&mut self) {
+        let Some(uid) = self.hook.uid() else {
+            return;
+        };
+        let look = SavedTree {
+            label: Some(self.name.clone()),
+            directory: self.holder.directory.clone(),
+            icon: self.icon.clone(),
+            color: self.color,
+            ..SavedTree::default()
+        };
+        let id = match project_link::create_for_group(project_link::project_of(uid), &look) {
+            Ok(id) => id,
+            Err(err) => {
+                log::warn!("{err}");
+                return;
+            }
+        };
+        let root = self.holder.tree.detach_all();
+        let link = project_link::adopt(id, root, look);
+        self.hook.request(NodeRequest::Replace(link));
+        self.dissolved = true;
+    }
+
     /// Whether it is the whole world's root (the root's group), which never closes
     fn is_world_root(&self) -> bool {
         self.hook.uid().is_some_and(project_link::is_world_root)
@@ -1104,6 +1184,7 @@ impl GroupApplet {
             Some(DIRECTORY_ROW) if let Some(input) = &mut self.setting_directory => {
                 input.click(x as f32 - PAD - ui::text_width(DIRECTORY_LABEL), usize::MAX);
             }
+            Some(0) if self.on_make_project(x) => self.making_project = true,
             Some(0) => {
                 self.setting_directory = None;
                 self.picking_icon = None;
@@ -1357,6 +1438,7 @@ impl GroupApplet {
             .chain(self.options_scrollbar(width))
             .chain(self.overview_hover(width, count, options))
             .chain(rows)
+            .chain(self.make_project_cell())
             .chain(self.sub_project_list(list))
             .chain(self.color_controls(width))
             .chain(self.zoom_view(size))
@@ -1432,6 +1514,8 @@ impl GroupApplet {
         let [left, w] = if row == OPTIONS_ROW && !options {
             let cell = new_cell_width();
             [PAD + new_cell_at(x)? as f32 * cell, cell]
+        } else if row == 0 && self.on_make_project(x) {
+            self.make_project_button()?
         } else {
             [PAD / 2.0, (width - PAD).max(0.0)]
         };
@@ -1829,6 +1913,12 @@ impl StandardApplet for GroupApplet {
     fn update(&mut self) {
         if self.dissolved {
             return;
+        }
+        if std::mem::take(&mut self.making_project) {
+            self.make_project();
+            if self.dissolved {
+                return;
+            }
         }
         // a project's work space is shared by its links: closing its root closes only the link used last
         if self.holder.dissolve && self.project.is_some() {

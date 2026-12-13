@@ -5,8 +5,7 @@
 use crate::{
     nodular_applet::{
         Answer, AppletClient, AppletContext, AppletSpawnerRegistry, AppletWaker, NodeRequest,
-        NodularAppletInitializer, StandardApplet, group_applet::GroupApplet,
-        node_tree::group_color, project_link,
+        NodularAppletInitializer, StandardApplet, node_tree::group_color, project_link,
     },
     project_store::ProjectId,
     session,
@@ -24,7 +23,7 @@ use sonamu_common::{
             AwaitedWl, NewWlSurface, NodeAction, OpenApplet, SpawnPosition, StandardEvent,
             StandardRequest, StateKind, Treeview,
         },
-        session::{SavedApplet, SavedTree},
+        session::SavedApplet,
         shared_state::SharedState,
     },
     utils::tree::world_tree::{WorldTree, WorldTreePath},
@@ -98,10 +97,10 @@ struct HostHandle {
 
 static HOSTS: LazyLock<Mutex<HashMap<ProjectId, HostHandle>>> = LazyLock::new(Default::default);
 
-/// The project's host, started (with the work space from `contents`) if it isn't loaded; `None` if it can't be
+/// The project's host, started (with the work space `work_space` makes) if it isn't loaded; `None` if it can't be
 fn host(
     id: ProjectId,
-    contents: impl FnOnce() -> Option<SavedTree>,
+    work_space: impl FnOnce() -> Option<NodularAppletInitializer>,
     applet_spawners: AppletSpawnerRegistry,
 ) -> Option<HostHandle> {
     let mut hosts = HOSTS.lock().unwrap_or_else(PoisonError::into_inner);
@@ -109,7 +108,7 @@ fn host(
         host.links.fetch_add(1, Ordering::Relaxed);
         return Some(host.clone());
     }
-    let contents = contents()?;
+    let work_space = work_space()?;
     let (to_host, from_views) = calloop::channel::channel();
     let (shared_tx, shared_rx) = mpsc::channel();
     let links = Arc::new(AtomicUsize::new(1));
@@ -117,7 +116,7 @@ fn host(
     thread::spawn(move || {
         run_host(
             id,
-            contents,
+            work_space,
             applet_spawners,
             from_views,
             &shared_tx,
@@ -204,7 +203,7 @@ struct Host {
 
 fn run_host(
     id: ProjectId,
-    contents: SavedTree,
+    work_space: NodularAppletInitializer,
     applet_spawners: AppletSpawnerRegistry,
     from_views: calloop::channel::Channel<ToHost>,
     shared: &mpsc::Sender<(SharedState<UITree>, SharedState<Treeview>)>,
@@ -212,7 +211,7 @@ fn run_host(
 ) {
     let mut event_loop: EventLoop<Host> = EventLoop::try_new().unwrap();
     let client = Box::new(AppletClient {
-        initializer: GroupApplet::project(id, contents),
+        initializer: work_space,
         applet_spawners,
     });
     let project = ClientHandle::spawn_new_client(client, &event_loop.handle(), Host::route);
@@ -510,13 +509,14 @@ pub struct LinkView {
 }
 
 impl LinkView {
-    /// A link to the project, loading it (with the work space `contents` gives) unless it is
+    /// A link to the project, loading it (with the work space `work_space` makes, a `GroupApplet::project`)
+    /// unless it is
     pub fn initializer(
         project: ProjectId,
-        contents: impl FnOnce() -> Option<SavedTree> + Send + 'static,
+        work_space: impl FnOnce() -> Option<NodularAppletInitializer> + Send + 'static,
     ) -> NodularAppletInitializer {
         NodularAppletInitializer::holding_children(move |hook| {
-            let Some(host) = host(project, contents, hook.applet_spawner_registry()) else {
+            let Some(host) = host(project, work_space, hook.applet_spawner_registry()) else {
                 let label = format!("Couldn't open project {project}");
                 return session::placeholder(project_link::saved(project, None), label).init(hook);
             };
