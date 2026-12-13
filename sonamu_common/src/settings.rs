@@ -113,11 +113,11 @@ pub struct Settings {
     pub displays: IndexMap<String, Display>,
     /// Program started by Super+T; `None`: `$TERMINAL`, else the first installed of a list
     pub terminal: Option<String>,
-    /// Program started by Super+N; `None`: `$BROWSER`, else the first installed of a list
+    /// Program started by `spawn_browser` and a group's `+ browser`; `None`: `$BROWSER`, else the first installed of a list
     pub browser: Option<String>,
     /// Program the file manager opens PDFs in; `None`: the first installed of zathura, okular, evince
     pub pdf_viewer: Option<String>,
-    /// Sonamu's own Chromium (#163): its pages are tiles (the `browser` applet, Super+B)
+    /// Sonamu's own Chromium (#163): its pages are tiles (the `browser` applet, Super+N)
     pub chromium: ChromiumSettings,
 }
 impl Default for Settings {

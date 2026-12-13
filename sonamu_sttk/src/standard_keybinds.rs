@@ -53,7 +53,7 @@ pub fn terminal() -> String {
         &TERMINALS,
     )
 }
-/// Started by Super+N (and a group's `+ browser`)
+/// Started by `spawn_browser` and a group's `+ browser`
 #[must_use]
 pub fn browser() -> String {
     pick_program(settings::get().browser.clone(), Some("BROWSER"), &BROWSERS)

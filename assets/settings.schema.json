@@ -144,7 +144,7 @@
       ]
     },
     "browser": {
-      "description": "Program started by Super+N; `None`: `$BROWSER`, else the first installed of a list",
+      "description": "Program started by `spawn_browser` and a group's `+ browser`; `None`: `$BROWSER`, else the first installed of a list",
       "type": [
         "string",
         "null"
@@ -158,7 +158,7 @@
       ]
     },
     "chromium": {
-      "description": "Sonamu's own Chromium (#163): its pages are tiles (the `browser` applet, Super+B)",
+      "description": "Sonamu's own Chromium (#163): its pages are tiles (the `browser` applet, Super+N)",
       "$ref": "#/$defs/ChromiumSettings"
     },
     "watch": {

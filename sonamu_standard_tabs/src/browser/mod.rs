@@ -72,7 +72,7 @@ const COMMANDS: [Signature; 6] = [
         params: "",
         returns: "nil",
         effect: command::Effect::Modify,
-        doc: "type in its url bar (Super+L)",
+        doc: "type in its url bar",
     },
 ];
 
@@ -354,7 +354,7 @@ impl BrowserApplet {
                 )]
                 editing.element_within(true, &self.palette, columns.max(0.0) as usize)
             }
-            None if self.url.is_empty() => ui::text("Type a url (Super+L)", self.palette.inactive),
+            None if self.url.is_empty() => ui::text("Type a url", self.palette.inactive),
             None => ui::text(ui::one_line(&self.url), self.palette.fg),
         };
         parts.push(rows.text(field, url_left(), width - PAD));
