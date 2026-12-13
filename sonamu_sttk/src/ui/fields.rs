@@ -450,6 +450,25 @@ mod tests {
         assert_eq!((input.text.as_str(), input.cursor_chars()), ("new", 3));
     }
 
+    /// A click goes to the nearest char edge, past the `…` of a cut start too, and ends the selection
+    #[test]
+    fn click_places_the_cursor() {
+        let width = crate::ui::char_width();
+        let mut input = TextInput::selected("abcd".to_owned());
+        input.click(1.4 * width, usize::MAX);
+        assert_eq!((input.cursor_chars(), input.selected), (1, false));
+        input.click(1.6 * width, usize::MAX);
+        assert_eq!(input.cursor_chars(), 2);
+        input.click(100.0 * width, usize::MAX);
+        assert_eq!(input.cursor_chars(), 4);
+        input.click(-width, usize::MAX);
+        assert_eq!(input.cursor_chars(), 0);
+        // shown as `…fgh ` within 5 columns: column 2 is between `f` and `g`
+        let mut input = TextInput::new("abcdefgh".to_owned());
+        input.click(2.0 * width, 5);
+        assert_eq!(input.cursor_chars(), 6);
+    }
+
     #[test]
     fn enter_commits_escape_cancels() {
         let mut input = TextInput::new(String::new());
