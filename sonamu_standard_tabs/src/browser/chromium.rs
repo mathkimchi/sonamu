@@ -626,6 +626,37 @@ fn app_id(marker: &str) -> String {
 mod tests {
     use super::*;
 
+    fn restore(urls: &[&str], current: usize) -> (Vec<String>, i64) {
+        let history = History {
+            urls: urls.iter().map(|url| (*url).to_owned()).collect(),
+            current,
+        };
+        let restore = Restore::new(&history).expect("a url");
+        (restore.urls.into(), restore.back)
+    }
+
+    #[test]
+    fn restore_goes_through_its_history() {
+        let (a, b, c) = ("https://a/", "https://b/", "https://c/");
+        assert_eq!(
+            restore(&[a, b, c], 1),
+            (vec![a.into(), b.into(), c.into()], 1)
+        );
+        assert_eq!(restore(&[a, b, c], 2).1, 0);
+        // a same-url navigation adds no entry, nor does a url it can't be sure commits
+        assert_eq!(
+            restore(&[a, a, "chrome://settings", b, b, c], 4),
+            (vec![a.into(), b.into(), c.into()], 1)
+        );
+        // the current url is kept whatever it is
+        assert_eq!(
+            restore(&[a, "chrome://settings"], 1),
+            (vec![a.into(), "chrome://settings".into()], 0)
+        );
+        let single = Restore::new(&History::of(a.into())).expect("a url");
+        assert!(!single.faking);
+    }
+
     /// As Chromium named the window opened at `data:,sonamu-11` (checked by hand)
     #[test]
     fn app_id_is_chromiums() {

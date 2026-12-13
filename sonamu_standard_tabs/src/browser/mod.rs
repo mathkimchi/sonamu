@@ -597,6 +597,32 @@ mod tests {
     }
 
     #[test]
+    fn saved_args() {
+        let history = |urls: &[&str], current| History {
+            urls: urls.iter().map(|url| (*url).to_owned()).collect(),
+            current,
+        };
+        assert_eq!(parse_args(&[]), None);
+        assert_eq!(parse_args(&[""]), None);
+        assert_eq!(
+            parse_args(&["example.com"]),
+            Some(History::of("https://example.com".into()))
+        );
+        assert_eq!(
+            parse_args(&["https://b/", "1", "https://a/", "https://b/", "https://c/"]),
+            Some(history(&["https://a/", "https://b/", "https://c/"], 1))
+        );
+        // a list not at the url is dropped
+        for args in [
+            ["https://b/", "0", "https://a/", "https://b/"],
+            ["https://b/", "5", "https://a/", "https://b/"],
+            ["https://b/", "x", "https://a/", "https://b/"],
+        ] {
+            assert_eq!(parse_args(&args), Some(History::of("https://b/".into())));
+        }
+    }
+
+    #[test]
     fn buttons_by_position() {
         assert_eq!(button_at(-1.0), None);
         assert_eq!(button_at(0.0), Some(0));
