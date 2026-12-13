@@ -13,7 +13,7 @@ Sonamu is the tab manager: each page of its own Chromium is a `browser` node (si
 ## Applet (`mod.rs`)
 
 - `BrowserApplet`: url bar row (back, forward, reload (accent while loading), url) over its window. Awaits the window by app id (`AwaitedWl { pid: 0 }`: no client has pid 0, so only the app id matches) and takes it (`take_wl_surface`), like the file manager's documents: mouse below the bar and resizes go to the surface, `WlKeyboardFocus` is the surface unless the url bar has the keys.
-- Url bar: a click, or keybind command `url_bar` (unbound by default; `is_keybind` takes any `standard_keybind`); Enter goes (`to_url`: no scheme → https, `/path` → file), Esc back to the page. The url opens untouched: the first char typed replaces it, Backspace clears it. A new page (Super+N `spawn_browser`, Super+Shift+N `_sibling`, a group's `+ browser`, treeview New › Browser: all `standard_keybinds::browser`) starts in its url bar.
+- Url bar: a click, or keybind command `url_bar` (unbound by default; `is_keybind` takes any `standard_keybind`); Enter goes (`to_url`: no scheme → https, `/path` → file), Esc back to the page. The url opens selected (`TextInput::selected`): the first char typed replaces it, Backspace clears it. A new page (Super+N `spawn_browser`, Super+Shift+N `_sibling`, a group's `+ browser`, treeview New › Browser: all `standard_keybinds::browser`) starts in its url bar.
 - Commands: `url`, `navigate(url)`, `back`, `forward`, `reload`, `url_bar` (node `title` is the page's). Saved as `browser [url]`.
 
 ## Gaps
