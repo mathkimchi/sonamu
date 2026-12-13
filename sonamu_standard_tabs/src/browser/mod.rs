@@ -611,6 +611,12 @@ mod tests {
         assert_eq!(to_url("data:text/html,hi"), "data:text/html,hi");
         assert_eq!(to_url("about:blank"), "about:blank");
         assert_eq!(to_url("  "), "");
+        assert_eq!(to_url("localhost"), "https://localhost");
+        assert_eq!(
+            to_url("rust & wayland"),
+            "https://www.google.com/search?q=rust+%26+wayland"
+        );
+        assert_eq!(to_url("sonamu"), "https://www.google.com/search?q=sonamu");
     }
 
     #[test]
