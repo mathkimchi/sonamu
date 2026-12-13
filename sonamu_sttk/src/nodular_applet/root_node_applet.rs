@@ -3323,8 +3323,9 @@ mod tests {
         let settings = settings::get();
         let (gap, border) = settings.gap_and_border_px();
         let frame = f64::from(gap + border);
-        let left = f64::from(root.applet_area(&settings)[0]) + frame;
-        let [x, y] = GroupApplet::make_project_point("made");
+        let [left, width] = root.applet_area(&settings);
+        let left = f64::from(left) + frame;
+        let [x, y] = GroupApplet::make_project_point((width - 2 * (gap + border)) as f32);
         let position = [left + x, frame + y];
         for kind in [
             MouseEventKind::Motion,

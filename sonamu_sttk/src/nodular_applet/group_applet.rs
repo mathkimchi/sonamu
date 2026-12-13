@@ -145,10 +145,17 @@ const ICONS: [(char, &str); 20] = [
 const MAX_OPTIONS: usize = 20;
 /// Before the directory, on its row
 const DIRECTORY_LABEL: &str = "directory: ";
-/// Between the icon and the name, on the title row; also before the button making a group a project
+/// Between the icon and the name, on the title row
 const TITLE_GAP: &str = "  ";
-/// The title row's button making a group a project (#186), right of its name
+/// The title row's button making a group a project (#186), at its right end
 const MAKE_PROJECT: &str = "make project";
+
+/// The button making a group a project, at the right end of the title row of an overview `width` wide: its left and
+/// width
+fn make_project_area(width: f32) -> [f32; 2] {
+    let button = ui::text_width(MAKE_PROJECT) + PAD;
+    [width - PAD / 2.0 - button, button]
+}
 
 /// What a `NEW_ROWS` row adds
 #[derive(Clone, Copy)]
@@ -902,26 +909,23 @@ impl GroupApplet {
         PAD + ui::text_width(&format!("{}{TITLE_GAP}", self.shown_icon()))
     }
 
-    /// The title row's button making it a project, right of its name: its left and width, if it shows (a plain
-    /// group, not being renamed, with a project store)
+    /// The title row's button making it a project (`make_project_area`), if it shows (a plain group, not being
+    /// renamed, with a project store)
     fn make_project_button(&self) -> Option<[f32; 2]> {
         let shows = self.project.is_none()
             && self.renaming.is_none()
             && !self.is_world_root()
             && projects_path().is_some();
-        shows.then(|| {
-            let name = self.title_left() + ui::text_width(&format!("{}{TITLE_GAP}", self.name));
-            [name - PAD / 2.0, ui::text_width(MAKE_PROJECT) + PAD]
-        })
+        shows.then(|| make_project_area(self.size.width as f32))
     }
 
-    /// The middle of a plain group's button making it a project, in its overview (default icon, named `name`)
+    /// The middle of a plain group's button making it a project, in its overview `width` wide
     #[cfg(test)]
-    pub fn make_project_point(name: &str) -> [f64; 2] {
-        let left = PAD + ui::text_width(&format!("{GROUP_ICON}{TITLE_GAP}{name}{TITLE_GAP}"));
+    pub fn make_project_point(width: f32) -> [f64; 2] {
+        let [left, button] = make_project_area(width);
         let rows = overview_rows();
         [
-            f64::from(left + ui::text_width(MAKE_PROJECT) / 2.0),
+            f64::from(left + button / 2.0),
             f64::from(rows.top_of(0) + rows.height / 2.0),
         ]
     }
