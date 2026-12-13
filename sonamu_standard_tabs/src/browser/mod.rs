@@ -27,7 +27,7 @@ use sonamu_sttk::{
 use sonamu_ui::{
     display_units::{DisplayContainerSize, ToPx},
     ui_element::{Style, UIElement, UITree},
-    ui_event::{KeySymbol, MouseEvent, MouseEventKind, UIEvent},
+    ui_event::{MouseEvent, MouseEventKind, UIEvent},
 };
 use std::sync::mpsc::{Receiver, Sender, channel};
 
@@ -109,9 +109,6 @@ pub struct BrowserApplet {
     loading: bool,
     /// Typing in the url bar: the keys come here, not to the page
     editing: Option<TextInput>,
-    /// The url bar's text is as it opened: the first typed char replaces it, Backspace clears it (like a browser's
-    /// selected url)
-    untouched: bool,
     /// Why there's no page
     error: Option<String>,
     hovered: Option<usize>,
@@ -133,7 +130,6 @@ impl BrowserApplet {
             title: String::new(),
             loading: false,
             editing: None,
-            untouched: false,
             error: None,
             hovered: None,
             size: DisplayContainerSize::new(0, 0),
@@ -195,8 +191,8 @@ impl BrowserApplet {
     }
 
     fn set_editing(&mut self, editing: bool) {
-        self.editing = editing.then(|| TextInput::new(self.url.clone()));
-        self.untouched = editing;
+        // selected, like a browser's url
+        self.editing = editing.then(|| TextInput::selected(self.url.clone()));
         self.send_keys();
         self.hook.damage_window();
     }
@@ -258,12 +254,6 @@ impl BrowserApplet {
         let Some(editing) = &mut self.editing else {
             return;
         };
-        if std::mem::take(&mut self.untouched)
-            && matches!(symbol, KeySymbol::Backspace | KeySymbol::Char(_))
-            && !(modifiers.ctrl || modifiers.alt || modifiers.logo)
-        {
-            editing.text.clear();
-        }
         match editing.handle_key(symbol, modifiers) {
             Edit::Commit => {
                 let typed = editing.text.clone();
@@ -342,9 +332,6 @@ impl BrowserApplet {
             })
             .collect();
         let field = match &self.editing {
-            Some(editing) if self.untouched => {
-                ui::text(ui::one_line(&editing.text), self.palette.accent)
-            }
             Some(editing) => {
                 let columns = (width - PAD - url_left()) / ui::char_width();
                 #[expect(

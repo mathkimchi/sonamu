@@ -26,6 +26,8 @@ pub struct TextInput {
     pub text: String,
     /// A byte index in `text`; read through `cursor()`, as `text` may have been replaced since it was set
     cursor: usize,
+    /// All of `text` is selected: the first char typed replaces it, Backspace clears it, arrows keep it
+    selected: bool,
 }
 impl TextInput {
     /// The cursor at the end
@@ -34,7 +36,32 @@ impl TextInput {
         Self {
             cursor: text.len(),
             text,
+            selected: false,
         }
+    }
+
+    /// Like `new`, all of it selected (eg an old name or url to edit or replace)
+    #[must_use]
+    pub fn selected(text: String) -> Self {
+        Self {
+            selected: true,
+            ..Self::new(text)
+        }
+    }
+
+    /// Replaces the text, the cursor at its end
+    pub fn set(&mut self, text: String) {
+        *self = Self::new(text);
+    }
+
+    /// Inserts at the cursor, replacing the selection
+    pub fn insert(&mut self, text: &str) {
+        if std::mem::take(&mut self.selected) {
+            self.text.clear();
+        }
+        self.cursor = self.cursor();
+        self.text.insert_str(self.cursor, text);
+        self.cursor += text.len();
     }
 
     /// The cursor, within `text` and on a char boundary
@@ -42,7 +69,32 @@ impl TextInput {
         self.text.floor_char_boundary(self.cursor)
     }
 
+    /// The chars before the cursor
+    #[must_use]
+    pub fn cursor_chars(&self) -> usize {
+        self.text[..self.cursor()].chars().count()
+    }
+
+    /// The cursor is after the last char
+    #[must_use]
+    pub fn at_end(&self) -> bool {
+        self.cursor() == self.text.len()
+    }
+
+    /// Typing, Backspace, Left/Right; Enter commits, Esc cancels
     pub fn handle_key(&mut self, symbol: KeySymbol, modifiers: KeyModifiers) -> Edit {
+        let text_key = !(modifiers.ctrl || modifiers.alt || modifiers.logo);
+        if self.selected {
+            match symbol {
+                KeySymbol::Backspace if text_key => {
+                    self.set(String::new());
+                    return Edit::Changed;
+                }
+                KeySymbol::Char(c) if text_key && !c.is_control() => self.set(String::new()),
+                KeySymbol::ArrowKeyLeft | KeySymbol::ArrowKeyRight => self.selected = false,
+                _ => {}
+            }
+        }
         self.cursor = self.cursor();
         let before = self.text[..self.cursor]
             .chars()
@@ -59,9 +111,7 @@ impl TextInput {
                 self.text.remove(self.cursor);
                 return Edit::Changed;
             }
-            KeySymbol::Char(c)
-                if !c.is_control() && !modifiers.ctrl && !modifiers.alt && !modifiers.logo =>
-            {
+            KeySymbol::Char(c) if !c.is_control() && text_key => {
                 self.text.insert(self.cursor, c);
                 self.cursor += c.len_utf8();
                 return Edit::Changed;
@@ -78,9 +128,15 @@ impl TextInput {
         self.element_within(focused, palette, usize::MAX)
     }
 
-    /// Like `element`, its start cut (`…`) as needed so the cursor shows within `columns`
+    /// Like `element`, its start cut (`…`) as needed so the cursor shows within `columns`; selected text in the
+    /// accent color
     #[must_use]
     pub fn element_within(&self, focused: bool, palette: &Palette, columns: usize) -> UIElement {
+        let text = if self.selected {
+            palette.accent
+        } else {
+            palette.fg
+        };
         let (before, after) = self.text.split_at(self.cursor());
         let mut before = super::one_line(before);
         if super::columns(&before) >= columns {
@@ -91,9 +147,9 @@ impl TextInput {
         }
         let cursor = if focused { "│" } else { "" };
         super::spans([
-            (before, palette.fg),
+            (before, text),
             (cursor.to_owned(), palette.accent),
-            (super::one_line(after), palette.fg),
+            (super::one_line(after), text),
         ])
     }
 }
