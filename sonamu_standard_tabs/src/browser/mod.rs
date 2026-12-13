@@ -453,13 +453,11 @@ impl StandardApplet for BrowserApplet {
                     self.hook.damage_treeview();
                 }
                 PageEvent::Loading(loading) => self.loading = loading,
-                // a new tab is a new page beside this one
-                PageEvent::OpenPage(url) => {
-                    self.hook.request(NodeRequest::OpenSibling(OpenApplet {
-                        applet: BROWSER_SPAWNER.to_owned(),
-                        args: vec![url],
-                    }))
-                }
+                // a new tab is a new page under this one
+                PageEvent::OpenPage(url) => self.hook.request(NodeRequest::Open(OpenApplet {
+                    applet: BROWSER_SPAWNER.to_owned(),
+                    args: vec![url],
+                })),
             }
             self.hook.damage_window();
         }

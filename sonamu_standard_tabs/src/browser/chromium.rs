@@ -27,7 +27,7 @@ pub enum PageEvent {
     History(History),
     Loading(bool),
     /// It opened a new window (eg a `target=_blank` link, `window.open`): that window is closed, and this url should
-    /// open in a new page (a window that kept a way back, eg a sign-in popup, loses it)
+    /// open in a new page, its child (a window that kept a way back, eg a sign-in popup, loses it)
     OpenPage(String),
 }
 
