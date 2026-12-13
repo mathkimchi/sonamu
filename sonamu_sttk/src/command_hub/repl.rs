@@ -18,7 +18,8 @@ use sonamu_common::settings::Palette;
 use sonamu_script::EvalHandle;
 use sonamu_ui::color::Color;
 use sonamu_ui::{
-    ui_element::CharGrid,
+    text::Span,
+    ui_element::{CharCellStyle, CharGrid, UIElement},
     ui_event::{KeyModifiers, KeySymbol},
 };
 use std::{
@@ -571,11 +572,28 @@ impl Repl {
             .map(|c| if c == '\n' { '↵' } else { c })
             .collect();
         put(grid, row, start, &visible, palette.fg);
+        // the text fields' line (`TextInput`), on the char after it
         if let Some(cell) =
             (start + cursor - skip < width).then(|| grid.get_char_mut(row, start + cursor - skip))
         {
-            cell.set_fg(bar_bg(palette)).set_bg(palette.fg);
+            cell.set_fg(palette.fg)
+                .combine_style(CharCellStyle::CURSOR_LINE);
         }
+    }
+
+    /// The prompt as a line of text (`PROMPT`, then the field), its start cut to keep the cursor within `columns`;
+    /// nothing while running, like a shell, but the agent's question
+    pub fn prompt_element(&self, columns: usize, palette: &Palette) -> UIElement {
+        if self.asking() {
+            return crate::ui::text("Run this? y/n", palette.accent);
+        }
+        if self.running() {
+            return UIElement::Nothing;
+        }
+        let field = self
+            .prompt
+            .spans(true, palette, columns.saturating_sub(PROMPT.len()));
+        crate::ui::styled([Span::new(PROMPT, palette.accent)].into_iter().chain(field))
     }
 }
 

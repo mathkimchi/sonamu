@@ -155,14 +155,14 @@ impl TextInput {
             palette.fg
         };
         let (before, after) = self.text.split_at(self.cursor());
-        let mut before = super::one_line(before);
+        let mut before = shown(before);
         if super::columns(&before) >= columns {
             while super::columns(&before) + 2 > columns && !before.is_empty() {
                 before.remove(0);
             }
             before.insert(0, '…');
         }
-        let after = super::one_line(after);
+        let after = shown(after);
         let (at, after) = match after.chars().next() {
             Some(c) => (c.to_string(), after[c.len_utf8()..].to_owned()),
             None if focused => (" ".to_owned(), String::new()),
@@ -174,6 +174,11 @@ impl TextInput {
         }
         [Span::new(before, text), at, Span::new(after, text)]
     }
+}
+
+/// A field's text on one line: a pasted line break shows as `↵`
+fn shown(text: &str) -> String {
+    super::one_line(&text.replace('\n', "↵"))
 }
 
 /// An on / off switch (place with `Rows::text`)

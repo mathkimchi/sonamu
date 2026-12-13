@@ -47,7 +47,7 @@ use sonamu_common::{
     },
 };
 use sonamu_ui::{
-    display_units::DisplayContainerSize,
+    display_units::{DisplayContainerSize, ToPx},
     ui_element::{CharGrid, Style, UIElement, UITree, font_size},
     ui_event::{KeyModifiers, KeySymbol, MouseEvent, MouseEventKind, SwipePhase, UIEvent},
     winit_backend::ScreenArea,
@@ -2152,7 +2152,7 @@ pub fn is_keybind(ui_event: &UIEvent) -> bool {
 /// Rows the buffer line takes below the panes: one when it always shows, else none (it shows over them)
 fn buffer_line_height(settings: &Settings) -> u32 {
     match settings.buffer_line {
-        BufferLine::Always => CharGrid::new_empty(1, 1).display_size().height,
+        BufferLine::Always => ui::row_height().ceil().to_px(),
         BufferLine::BufferMode => 0,
     }
 }
@@ -2240,32 +2240,40 @@ fn buffer_line(
         }
     };
     let shown = &lines[buffer_window(lines.len(), last, scroll)];
-    let bar_rows = usize::from(bar != Bar::None);
-    let mut grid = CharGrid::new_empty(columns, shown.len() + bar_rows);
+    let width = size.width as f32;
+    let mut grid = CharGrid::new_empty(columns, shown.len());
     repl::draw_lines(&mut grid, 0, shown, palette.accent);
-    let prompt_row = shown.len();
-    match bar {
-        Bar::Prompt(_) => {
-            ui::fill_row(&mut grid, prompt_row, ui::raised_bg(palette));
-            repl.draw_prompt(&mut grid, prompt_row, palette);
-        }
-        Bar::Insert => {
-            ui::fill_row(&mut grid, prompt_row, ui::raised_bg(palette));
-            ui::put(&mut grid, prompt_row, 1, "-- INSERT --", palette.accent);
-        }
-        Bar::None => {}
-    }
-    let height = grid.display_size().height as f32;
+    let output = if shown.is_empty() {
+        0.0
+    } else {
+        grid.display_size().height as f32
+    };
+    // a row like the other text fields'
+    let field_columns = ((width - 2.0 * ui::PAD) / ui::char_width()).to_px() as usize;
+    let field = match bar {
+        Bar::Prompt(_) => Some(repl.prompt_element(field_columns, palette)),
+        Bar::Insert => Some(ui::text("-- INSERT --", palette.accent)),
+        Bar::None => None,
+    };
+    let bar_rows = ui::Rows::new(output);
+    let height = output
+        + if field.is_some() {
+            bar_rows.height
+        } else {
+            0.0
+        };
     let top = size.height as f32 - height;
     let mut children = vec![
         // the grid is whole cells; the bar spans the screen
-        ui::rect(
-            ui::raised_bg(palette),
-            [0.0, 0.0],
-            [size.width as f32, height],
-        ),
-        grid.element().into(),
+        ui::rect(ui::raised_bg(palette), [0.0, 0.0], [width, height]),
     ];
+    if !shown.is_empty() {
+        children.push(grid.element().into());
+    }
+    children.extend(field.map(|field| {
+        let text = bar_rows.text(field, ui::PAD, width - ui::PAD);
+        bar_rows.row(0, width, None, vec![text])
+    }));
     // only through the whole history: unscrolled, it shows just the last entry
     if scroll > 0 {
         children.extend(ui::grid_scrollbar(
