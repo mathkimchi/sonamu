@@ -144,7 +144,7 @@
       ]
     },
     "browser": {
-      "description": "Program started by `spawn_browser` and a group's `+ browser`; `None`: `$BROWSER`, else the first installed of a list",
+      "description": "Program started by `spawn_browser` and the treeview's New › Browser; `None`: `$BROWSER`, else the first installed of a list",
       "type": [
         "string",
         "null"

@@ -13,7 +13,7 @@ use crate::{
     },
     project_store::{ProjectId, ProjectMeta, ProjectTree},
     session,
-    standard_keybinds::{browser, terminal},
+    standard_keybinds::{BROWSER_SPAWNER, terminal},
     ui::{
         self, PAD, Rows,
         path_input::{PathInput, PathKey, tilde},
@@ -148,6 +148,8 @@ enum New {
     Group,
     /// A project selector (#112), making new projects under this project if it is one
     Project,
+    /// A Chromium page (#163)
+    Browser,
     Program(fn() -> String),
 }
 /// Cells on a line that add to it: label, key, and what it adds
@@ -155,7 +157,7 @@ const NEW_ROWS: [(&str, char, New); 4] = [
     ("+ project  (p)", 'p', New::Project),
     ("+ group  (g)", 'g', New::Group),
     ("+ terminal  (t)", 't', New::Program(terminal)),
-    ("+ browser  (b)", 'b', New::Program(browser)),
+    ("+ browser  (b)", 'b', New::Browser),
 ];
 // Text is the settings' palette: `fg`, hints `inactive`
 fn hint() -> Color {
@@ -893,6 +895,12 @@ impl GroupApplet {
             New::Group => Self::empty(self.holder.directory.clone()),
             New::Project => {
                 ProjectManagerApplet::initializer(self.project.unwrap_or(ProjectId::ROOT))
+            }
+            New::Browser => {
+                let Some(initializer) = self.holder.initializer(BROWSER_SPAWNER, &[]) else {
+                    return;
+                };
+                initializer
             }
         };
         if let Some(id) = self.holder.tree.add_child(root, initializer) {

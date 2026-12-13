@@ -336,7 +336,11 @@ impl NodeHolder {
     }
 
     /// From the applet registered under `applet`
-    fn initializer(&self, applet: &str, args: &[&str]) -> Option<NodularAppletInitializer> {
+    pub(super) fn initializer(
+        &self,
+        applet: &str,
+        args: &[&str],
+    ) -> Option<NodularAppletInitializer> {
         let spawner = self.applet_spawners.read().unwrap().get(applet).cloned();
         let initializer = spawner.and_then(|spawner| spawner.create_initializer(args));
         if initializer.is_none() {

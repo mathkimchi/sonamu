@@ -53,7 +53,7 @@ pub fn terminal() -> String {
         &TERMINALS,
     )
 }
-/// Started by `spawn_browser` and a group's `+ browser`
+/// Started by `spawn_browser` and the treeview's New › Browser
 #[must_use]
 pub fn browser() -> String {
     pick_program(settings::get().browser.clone(), Some("BROWSER"), &BROWSERS)
