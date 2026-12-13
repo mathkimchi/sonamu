@@ -113,7 +113,7 @@ pub struct Settings {
     pub displays: IndexMap<String, Display>,
     /// Program started by Super+T; `None`: `$TERMINAL`, else the first installed of a list
     pub terminal: Option<String>,
-    /// Program started by `spawn_browser` and the treeview's New › Browser; `None`: `$BROWSER`, else the first installed of a list
+    /// Browser program, used if `standard_keybinds::browser` is `Browser::Program` (now Chromium pages are); `None`: `$BROWSER`, else the first installed of a list
     pub browser: Option<String>,
     /// Program the file manager opens PDFs in; `None`: the first installed of zathura, okular, evince
     pub pdf_viewer: Option<String>,

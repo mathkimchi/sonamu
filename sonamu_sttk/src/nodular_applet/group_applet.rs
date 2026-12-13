@@ -13,7 +13,7 @@ use crate::{
     },
     project_store::{ProjectId, ProjectMeta, ProjectTree},
     session,
-    standard_keybinds::{BROWSER_SPAWNER, terminal},
+    standard_keybinds::terminal,
     ui::{
         self, PAD, Rows,
         path_input::{PathInput, PathKey, tilde},
@@ -26,8 +26,8 @@ use sonamu_common::{
     sap::{
         detached::{DetachedClient, DetachedTree},
         packets::{
-            AwaitedWl, NewWlSurface, NodeAction, OpenApplet, SpawnPosition, StandardEvent,
-            StandardRequest,
+            AwaitedWl, NewApplet, NewWlSurface, NodeAction, OpenApplet, SpawnPosition,
+            StandardEvent, StandardRequest,
         },
         session::{SavedApplet, SavedTree},
     },
@@ -148,7 +148,7 @@ enum New {
     Group,
     /// A project selector (#112), making new projects under this project if it is one
     Project,
-    /// A Chromium page (#163)
+    /// A browser (`standard_keybinds::browser`)
     Browser,
     Program(fn() -> String),
 }
@@ -897,10 +897,8 @@ impl GroupApplet {
                 ProjectManagerApplet::initializer(self.project.unwrap_or(ProjectId::ROOT))
             }
             New::Browser => {
-                let Some(initializer) = self.holder.initializer(BROWSER_SPAWNER, &[]) else {
-                    return;
-                };
-                initializer
+                self.holder.spawn(root, NewApplet::Browser, false);
+                return;
             }
         };
         if let Some(id) = self.holder.tree.add_child(root, initializer) {

@@ -53,9 +53,23 @@ pub fn terminal() -> String {
         &TERMINALS,
     )
 }
-/// Started by `spawn_browser` and the treeview's New › Browser
+/// How a browser opens (`spawn_browser`, a group's `+ browser`, the treeview's New › Browser)
+pub enum Browser {
+    /// A page of an applet, eg Sonamu's own Chromium (`BROWSER_SPAWNER`, #163)
+    Applet(&'static str),
+    /// A program's window, eg Firefox (`browser_program`)
+    Program(String),
+}
+
+/// The browser everything opens. Switch here: `Browser::Program(browser_program())` opens the `browser` setting's (eg Firefox)
 #[must_use]
-pub fn browser() -> String {
+pub fn browser() -> Browser {
+    Browser::Applet(BROWSER_SPAWNER)
+}
+
+/// The `browser` setting, else `$BROWSER`, else the first installed of `BROWSERS`
+#[must_use]
+pub fn browser_program() -> String {
     pick_program(settings::get().browser.clone(), Some("BROWSER"), &BROWSERS)
 }
 /// Opens PDFs in the file manager (its window becomes the document)
@@ -175,14 +189,6 @@ pub const KEYBIND_COMMANDS: &[CommandSpec] = &[
     },
     CommandSpec {
         name: "spawn_browser_sibling",
-        args: ArgKind::None,
-    },
-    CommandSpec {
-        name: "browser",
-        args: ArgKind::None,
-    },
-    CommandSpec {
-        name: "browser_sibling",
         args: ArgKind::None,
     },
     CommandSpec {
@@ -315,7 +321,7 @@ pub fn standard_keybind_request(ui_event: &UIEvent) -> Option<NodeRequest> {
 
 /// The keybind (setting `keybinds`) for this key, if it's a node command: `quit`, `wrap_group`, `close`,
 /// `toggle_half`, `spawn(program)`, `spawn_sibling(program)`, `swap_sibling(offset)`, `spawn_terminal`,
-/// `spawn_browser` (`terminal()`, `browser()`; `_sibling` too), `browser` (`_sibling` too) and `url_bar`.
+/// `spawn_browser` (`terminal()`, `browser()`; `_sibling` too) and `url_bar`.
 ///
 /// Traversal and the root's own keybinds are the root's (`nodular_applet::traversal`, `RootKeybind`).
 #[must_use]
@@ -331,8 +337,19 @@ pub fn standard_keybind(ui_event: &UIEvent) -> Option<KeybindCommand> {
     Some(match name.as_str() {
         "spawn_terminal" => spawn("spawn", terminal()),
         "spawn_terminal_sibling" => spawn("spawn_sibling", terminal()),
-        "spawn_browser" => spawn("spawn", browser()),
-        "spawn_browser_sibling" => spawn("spawn_sibling", browser()),
+        "spawn_browser" | "spawn_browser_sibling" => {
+            let sibling = name.ends_with("_sibling");
+            match browser() {
+                // a new page, its url bar taking the keys
+                Browser::Applet(applet) => KeybindCommand {
+                    name: (if sibling { "add_sibling" } else { "add_child" }).to_owned(),
+                    args: vec![Value::String(applet.to_owned())],
+                },
+                Browser::Program(program) => {
+                    spawn(if sibling { "spawn_sibling" } else { "spawn" }, program)
+                }
+            }
+        }
         // the project manager, where new things go (#112)
         "projects" => KeybindCommand {
             name: "add_child".to_owned(),
@@ -341,15 +358,6 @@ pub fn standard_keybind(ui_event: &UIEvent) -> Option<KeybindCommand> {
         "projects_sibling" => KeybindCommand {
             name: "add_sibling".to_owned(),
             args: vec![Value::String(project_manager::SPAWNER.to_owned())],
-        },
-        // a new page, its url bar taking the keys
-        "browser" => KeybindCommand {
-            name: "add_child".to_owned(),
-            args: vec![Value::String(BROWSER_SPAWNER.to_owned())],
-        },
-        "browser_sibling" => KeybindCommand {
-            name: "add_sibling".to_owned(),
-            args: vec![Value::String(BROWSER_SPAWNER.to_owned())],
         },
         // the `browser` applet's command (its node's applet); nothing elsewhere
         "url_bar" => KeybindCommand {

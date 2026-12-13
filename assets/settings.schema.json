@@ -144,7 +144,7 @@
       ]
     },
     "browser": {
-      "description": "Program started by `spawn_browser` and the treeview's New › Browser; `None`: `$BROWSER`, else the first installed of a list",
+      "description": "Browser program, used if `standard_keybinds::browser` is `Browser::Program` (now Chromium pages are); `None`: `$BROWSER`, else the first installed of a list",
       "type": [
         "string",
         "null"

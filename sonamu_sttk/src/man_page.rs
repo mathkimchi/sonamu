@@ -141,8 +141,6 @@ fn describe(action: &Action) -> String {
         ("spawn_terminal_sibling", _) => "spawn terminal as sibling".to_owned(),
         ("spawn_browser", _) => "spawn browser".to_owned(),
         ("spawn_browser_sibling", _) => "spawn browser as sibling".to_owned(),
-        ("browser", _) => "new Chromium page".to_owned(),
-        ("browser_sibling", _) => "new Chromium page as sibling".to_owned(),
         ("url_bar", _) => "type in the page's url bar".to_owned(),
         ("swap_sibling", _) => format!("swap with the {} sibling", direction(number(0))),
         ("pluck_place", _) => "pluck/place the focused node".to_owned(),

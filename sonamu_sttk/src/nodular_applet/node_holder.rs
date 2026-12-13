@@ -10,7 +10,7 @@ use crate::{
         node_tree::{AttachClient, NodeId, NodeTree, SpawnClient},
         project_manager,
     },
-    standard_keybinds::{browser, terminal},
+    standard_keybinds::{Browser, browser, terminal},
 };
 use calloop::LoopHandle;
 use sonamu_common::{
@@ -268,19 +268,13 @@ impl NodeHolder {
 
     /// Adds the applet under the node or after it, focused inside.
     /// A program's window goes there when it arrives.
-    fn spawn(&mut self, id: NodeId, applet: NewApplet, sibling: bool) {
+    pub(super) fn spawn(&mut self, id: NodeId, applet: NewApplet, sibling: bool) {
         let initializer = match applet {
-            NewApplet::Terminal | NewApplet::Browser => {
-                let program = if applet == NewApplet::Terminal {
-                    terminal()
-                } else {
-                    browser()
-                };
-                if self.run(&program) {
-                    self.wl_target = Some((id, sibling));
-                }
-                return;
-            }
+            NewApplet::Terminal => return self.run_at(id, sibling, &terminal()),
+            NewApplet::Browser => match browser() {
+                Browser::Program(program) => return self.run_at(id, sibling, &program),
+                Browser::Applet(applet) => self.initializer(applet, &[]),
+            },
             NewApplet::Group => Some(GroupApplet::empty(self.directory.clone())),
             NewApplet::Projects => self.initializer(project_manager::SPAWNER, &[]),
             NewApplet::FileManager => {
@@ -294,6 +288,13 @@ impl NodeHolder {
         };
         if let Some(initializer) = initializer {
             self.add_focused(id, sibling, initializer);
+        }
+    }
+
+    /// Starts the program; its window goes under the node or (`sibling`) after it when it arrives
+    fn run_at(&mut self, id: NodeId, sibling: bool, program: &str) {
+        if self.run(program) {
+            self.wl_target = Some((id, sibling));
         }
     }
 
@@ -336,11 +337,7 @@ impl NodeHolder {
     }
 
     /// From the applet registered under `applet`
-    pub(super) fn initializer(
-        &self,
-        applet: &str,
-        args: &[&str],
-    ) -> Option<NodularAppletInitializer> {
+    fn initializer(&self, applet: &str, args: &[&str]) -> Option<NodularAppletInitializer> {
         let spawner = self.applet_spawners.read().unwrap().get(applet).cloned();
         let initializer = spawner.and_then(|spawner| spawner.create_initializer(args));
         if initializer.is_none() {
