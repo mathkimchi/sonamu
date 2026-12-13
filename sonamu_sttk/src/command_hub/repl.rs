@@ -7,7 +7,10 @@ use super::{
     shell::{self, Shell},
 };
 use crate::ui::{bg, raised_bg as bar_bg};
-use crate::ui::{fill_row, put};
+use crate::ui::{
+    fields::{Edit, TextInput},
+    fill_row, put,
+};
 use serde_json::json;
 use sonamu_common::command::Value;
 use sonamu_common::settings::ERROR;
@@ -151,9 +154,7 @@ pub(crate) struct Repl {
     /// What a line without a prefix runs
     default: Kind,
     /// The thing that is currently being typed
-    prompt: String,
-    /// In chars, into `prompt`
-    cursor: usize,
+    prompt: TextInput,
     /// Shown above the prompt until the next key (eg Tab's candidates)
     pub hint: Option<String>,
     /// Like `hint`, in red (eg that there's no agent)
@@ -177,8 +178,7 @@ impl Repl {
         Self {
             history: Vec::new(),
             default,
-            prompt: String::new(),
-            cursor: 0,
+            prompt: TextInput::new(String::new()),
             hint: None,
             warning: None,
             recalling: None,
@@ -215,18 +215,8 @@ impl Repl {
             return true;
         }
         match key {
-            KeySymbol::Enter if modifiers.shift => self.insert("\n"),
+            KeySymbol::Enter if modifiers.shift => self.prompt.insert("\n"),
             KeySymbol::Enter => self.enter(),
-            KeySymbol::Backspace => {
-                if self.cursor > 0 {
-                    self.cursor -= 1;
-                    self.prompt.remove(self.byte_index(self.cursor));
-                }
-            }
-            KeySymbol::ArrowKeyLeft => self.cursor = self.cursor.saturating_sub(1),
-            KeySymbol::ArrowKeyRight => {
-                self.cursor = (self.cursor + 1).min(self.prompt.chars().count());
-            }
             KeySymbol::ArrowKeyUp => self.recall_command(true),
             KeySymbol::ArrowKeyDown => self.recall_command(false),
             KeySymbol::Escape => self.clear_prompt(),
@@ -243,16 +233,11 @@ impl Repl {
                 // also whatever runs before them (eg a stuck binding)
                 sonamu_script::interrupt();
             }
-            // Ctrl/Alt/Super combinations aren't text
-            KeySymbol::Char(key_char)
-                if !(modifiers.ctrl
-                    || modifiers.alt
-                    || modifiers.logo
-                    || key_char.is_control()) =>
-            {
-                self.insert(key_char.encode_utf8(&mut [0; 4]));
-            }
-            _ => return false,
+            // typing, Backspace, Left/Right
+            _ => match self.prompt.handle_key(key, modifiers) {
+                Edit::Changed | Edit::Moved => {}
+                Edit::Commit | Edit::Cancel | Edit::Ignored => return false,
+            },
         }
         true
     }
@@ -263,18 +248,17 @@ impl Repl {
     }
 
     pub fn prompt_is_empty(&self) -> bool {
-        self.prompt.is_empty()
+        self.prompt.text.is_empty()
     }
 
     pub fn clear_prompt(&mut self) {
-        self.prompt.clear();
-        self.cursor = 0;
+        self.prompt.set(String::new());
         self.recalling = None;
     }
 
     fn enter(&mut self) {
-        let command = std::mem::take(&mut self.prompt);
-        self.cursor = 0;
+        let command = std::mem::take(&mut self.prompt.text);
+        self.prompt.set(String::new());
         self.recalling = None;
         if command.trim().is_empty() {
             return;
@@ -370,18 +354,17 @@ impl Repl {
                 };
                 let draft = match self.recalling.take() {
                     Some((_, draft)) => draft,
-                    None => self.prompt.clone(),
+                    None => self.prompt.text.clone(),
                 };
-                self.prompt.clone_from(command);
+                self.prompt.set(command.clone());
                 self.recalling = Some((index, draft));
             }
             None => {
                 if let Some((_, draft)) = self.recalling.take() {
-                    self.prompt = draft;
+                    self.prompt.set(draft);
                 }
             }
         }
-        self.cursor = self.prompt.chars().count();
     }
 
     /// Checks the agent, if it's the default: `warning` when there's none
@@ -395,25 +378,26 @@ impl Repl {
     /// Asks what could follow the prompt, when the cursor is at its end: the script thread for Luau, `shell` for
     /// shell
     fn start_completion(&mut self) {
-        if self.cursor != self.prompt.chars().count() {
+        if !self.prompt.at_end() {
             return;
         }
         let waker = Arc::clone(&self.waker);
         let notify = move || waker();
-        let candidates = match Kind::of(&self.prompt, self.default) {
+        let candidates = match Kind::of(&self.prompt.text, self.default) {
             (Kind::Luau, code) => sonamu_script::complete(code.to_string(), notify),
             (Kind::Shell, line) => shell::complete(line.to_string(), notify),
             (Kind::Agent, _) => return,
         };
-        self.completing = Some((self.prompt.clone(), candidates));
+        self.completing = Some((self.prompt.text.clone(), candidates));
     }
 
     /// Completes the prompt's last word (Luau: an identifier; shell: up to whitespace): the only candidate, or what
     /// they all start with (listed in the hint)
     fn complete(&mut self, candidates: &[String]) {
-        let shell = Kind::of(&self.prompt, self.default).0 == Kind::Shell;
+        let shell = Kind::of(&self.prompt.text, self.default).0 == Kind::Shell;
         let word_start = self
             .prompt
+            .text
             .char_indices()
             .rev()
             .find(|&(_, c)| {
@@ -442,8 +426,9 @@ impl Repl {
                 common.to_string()
             }
         };
-        self.prompt.replace_range(word_start.., &completed);
-        self.cursor = self.prompt.chars().count();
+        let mut prompt = std::mem::take(&mut self.prompt.text);
+        prompt.replace_range(word_start.., &completed);
+        self.prompt.set(prompt);
     }
 
     /// Inserts the clipboard's text at the cursor (newlines kept: it's Luau)
@@ -451,7 +436,7 @@ impl Repl {
         let Some(text) = sonamu_common::clipboard::paste() else {
             return;
         };
-        self.insert(&text.trim_end_matches(['\n', '\r']).replace("\r\n", "\n"));
+        (self.prompt).insert(&text.trim_end_matches(['\n', '\r']).replace("\r\n", "\n"));
     }
 
     /// Copies the last entry's prints and result (like a terminal's Ctrl+Shift+C)
@@ -466,18 +451,6 @@ impl Repl {
         sonamu_common::clipboard::copy(format!("{}{result}", entry.printed));
     }
 
-    fn insert(&mut self, text: &str) {
-        self.prompt.insert_str(self.byte_index(self.cursor), text);
-        self.cursor += text.chars().count();
-    }
-
-    fn byte_index(&self, char_index: usize) -> usize {
-        self.prompt
-            .char_indices()
-            .nth(char_index)
-            .map_or(self.prompt.len(), |(index, _)| index)
-    }
-
     /// Takes what threads sent: evals' prints and results, Tab's candidates, the agent's check
     pub fn wake(&mut self) {
         if let Some(checking) = &self.checking
@@ -490,7 +463,7 @@ impl Repl {
             && let Ok(candidates) = candidates.try_recv()
         {
             // unless it was typed on meanwhile
-            if *prompt == self.prompt {
+            if *prompt == self.prompt.text {
                 self.complete(&candidates);
             }
             self.completing = None;
@@ -587,17 +560,19 @@ impl Repl {
         fill_row(grid, row, bar_bg(palette));
         let start = put(grid, row, 0, PROMPT, palette.accent);
         let room = width.saturating_sub(start).max(1);
-        let skip = self.cursor.saturating_sub(room - 1);
+        let cursor = self.prompt.cursor_chars();
+        let skip = cursor.saturating_sub(room - 1);
         // a pasted newline shows as `↵`
         let visible: String = self
             .prompt
+            .text
             .chars()
             .skip(skip)
             .map(|c| if c == '\n' { '↵' } else { c })
             .collect();
         put(grid, row, start, &visible, palette.fg);
-        if let Some(cell) = (start + self.cursor - skip < width)
-            .then(|| grid.get_char_mut(row, start + self.cursor - skip))
+        if let Some(cell) =
+            (start + cursor - skip < width).then(|| grid.get_char_mut(row, start + cursor - skip))
         {
             cell.set_fg(bar_bg(palette)).set_bg(palette.fg);
         }
@@ -738,12 +713,12 @@ mod tests {
         let mut repl = Repl::new(Kind::Agent, Arc::new(|| {}));
         for typed in ["$ls /us", "$/us"] {
             repl.clear_prompt();
-            repl.insert(typed);
+            repl.prompt.insert(typed);
             repl.handle_key(KeySymbol::Char('\t'), KeyModifiers::NONE);
             while repl.completing.is_some() {
                 repl.wake();
             }
-            assert_eq!(repl.prompt, typed.replace("/us", "/usr/"));
+            assert_eq!(repl.prompt.text, typed.replace("/us", "/usr/"));
         }
     }
 
@@ -785,11 +760,11 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         let typed = |file: &str| format!("$sleep 0.5; touch {}", dir.join(file).display());
         let mut closed = Repl::new(Kind::Luau, Arc::new(|| {}));
-        closed.insert(&typed("closed"));
+        closed.prompt.insert(&typed("closed"));
         closed.handle_key(KeySymbol::Enter, KeyModifiers::NONE);
         drop(closed);
         let mut cleared = Repl::new(Kind::Luau, Arc::new(|| {}));
-        cleared.insert(&typed("cleared"));
+        cleared.prompt.insert(&typed("cleared"));
         cleared.handle_key(KeySymbol::Enter, KeyModifiers::NONE);
         cleared.history.clear();
         cleared.wake();
@@ -827,7 +802,7 @@ mod tests {
                 .contains("`agent_url` isn't set")
         );
 
-        repl.insert("hi");
+        repl.prompt.insert("hi");
         repl.handle_key(KeySymbol::Enter, KeyModifiers::NONE);
         while repl.running() {
             repl.wake();
