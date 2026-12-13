@@ -216,9 +216,17 @@ impl RootNodeApplet {
         else {
             return false;
         };
-        if is_buffer_mode_key(ui_event) {
-            self.set_buffer_mode(!self.buffer_mode);
-            return true;
+        match buffer_mode_key(ui_event) {
+            Some(BufferModeKey::Toggle) => {
+                self.set_buffer_mode(!self.buffer_mode);
+                return true;
+            }
+            Some(BufferModeKey::Search) => {
+                self.repl.set_prompt("?");
+                self.set_buffer_mode(true);
+                return true;
+            }
+            None => {}
         }
         if self.buffer_mode {
             if let (true, Some(key)) = (pressed, symbol) {
@@ -2142,13 +2150,23 @@ impl RootKeybind {
     }
 }
 
-/// Whether it's the `buffer_mode` keybind (setting `keybinds`), which toggles the buffer line
-fn is_buffer_mode_key(ui_event: &UIEvent) -> bool {
+/// A keybind (setting `keybinds`) for the buffer line, taken before it takes keys
+enum BufferModeKey {
+    /// `buffer_mode`
+    Toggle,
+    /// `search`: buffer mode with `?` typed (a web search, `repl::Kind::Search`)
+    Search,
+}
+
+fn buffer_mode_key(ui_event: &UIEvent) -> Option<BufferModeKey> {
     let &UIEvent::Key { modifiers, .. } = ui_event else {
-        return false;
+        return None;
     };
-    settings::keybind_command(ui_event, modifiers)
-        .is_some_and(|(command, _)| command == "buffer_mode")
+    match settings::keybind_command(ui_event, modifiers)?.0.as_str() {
+        "buffer_mode" => Some(BufferModeKey::Toggle),
+        "search" => Some(BufferModeKey::Search),
+        _ => None,
+    }
 }
 
 /// Whether the root or a node acts on this key, rather than a focused wl client.
@@ -2157,7 +2175,7 @@ pub fn is_keybind(ui_event: &UIEvent) -> bool {
     sonamu_common::capturing()
         || sonamu_common::BUFFER_MODE.load(Ordering::Relaxed)
         || sonamu_common::HISTORY_KEYS.load(Ordering::Relaxed)
-        || is_buffer_mode_key(ui_event)
+        || buffer_mode_key(ui_event).is_some()
         || RootKeybind::of(ui_event).is_some()
         || standard_keybind(ui_event).is_some()
         || Traversal::of(ui_event, false).is_some()

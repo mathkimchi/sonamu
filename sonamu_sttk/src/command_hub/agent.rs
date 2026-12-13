@@ -18,7 +18,7 @@ use std::{
 const MAX_TOOL_ROUNDS: usize = 8;
 
 /// What else the buffer line runs, for when there's no agent
-const OTHERS: &str = "`$` runs shell, `!` runs Luau";
+const OTHERS: &str = "`$` runs shell, `!` runs Luau, `?` searches the web";
 
 /// How long `check` waits for the server
 const CHECK_TIMEOUT: Duration = Duration::from_secs(2);

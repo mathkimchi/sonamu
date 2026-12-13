@@ -1,11 +1,12 @@
 //! A prompt with its history, shared by the command hub (Luau by default) and the root's buffer line (the agent):
-//! `!` Luau (`sonamu_script`), `$` shell
+//! `!` Luau (`sonamu_script`), `$` shell, `?` a web search
 
 use super::{
     PROMPT,
     agent::{self, Streamed},
     shell::{self, Shell},
 };
+use crate::standard_keybinds::{self, Browser};
 use crate::ui::{bg, raised_bg as bar_bg};
 use crate::ui::{
     fields::{Edit, TextInput},
@@ -49,6 +50,8 @@ pub(crate) enum Kind {
     Luau,
     /// `$`
     Shell,
+    /// `?`: a Google search in a new browser page (run as Luau: `search_code`)
+    Search,
 }
 impl Kind {
     /// The kind of `line` and the rest of it
@@ -56,6 +59,7 @@ impl Kind {
         let kind = match line.chars().next() {
             Some('!') => Self::Luau,
             Some('$') => Self::Shell,
+            Some('?') => Self::Search,
             _ => return (default, line),
         };
         (kind, &line[1..])
@@ -252,6 +256,11 @@ impl Repl {
         self.prompt.text.is_empty()
     }
 
+    /// Replaces the prompt, the cursor at its end
+    pub fn set_prompt(&mut self, text: &str) {
+        self.prompt.set(text.to_owned());
+    }
+
     pub fn clear_prompt(&mut self) {
         self.prompt.set(String::new());
         self.recalling = None;
@@ -290,9 +299,11 @@ impl Repl {
                 .inspect_err(|err| log::warn!("`{text}` failed: {err}"))
                 .ok()
                 .map(|(shell, outputs)| Running::Shell { shell, outputs }),
-            Kind::Luau => {
-                // like the old verb
-                let code = if text.trim() == "help" {
+            Kind::Luau | Kind::Search => {
+                let code = if kind == Kind::Search {
+                    search_code(text)
+                } else if text.trim() == "help" {
+                    // like the old verb
                     "help()".to_string()
                 } else {
                     text.to_string()
@@ -387,7 +398,7 @@ impl Repl {
         let candidates = match Kind::of(&self.prompt.text, self.default) {
             (Kind::Luau, code) => sonamu_script::complete(code.to_string(), notify),
             (Kind::Shell, line) => shell::complete(line.to_string(), notify),
-            (Kind::Agent, _) => return,
+            (Kind::Agent | Kind::Search, _) => return,
         };
         self.completing = Some((self.prompt.text.clone(), candidates));
     }
@@ -733,6 +744,40 @@ pub(crate) fn draw_lines<'a>(
         let column = put(grid, row, 0, accent, accent_color);
         put(grid, row, column, rest, line.fg);
     }
+}
+
+/// Opens a Google search for `query` like `spawn_browser` does: in the focused node
+fn search_code(query: &str) -> String {
+    let url = format!(
+        "https://www.google.com/search?q={}",
+        url_encoded(query.trim())
+    );
+    // percent-encoded, so no `]` ends the long string
+    match standard_keybinds::browser() {
+        Browser::Applet(applet) => {
+            format!("context.focus():add_child({applet:?}, {{ [==[{url}]==] }})")
+        }
+        Browser::Program(program) => {
+            format!("context.focus():spawn([==[{program}]==], {{ [==[{url}]==] }})")
+        }
+    }
+}
+
+/// `text` as a url's query value: unreserved bytes kept, spaces `+`, else `%XX`
+fn url_encoded(text: &str) -> String {
+    let mut encoded = String::new();
+    for byte in text.bytes() {
+        match byte {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
+                encoded.push(byte as char);
+            }
+            b' ' => encoded.push('+'),
+            _ => {
+                let _ = write!(encoded, "%{byte:02X}");
+            }
+        }
+    }
+    encoded
 }
 
 #[cfg(test)]
