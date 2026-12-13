@@ -6,9 +6,20 @@ use super::{
     desktop::{self, App},
     widgets::{Button, Cell, ScrollList, label_color},
 };
-use crate::{command_hub::program_command, icons::Icons, standard_keybinds::terminal, ui};
+use crate::{
+    command_hub::program_command,
+    icons::Icons,
+    standard_keybinds::terminal,
+    ui::{
+        self,
+        fields::{Edit, TextInput},
+    },
+};
 use sonamu_common::settings::Settings;
-use sonamu_ui::{ui_element::UITree, ui_event::KeySymbol};
+use sonamu_ui::{
+    ui_element::UITree,
+    ui_event::{KeyModifiers, KeySymbol},
+};
 
 pub const ICON: &str = "\u{f003b}";
 const SEARCH: &str = "\u{f0349}";
@@ -19,7 +30,7 @@ const COLUMNS: usize = 36;
 const NAME_COLUMN: usize = 3;
 
 pub struct Launcher {
-    query: String,
+    query: TextInput,
     /// In the matches
     selected: usize,
     list: ScrollList,
@@ -36,7 +47,7 @@ impl Launcher {
     /// Reads the apps
     pub fn open() -> Self {
         Self {
-            query: String::new(),
+            query: TextInput::new(String::new()),
             selected: 0,
             list: ScrollList::default(),
             apps: desktop::apps(),
@@ -48,7 +59,7 @@ impl Launcher {
         let mut matches: Vec<(u32, &App)> = self
             .apps
             .iter()
-            .filter_map(|app| Some((desktop::score(&app.name, &self.query)?, app)))
+            .filter_map(|app| Some((desktop::score(&app.name, &self.query.text)?, app)))
             .collect();
         // stable: by name within a score
         matches.sort_by_key(|(score, _)| std::cmp::Reverse(*score));
@@ -67,11 +78,10 @@ impl Launcher {
             lines.text(
                 0,
                 0,
-                vec![
-                    (format!("{SEARCH} "), palette.inactive),
-                    (self.query.clone(), palette.fg),
-                    ("▏".to_string(), palette.accent),
-                ],
+                [(format!("{SEARCH} "), palette.inactive)]
+                    .into_iter()
+                    .chain(self.query.spans(true, palette, COLUMNS - NAME_COLUMN))
+                    .collect(),
             ),
         ];
         let matches = self.matches();
@@ -100,7 +110,7 @@ impl Launcher {
         items
     }
 
-    pub fn key(&mut self, key: KeySymbol) -> KeyResult {
+    pub fn key(&mut self, key: KeySymbol, modifiers: KeyModifiers) -> KeyResult {
         let count = self.matches().len();
         match key {
             KeySymbol::Escape => return KeyResult::Close,
@@ -115,17 +125,14 @@ impl Launcher {
                 self.selected = ui::step(Some(self.selected), down, count).unwrap_or(0);
                 self.list.show(self.selected, SHOWN);
             }
-            KeySymbol::Backspace => {
-                self.query.pop();
-                self.selected = 0;
-                self.list.reset();
-            }
-            KeySymbol::Char(c) if !c.is_control() => {
-                self.query.push(c);
-                self.selected = 0;
-                self.list.reset();
-            }
-            _ => return KeyResult::Ignored,
+            _ => match self.query.handle_key(key, modifiers) {
+                Edit::Changed => {
+                    self.selected = 0;
+                    self.list.reset();
+                }
+                Edit::Moved => {}
+                Edit::Commit | Edit::Cancel | Edit::Ignored => return KeyResult::Ignored,
+            },
         }
         KeyResult::Changed
     }
@@ -178,7 +185,7 @@ mod tests {
     #[test]
     fn typing_filters_and_arrows_select() {
         let mut launcher = Launcher {
-            query: String::new(),
+            query: TextInput::new(String::new()),
             selected: 0,
             list: ScrollList::default(),
             apps: ["Files", "Firefox", "Foot", "Thunderbird"]
@@ -186,7 +193,7 @@ mod tests {
                 .to_vec(),
         };
         for c in "fo".chars() {
-            launcher.key(KeySymbol::Char(c));
+            launcher.key(KeySymbol::Char(c), KeyModifiers::NONE);
         }
         let names = |launcher: &Launcher| -> Vec<String> {
             launcher
@@ -197,12 +204,15 @@ mod tests {
         };
         // a prefix first, then letters in order
         assert_eq!(names(&launcher), ["Foot", "Firefox"]);
-        launcher.key(KeySymbol::ArrowKeyDown);
-        launcher.key(KeySymbol::ArrowKeyDown);
+        launcher.key(KeySymbol::ArrowKeyDown, KeyModifiers::NONE);
+        launcher.key(KeySymbol::ArrowKeyDown, KeyModifiers::NONE);
         assert_eq!(launcher.selected, 1);
-        launcher.key(KeySymbol::Backspace);
+        launcher.key(KeySymbol::Backspace, KeyModifiers::NONE);
         assert_eq!(launcher.selected, 0);
         assert_eq!(names(&launcher).len(), 3);
-        assert!(matches!(launcher.key(KeySymbol::Escape), KeyResult::Close));
+        assert!(matches!(
+            launcher.key(KeySymbol::Escape, KeyModifiers::NONE),
+            KeyResult::Close
+        ));
     }
 }

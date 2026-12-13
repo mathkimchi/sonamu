@@ -31,7 +31,7 @@ use sonamu_ui::{
     color::Color,
     display_units::ToPx,
     ui_element::{Image, Style, UIElement, UITree, font_size},
-    ui_event::{KeySymbol, MouseEvent, MouseEventKind},
+    ui_event::{KeyModifiers, KeySymbol, MouseEvent, MouseEventKind},
 };
 use std::sync::Arc;
 use system::System;
@@ -1172,11 +1172,11 @@ impl StatusBar {
     }
 
     /// A pressed key while `wants_keys`; whether it changed anything
-    pub fn handle_key(&mut self, key: KeySymbol) -> bool {
+    pub fn handle_key(&mut self, key: KeySymbol, modifiers: KeyModifiers) -> bool {
         let Some(launcher) = &mut self.launcher else {
             return false;
         };
-        match launcher.key(key) {
+        match launcher.key(key, modifiers) {
             launcher::KeyResult::Changed => true,
             launcher::KeyResult::Close => {
                 self.set_popup(None);

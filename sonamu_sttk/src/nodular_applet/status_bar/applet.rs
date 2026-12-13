@@ -18,7 +18,7 @@ use sonamu_common::{
 };
 use sonamu_ui::{
     ui_element::{Style, UITree},
-    ui_event::{KeySymbol, MouseEvent, MouseEventKind, UIEvent},
+    ui_event::{KeyModifiers, KeySymbol, MouseEvent, MouseEventKind, UIEvent},
 };
 use std::time::Duration;
 
@@ -109,9 +109,10 @@ impl StatusBarApplet {
             StandardEvent::UIEvent(UIEvent::Mouse(event)) => self.handle_mouse(event),
             StandardEvent::UIEvent(UIEvent::Key {
                 symbol: Some(key),
+                modifiers,
                 pressed: true,
                 ..
-            }) => self.handle_key(key),
+            }) => self.handle_key(key, modifiers),
             StandardEvent::Screens(screens) => {
                 if let Some(main) = screens.first() {
                     self.main_screen.clone_from(&main.name);
@@ -219,9 +220,9 @@ impl StatusBarApplet {
     }
 
     /// While the launcher takes keys, or a bare Esc while a popup is open (it closes)
-    fn handle_key(&mut self, key: KeySymbol) {
+    fn handle_key(&mut self, key: KeySymbol, modifiers: KeyModifiers) {
         let changed = if self.bar.wants_keys() {
-            self.bar.handle_key(key)
+            self.bar.handle_key(key, modifiers)
         } else if matches!(key, KeySymbol::Escape) && self.bar.has_popup() {
             self.bar.close_popup();
             true
