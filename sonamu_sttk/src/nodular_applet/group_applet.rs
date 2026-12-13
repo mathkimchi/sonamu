@@ -924,7 +924,7 @@ impl GroupApplet {
                 Err(_) => input.invalid = true,
             },
             (_, PathKey::Cancel) => self.setting_directory = None,
-            (_, PathKey::Changed) => {}
+            (_, PathKey::Changed | PathKey::Moved) => {}
             (KeySymbol::ArrowKeyDown | KeySymbol::ArrowKeyUp, PathKey::Ignored) => {
                 let down = matches!(key, KeySymbol::ArrowKeyDown);
                 input.selected = ui::step(input.selected, down, shown).or(input.selected);
@@ -1241,6 +1241,33 @@ impl GroupApplet {
         }
     }
 
+    /// The directory row, or the path being typed, and the hint row
+    fn overview_directory(&self) -> (UIElement, (&'static str, Color)) {
+        let label = "directory: ".to_owned();
+        let Some(input) = &self.setting_directory else {
+            let directory = self.holder.directory.as_ref().map_or_else(
+                || "none (the runner's)".to_string(),
+                |directory| tilde(directory),
+            );
+            return (
+                ui::text(label + &directory, hint()),
+                (self.hint_text(), hint()),
+            );
+        };
+        let settings = settings::get();
+        let field = input.spans(&settings.palette, usize::MAX);
+        let hint = if input.invalid {
+            ("Not a directory", settings::ERROR)
+        } else {
+            (
+                "Up/Down + Tab or click: complete, Enter: save (empty clears), Esc: cancel",
+                hint(),
+            )
+        };
+        let label = (label, settings.palette.fg);
+        (ui::spans([label].into_iter().chain(field)), hint)
+    }
+
     fn get_overview(&self, size: DisplayContainerSize) -> UITree {
         let width = size.width as f32;
         let text = settings::get().palette.fg;
@@ -1257,32 +1284,7 @@ impl GroupApplet {
             ),
             hint(),
         );
-        let (directory, hint) = match (&self.renaming, &self.setting_directory) {
-            (_, Some(input)) => (
-                (format!("directory: {}▏", input.path), text),
-                if input.invalid {
-                    ("Not a directory", settings::ERROR)
-                } else {
-                    (
-                        "Up/Down + Tab or click: complete, Enter: save (empty clears), Esc: cancel",
-                        hint(),
-                    )
-                },
-            ),
-            (_, None) => (
-                (
-                    format!(
-                        "directory: {}",
-                        self.holder.directory.as_ref().map_or_else(
-                            || "none (the runner's)".to_string(),
-                            |directory| tilde(directory),
-                        )
-                    ),
-                    hint(),
-                ),
-                (self.hint_text(), hint()),
-            ),
-        };
+        let (directory, hint) = self.overview_directory();
         let mut below = self.overview_options();
         let options = !below.is_empty();
         if !options {
@@ -1297,7 +1299,6 @@ impl GroupApplet {
         };
         let count = OPTIONS_ROW + below.len() + list;
         let rows = [
-            directory,
             icon_row,
             (self.color_row_text().to_string(), title_color),
             (hint.0.to_string(), hint.1),
@@ -1307,7 +1308,11 @@ impl GroupApplet {
         .map(|(text, color)| ui::text(text, color));
         let layout = overview_rows();
         let rows = (0..)
-            .zip([self.overview_title(title_color)].into_iter().chain(rows))
+            .zip(
+                [self.overview_title(title_color), directory]
+                    .into_iter()
+                    .chain(rows),
+            )
             .map(|(index, element)| {
                 let row =
                     UITree::leaf_styled(element, layout.style(index, PAD, (width - PAD).max(0.0)));

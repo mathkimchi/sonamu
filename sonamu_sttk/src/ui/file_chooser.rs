@@ -107,7 +107,7 @@ impl FileChooser {
                 self.scroll = 0;
                 Chosen::Not
             }
-            PathKey::Ignored => Chosen::Not,
+            PathKey::Moved | PathKey::Ignored => Chosen::Not,
         }
     }
 
@@ -124,9 +124,9 @@ impl FileChooser {
         if let Some(file) = self.input.parse_file() {
             return Chosen::Picked(file);
         }
-        match expand(self.input.path.trim()) {
+        match expand(self.input.path().trim()) {
             Some(path) if path.is_dir() => {
-                let typed = self.input.path.trim().trim_end_matches('/').to_owned();
+                let typed = self.input.path().trim().trim_end_matches('/').to_owned();
                 self.input.set(format!("{typed}/"));
                 self.scroll = 0;
             }
@@ -241,10 +241,7 @@ impl FileChooser {
                         .text(text(UP, palette.accent), POPUP_PAD, up_right())
                         .with_pointer(),
                     header.text(
-                        text(
-                            format!("{}▏", super::one_line(&self.input.path)),
-                            palette.fg,
-                        ),
+                        super::spans(self.input.spans(palette, usize::MAX)),
                         up_right() + POPUP_PAD,
                         width - POPUP_PAD,
                     ),

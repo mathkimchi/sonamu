@@ -1,7 +1,12 @@
 //! A path being typed (absolute or from `~`) with what it could complete to: the group overview's directory,
 //! the settings editor's files (`file_chooser`)
 
-use sonamu_ui::ui_event::{KeyModifiers, KeySymbol};
+use super::fields::{Edit, TextInput};
+use sonamu_common::settings::Palette;
+use sonamu_ui::{
+    color::Color,
+    ui_event::{KeyModifiers, KeySymbol},
+};
 use std::path::{Path, PathBuf};
 
 /// The home directory, which paths show as `~`
@@ -55,14 +60,17 @@ pub struct NotADirectory;
 pub enum PathKey {
     Ignored,
     Changed,
+    /// The cursor moved
+    Moved,
     Enter,
     Cancel,
 }
 
 #[derive(Debug, Clone)]
 pub struct PathInput {
-    pub path: String,
-    /// What's in `path`'s parent and starts with its last part: directories, then (if it takes files) files
+    /// The path typed (`path()`)
+    input: TextInput,
+    /// What's in the path's parent and starts with its last part: directories, then (if it takes files) files
     pub options: Vec<PathOption>,
     /// The last Enter was on a path that isn't what it takes
     pub invalid: bool,
@@ -85,7 +93,7 @@ impl PathInput {
 
     fn new(path: String, files: bool) -> Self {
         let mut input = Self {
-            path: String::new(),
+            input: TextInput::new(String::new()),
             options: Vec::new(),
             invalid: false,
             selected: None,
@@ -95,7 +103,15 @@ impl PathInput {
         input
     }
 
+    /// Replaces the path, the cursor at its end
     pub fn set(&mut self, path: String) {
+        self.input.set(path);
+        self.refresh();
+    }
+
+    /// The options for the path typed
+    fn refresh(&mut self) {
+        let path = &self.input.text;
         self.options = path
             .rsplit_once('/')
             .and_then(|(parent, prefix)| {
@@ -122,14 +138,25 @@ impl PathInput {
                 Some(options)
             })
             .unwrap_or_default();
-        self.path = path;
         self.invalid = false;
         self.selected = None;
     }
 
+    /// The path typed
+    #[must_use]
+    pub fn path(&self) -> &str {
+        &self.input.text
+    }
+
+    /// Its text and cursor (`TextInput::spans`), for after a label
+    #[must_use]
+    pub fn spans(&self, palette: &Palette, columns: usize) -> [(String, Color); 3] {
+        self.input.spans(true, palette, columns)
+    }
+
     /// Up to the parent directory, typed with a trailing `/`
     pub fn up(&mut self) {
-        let trimmed = self.path.trim_end_matches('/');
+        let trimmed = self.path().trim_end_matches('/');
         let parent = match trimmed.rsplit_once('/') {
             Some(("", _)) => "/".to_owned(),
             Some((parent, _)) => format!("{parent}/"),
@@ -148,7 +175,7 @@ impl PathInput {
         let Some((first, rest)) = self.options.split_first() else {
             return;
         };
-        if rest.is_empty() && first.path == self.path {
+        if rest.is_empty() && first.path == self.path() {
             if first.dir {
                 self.set(format!("{}/", first.path));
             }
@@ -163,14 +190,14 @@ impl PathInput {
                 .map_or(0, |((index, a), _)| index + a.len_utf8());
             &common[..len]
         });
-        if common.len() > self.path.len() {
+        if common.len() > self.path().len() {
             self.set(common.to_string());
         }
     }
 
     /// The directory typed (`Ok(None)` if empty), or `Err` if the path isn't an absolute directory
     pub fn parse_directory(&self) -> Result<Option<PathBuf>, NotADirectory> {
-        let path = self.path.trim();
+        let path = self.path().trim();
         if path.is_empty() {
             return Ok(None);
         }
@@ -184,28 +211,26 @@ impl PathInput {
     /// The file typed, if the path is an absolute file
     #[must_use]
     pub fn parse_file(&self) -> Option<PathBuf> {
-        expand(self.path.trim()).filter(|path| path.is_file())
+        expand(self.path().trim()).filter(|path| path.is_file())
     }
 
-    /// Typing, Backspace, Tab (complete), Enter, Esc; arrows are the caller's (they move `selected`)
+    /// `TextInput`'s keys and Tab (complete); Up/Down are the caller's (they move `selected`), so are Left/Right if
+    /// it takes them first
     pub fn handle_key(&mut self, key: KeySymbol, modifiers: KeyModifiers) -> PathKey {
-        match key {
-            KeySymbol::Enter => return PathKey::Enter,
-            KeySymbol::Escape => return PathKey::Cancel,
-            KeySymbol::Backspace => {
-                let mut path = self.path.clone();
-                path.pop();
-                self.set(path);
-            }
-            KeySymbol::Char('\t') if modifiers == KeyModifiers::NONE => self.complete(),
-            KeySymbol::Char(key_char) if !key_char.is_control() => {
-                let mut path = self.path.clone();
-                path.push(key_char);
-                self.set(path);
-            }
-            _ => return PathKey::Ignored,
+        if matches!(key, KeySymbol::Char('\t')) && modifiers == KeyModifiers::NONE {
+            self.complete();
+            return PathKey::Changed;
         }
-        PathKey::Changed
+        match self.input.handle_key(key, modifiers) {
+            Edit::Commit => PathKey::Enter,
+            Edit::Cancel => PathKey::Cancel,
+            Edit::Ignored => PathKey::Ignored,
+            Edit::Moved => PathKey::Moved,
+            Edit::Changed => {
+                self.refresh();
+                PathKey::Changed
+            }
+        }
     }
 }
 
@@ -239,12 +264,12 @@ mod tests {
         assert_eq!(names(&files), ["sub", "sea.png", "sky.glsl"]);
         files.set(format!("{typed}s"));
         files.complete();
-        assert_eq!(files.path, typed.clone() + "s");
+        assert_eq!(files.path(), typed.clone() + "s");
         files.set(format!("{typed}se"));
         files.complete();
         assert_eq!(files.parse_file(), Some(dir.join("sea.png")));
         files.up();
-        assert_eq!(files.path, typed);
+        assert_eq!(files.path(), typed);
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
@@ -253,9 +278,9 @@ mod tests {
         let dir = temp("into");
         let mut input = PathInput::file(format!("{}/su", dir.display()));
         input.complete();
-        assert_eq!(input.path, format!("{}/sub", dir.display()));
+        assert_eq!(input.path(), format!("{}/sub", dir.display()));
         input.complete();
-        assert_eq!(input.path, format!("{}/sub/", dir.display()));
+        assert_eq!(input.path(), format!("{}/sub/", dir.display()));
         std::fs::remove_dir_all(&dir).unwrap();
     }
 }
