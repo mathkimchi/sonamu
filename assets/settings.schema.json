@@ -157,6 +157,10 @@
         "null"
       ]
     },
+    "chromium": {
+      "description": "Sonamu's own Chromium (#163): its pages are tiles (the `browser` applet, Super+B)",
+      "$ref": "#/$defs/ChromiumSettings"
+    },
     "watch": {
       "description": "Extra files to watch for changes, eg the ones the program reads.",
       "type": "array",
@@ -692,6 +696,26 @@
           "description": "Brightness through DDC/CI (`ddcutil`, needs `i2c-dev` and access to `/dev/i2c-*`); else drawn darker.\nLaptop panels use their backlight.",
           "type": "boolean",
           "default": false
+        }
+      }
+    },
+    "ChromiumSettings": {
+      "description": "Sonamu's own Chromium (#163), started with its own profile and driven over the DevTools protocol",
+      "type": "object",
+      "properties": {
+        "path": {
+          "description": "Its program; `None`: the first installed of chromium, chromium-browser, google-chrome-stable, google-chrome",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "args": {
+          "description": "More command line arguments (eg `--no-sandbox` in a container)",
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
         }
       }
     }

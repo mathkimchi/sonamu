@@ -30,6 +30,17 @@ const BROWSERS: [&str; 6] = [
     "brave",
 ];
 
+/// Tried in order for Sonamu's own Chromium (the `browser` applet) when the settings don't give one
+const CHROMIUMS: [&str; 4] = [
+    "chromium",
+    "chromium-browser",
+    "google-chrome-stable",
+    "google-chrome",
+];
+
+/// The `browser` applet's spawner: Sonamu's own Chromium pages (#163)
+pub const BROWSER_SPAWNER: &str = "browser";
+
 /// Tried in order for PDFs when the settings don't give a viewer: zathura starts fast and is keyboard driven
 const PDF_VIEWERS: [&str; 3] = ["zathura", "okular", "evince"];
 
@@ -51,6 +62,12 @@ pub fn browser() -> String {
 #[must_use]
 pub fn pdf_viewer() -> String {
     pick_program(settings::get().pdf_viewer.clone(), None, &PDF_VIEWERS)
+}
+
+/// Sonamu's own Chromium, whose pages the `browser` applet shows
+#[must_use]
+pub fn chromium() -> String {
+    pick_program(settings::get().chromium.path.clone(), None, &CHROMIUMS)
 }
 
 /// The setting, else `$var` if installed, else the first installed of `fallbacks` (else the first)
@@ -158,6 +175,18 @@ pub const KEYBIND_COMMANDS: &[CommandSpec] = &[
     },
     CommandSpec {
         name: "spawn_browser_sibling",
+        args: ArgKind::None,
+    },
+    CommandSpec {
+        name: "browser",
+        args: ArgKind::None,
+    },
+    CommandSpec {
+        name: "browser_sibling",
+        args: ArgKind::None,
+    },
+    CommandSpec {
+        name: "url_bar",
         args: ArgKind::None,
     },
     CommandSpec {
@@ -285,8 +314,8 @@ pub fn standard_keybind_request(ui_event: &UIEvent) -> Option<NodeRequest> {
 }
 
 /// The keybind (setting `keybinds`) for this key, if it's a node command: `quit`, `wrap_group`, `close`,
-/// `toggle_half`, `spawn(program)`, `spawn_sibling(program)`, `swap_sibling(offset)`, and `spawn_terminal`,
-/// `spawn_browser` (`terminal()`, `browser()`; `_sibling` too).
+/// `toggle_half`, `spawn(program)`, `spawn_sibling(program)`, `swap_sibling(offset)`, `spawn_terminal`,
+/// `spawn_browser` (`terminal()`, `browser()`; `_sibling` too), `browser` (`_sibling` too) and `url_bar`.
 ///
 /// Traversal and the root's own keybinds are the root's (`nodular_applet::traversal`, `RootKeybind`).
 #[must_use]
@@ -312,6 +341,20 @@ pub fn standard_keybind(ui_event: &UIEvent) -> Option<KeybindCommand> {
         "projects_sibling" => KeybindCommand {
             name: "add_sibling".to_owned(),
             args: vec![Value::String(project_manager::SPAWNER.to_owned())],
+        },
+        // a new page, its url bar taking the keys
+        "browser" => KeybindCommand {
+            name: "add_child".to_owned(),
+            args: vec![Value::String(BROWSER_SPAWNER.to_owned())],
+        },
+        "browser_sibling" => KeybindCommand {
+            name: "add_sibling".to_owned(),
+            args: vec![Value::String(BROWSER_SPAWNER.to_owned())],
+        },
+        // the `browser` applet's command (its node's applet); nothing elsewhere
+        "url_bar" => KeybindCommand {
+            name,
+            args: Vec::new(),
         },
         "quit" | "wrap_group" | "close" | "toggle_half" | "spawn" | "spawn_sibling"
         | "swap_sibling" => KeybindCommand {

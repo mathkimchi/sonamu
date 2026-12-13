@@ -117,6 +117,8 @@ pub struct Settings {
     pub browser: Option<String>,
     /// Program the file manager opens PDFs in; `None`: the first installed of zathura, okular, evince
     pub pdf_viewer: Option<String>,
+    /// Sonamu's own Chromium (#163): its pages are tiles (the `browser` applet, Super+B)
+    pub chromium: ChromiumSettings,
 }
 impl Default for Settings {
     /// Parsed once: `Palette::default` is asked for often (eg the bar's every tick)
@@ -584,6 +586,16 @@ impl From<TouchpadTap> for sonamu_ui::touchpad_tap::Tap {
             TouchpadTap::Smart => Self::Smart,
         }
     }
+}
+
+/// Sonamu's own Chromium (#163), started with its own profile and driven over the DevTools protocol
+#[derive(Debug, Clone, PartialEq, Deserialize, JsonSchema)]
+#[schemars(transform = optional_fields)]
+pub struct ChromiumSettings {
+    /// Its program; `None`: the first installed of chromium, chromium-browser, google-chrome-stable, google-chrome
+    pub path: Option<String>,
+    /// More command line arguments (eg `--no-sandbox` in a container)
+    pub args: Vec<String>,
 }
 
 /// Desktop notifications (#150)

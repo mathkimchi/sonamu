@@ -21,7 +21,7 @@ use crate::{
     },
     project_store::{ProjectId, ProjectStore},
     session,
-    standard_keybinds::standard_keybind_request,
+    standard_keybinds::standard_keybind,
     ui,
 };
 use calloop::{
@@ -2145,7 +2145,7 @@ pub fn is_keybind(ui_event: &UIEvent) -> bool {
         || sonamu_common::HISTORY_KEYS.load(Ordering::Relaxed)
         || is_buffer_mode_key(ui_event)
         || RootKeybind::of(ui_event).is_some()
-        || standard_keybind_request(ui_event).is_some()
+        || standard_keybind(ui_event).is_some()
         || Traversal::of(ui_event, false).is_some()
 }
 
@@ -2354,6 +2354,7 @@ mod tests {
     use crate::nodular_applet::{
         AppletContext, AppletSpawner, AppletSpawnerTrait, NodularAppletInitializer, StandardApplet,
     };
+    use crate::standard_keybinds::standard_keybind_request;
     use calloop::EventLoop;
     use sonamu_common::sap::{packets::NodeAction, session::SavedApplet};
     use sonamu_ui::ui_element::PrimitiveScene;

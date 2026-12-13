@@ -11,6 +11,8 @@ sonamu_common = { path = "../sonamu_common" }
 sonamu_ui = { workspace = true }
 sonamu_sttk = { path = "../sonamu_sttk" }
 
+calloop = { workspace = true }
+libc = { workspace = true }
 log = { workspace = true }
 
 # serde = { workspace = true }

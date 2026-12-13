@@ -75,10 +75,23 @@ impl TextInput {
     /// (place with `Rows::text`)
     #[must_use]
     pub fn element(&self, focused: bool, palette: &Palette) -> UIElement {
+        self.element_within(focused, palette, usize::MAX)
+    }
+
+    /// Like `element`, its start cut (`…`) as needed so the cursor shows within `columns`
+    #[must_use]
+    pub fn element_within(&self, focused: bool, palette: &Palette, columns: usize) -> UIElement {
         let (before, after) = self.text.split_at(self.cursor());
+        let mut before = super::one_line(before);
+        if super::columns(&before) >= columns {
+            while super::columns(&before) + 2 > columns && !before.is_empty() {
+                before.remove(0);
+            }
+            before.insert(0, '…');
+        }
         let cursor = if focused { "│" } else { "" };
         super::spans([
-            (super::one_line(before), palette.fg),
+            (before, palette.fg),
             (cursor.to_owned(), palette.accent),
             (super::one_line(after), palette.fg),
         ])
@@ -258,6 +271,17 @@ mod tests {
             panic!("text");
         };
         assert!(spans.iter().all(|span| !span.text.contains('\n')));
+    }
+
+    /// A long text is cut at its start, keeping the cursor (at the end) shown
+    #[test]
+    fn element_within_keeps_the_cursor() {
+        let input = TextInput::new("abcdefgh".to_owned());
+        let UIElement::Text(spans) = input.element_within(true, &Palette::default(), 5) else {
+            panic!("text");
+        };
+        let text: String = spans.iter().map(|span| span.text.as_str()).collect();
+        assert_eq!(text, "…fgh│");
     }
 
     #[test]

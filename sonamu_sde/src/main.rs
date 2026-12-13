@@ -1,6 +1,6 @@
 use sonamu_sar::runner::AppletRunner;
 use sonamu_standard_tabs::{
-    code_editor::CodeEditorApplet, file_manager::FileManagerApplet,
+    browser::BrowserApplet, code_editor::CodeEditorApplet, file_manager::FileManagerApplet,
     image_viewer::ImageViewerApplet, settings_editor::SettingsEditorApplet,
 };
 use sonamu_sttk::{
@@ -12,7 +12,7 @@ use sonamu_sttk::{
         status_bar::applet::StatusBarApplet,
     },
     project_store::{self, ProjectStore},
-    session,
+    session, standard_keybinds,
 };
 use std::collections::BTreeMap;
 use tracing_subscriber::EnvFilter;
@@ -43,6 +43,10 @@ fn main() {
                     ImageViewerApplet::get_applet_spawner(),
                 ),
                 ("help".to_string(), ManPageApplet::get_applet_spawner()),
+                (
+                    standard_keybinds::BROWSER_SPAWNER.to_string(),
+                    BrowserApplet::get_applet_spawner(),
+                ),
                 (
                     "settings_editor".to_string(),
                     SettingsEditorApplet::get_applet_spawner(),
