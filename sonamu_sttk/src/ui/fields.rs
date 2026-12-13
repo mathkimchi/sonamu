@@ -341,6 +341,23 @@ mod tests {
     }
 
     #[test]
+    fn selected_text_is_replaced_or_kept() {
+        let mut input = TextInput::selected("old".to_owned());
+        assert_eq!(key(&mut input, KeySymbol::Char('n')), Edit::Changed);
+        assert_eq!(input.text, "n");
+        let mut input = TextInput::selected("old".to_owned());
+        assert_eq!(key(&mut input, KeySymbol::Backspace), Edit::Changed);
+        assert_eq!(input.text, "");
+        let mut input = TextInput::selected("old".to_owned());
+        key(&mut input, KeySymbol::ArrowKeyLeft);
+        assert_eq!(key(&mut input, KeySymbol::Char('x')), Edit::Changed);
+        assert_eq!(input.text, "olxd");
+        let mut input = TextInput::selected("old".to_owned());
+        input.insert("new");
+        assert_eq!((input.text.as_str(), input.cursor_chars()), ("new", 3));
+    }
+
+    #[test]
     fn enter_commits_escape_cancels() {
         let mut input = TextInput::new(String::new());
         assert_eq!(key(&mut input, KeySymbol::Enter), Edit::Commit);
