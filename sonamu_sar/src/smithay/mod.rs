@@ -396,12 +396,14 @@ impl SmithayState {
             }
         }
 
-        // hidden toplevels may stop rendering (eg videos in an inactive node, #136)
+        // hidden toplevels may stop rendering (eg videos in an inactive node, #136); not before they map, as
+        // a suspended one may never draw its first frame (eg Chromium), so it never gets a tile
         for toplevel in self.xdg_shell_state.toplevel_surfaces() {
             let Some(surface_id) = self.surface_id_of(toplevel.wl_surface()) else {
                 continue;
             };
-            let suspended = !self.tile_areas.contains_key(&surface_id);
+            let suspended = !self.tile_areas.contains_key(&surface_id)
+                && self.wl_event_queues.contains_key(surface_id);
             toplevel.with_pending_state(|state| {
                 use wayland_protocols::xdg::shell::server::xdg_toplevel::State;
                 if suspended {
