@@ -4201,6 +4201,7 @@ fn icon(saved: Option<&SavedApplet>) -> Option<String> {
             "file_manager" => '\u{f07b}',
             "code_editor" => '\u{f121}',
             "image_viewer" => '\u{f03e}',
+            "browser" => '\u{f268}',
             _ => GENERIC_ICON,
         },
         SavedApplet::Wl(wl) => wl_icon(wl.app_id.as_deref().unwrap_or_default()),

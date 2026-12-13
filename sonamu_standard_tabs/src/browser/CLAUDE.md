@@ -1,0 +1,23 @@
+# Browser (#163)
+
+Sonamu is the tab manager: each page of its own Chromium is a `browser` node (siblings are the tabs). Unmodified system Chromium, no CEF. The Firefox extension (`extras/firefox`) stays for plain wl Firefox.
+
+## Chromium (`chromium.rs`)
+
+- One process (`BROWSER`), own profile `$XDG_DATA_HOME/sonamu/chromium`, `--ozone-platform=wayland`, setting `chromium.{path, args}` (path unset: `standard_keybinds::chromium`, first installed of `CHROMIUMS`). DevTools protocol over `--remote-debugging-pipe` (fds 3/4, NUL-ended JSON; `pipe_fds` in `pre_exec`); one reader thread. Exits when Sonamu does (pipe closes).
+- Each page is an `--app` window (no tab strip/toolbar; `Target.createTarget` and `target=_blank` give tabbed windows). The first page launches Chromium; later ones run a helper `chromium --app=...` that hands it to the running instance.
+- Window ↔ target: a page opens at marker url `data:,sonamu-<pid>-<n>`, so Chromium names its window `chrome-_,<marker>-Default` for good (`app_id`); the target is the one created at that url. Then attach (flat session), `Page.enable`, `Page.navigate`; once the url commits (`Target.targetInfoChanged`), `Page.resetNavigationHistory` drops the marker entry.
+- Url from `targetInfoChanged`; title from the window's (`WlSurfaceEvent::Title`; the protocol doesn't report title changes); loading from `Page.frameStarted/StoppedLoading`. Back/forward: `Page.getNavigationHistory` → `navigateToHistoryEntry` (`Waiting::Go`; `history.back()` didn't work after a link click).
+- A page's new window without opener (`canAccessOpener` false: `target=_blank`, `noopener`) is closed once its url is known and opened as a new page beside it (`PageEvent::OpenPage` → `OpenSibling`). Dropping a `Page` closes its target.
+
+## Applet (`mod.rs`)
+
+- `BrowserApplet`: url bar row (back, forward, reload (accent while loading), url) over its window. Awaits the window by app id (`AwaitedWl { pid: 0 }`: no client has pid 0, so only the app id matches) and takes it (`take_wl_surface`), like the file manager's documents: mouse below the bar and resizes go to the surface, `WlKeyboardFocus` is the surface unless the url bar has the keys.
+- Url bar: Super+L (keybind `url_bar`, made a keybind by `is_keybind` taking any `standard_keybind`) or a click; Enter goes (`to_url`: no scheme → https, `/path` → file), Esc back to the page. The url opens untouched: the first char typed replaces it, Backspace clears it. A new page (Super+B, keybind `browser`; `browser_sibling`) starts in its url bar.
+- Commands: `url`, `navigate(url)`, `back`, `forward`, `reload`, `url_bar` (node `title` is the page's). Saved as `browser [url]`.
+
+## Gaps
+
+- Opener windows (`window.open` keeping `window.opener`): popups are plain wl tiles; a plain `window.open` lands in a tabbed window. A redirected `target=_blank` window flashes first (and loses POST data).
+- Profile directory fixed at `Default` (`--profile-directory` in `args` breaks matching). No downloads/permission UI beyond Chromium's own; no search from the url bar.
+- Typing in the url bar is untested live (keys can't be injected headless).

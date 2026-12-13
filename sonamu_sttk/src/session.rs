@@ -38,7 +38,7 @@ pub fn session_path() -> Option<PathBuf> {
 }
 
 /// `$<var>`, else `~/<default>`; only absolute ones (the XDG spec ignores relative ones; an empty `$HOME` made one)
-pub(crate) fn xdg_dir(var: &str, default: &str) -> Option<PathBuf> {
+pub fn xdg_dir(var: &str, default: &str) -> Option<PathBuf> {
     std::env::var_os(var)
         .map(PathBuf::from)
         .filter(|dir| dir.is_absolute())
