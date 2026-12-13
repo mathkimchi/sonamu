@@ -839,26 +839,8 @@ impl SettingsEditorApplet {
                     return;
                 }
                 if let Some(index) = row_at
-                    && let Row::Field(section, field_index) = self.rows()[index]
-                    && let field = self.field(section, field_index).clone()
-                    && matches!(field.kind, FieldKind::Number { .. })
-                    && self.editor.read_only().is_none()
+                    && self.press_number(index, point[0])
                 {
-                    self.select(Some(index));
-                    let layout = number_layout(self.size.get().width as f32);
-                    let within = |(from, to): (f32, f32)| (from..to).contains(&point[0]);
-                    if within(layout.minus) || within(layout.plus) {
-                        self.step_number(&field, within(layout.plus));
-                    } else if let Some(value) = self.slider_value_at(&field, point[0])
-                        && point[0]
-                            >= layout
-                                .slider
-                                .map_or(f32::MAX, |(left, _)| left - font_size() / 2.0)
-                    {
-                        self.sliding = Some(((section, field_index), value));
-                    } else if self.editing.is_none() {
-                        self.activate(Row::Field(section, field_index));
-                    }
                     return;
                 }
                 if y < f64::from(ui::row_height())
@@ -878,7 +860,9 @@ impl SettingsEditorApplet {
                     let result = self.change_fields(Editor::revert);
                     self.report(result);
                     self.rebuild_keybinds();
-                } else if let Some(index) = row_at {
+                } else if let Some(index) = row_at
+                    && !self.click_field(index, point[0])
+                {
                     self.select(Some(index));
                     if self.editing.is_none() {
                         self.activate(self.rows()[index]);
@@ -891,6 +875,57 @@ impl SettingsEditorApplet {
                 self.scroll = self.scroll.saturating_add_signed(steps as isize).min(max);
             }
             MouseEventKind::Button { .. } => {}
+        }
+    }
+
+    /// A press at `x` on row `index` if it's a number's: −/+, its slider, else typing; whether it was
+    fn press_number(&mut self, index: usize, x: f32) -> bool {
+        let Row::Field(section, field_index) = self.rows()[index] else {
+            return false;
+        };
+        let field = self.field(section, field_index).clone();
+        if !matches!(field.kind, FieldKind::Number { .. }) || self.editor.read_only().is_some() {
+            return false;
+        }
+        self.select(Some(index));
+        let layout = number_layout(self.size.get().width as f32);
+        let within = |(from, to): (f32, f32)| (from..to).contains(&x);
+        if within(layout.minus) || within(layout.plus) {
+            self.step_number(&field, within(layout.plus));
+        } else if let Some(value) = self.slider_value_at(&field, x)
+            && x >= layout
+                .slider
+                .map_or(f32::MAX, |(left, _)| left - font_size() / 2.0)
+        {
+            self.sliding = Some(((section, field_index), value));
+        } else if self.editing.is_none() {
+            self.activate(Row::Field(section, field_index));
+        } else {
+            self.click_field(index, x);
+        }
+        true
+    }
+
+    /// A press at `x` on the row being typed in, inside its field, puts the cursor there; whether it was
+    fn click_field(&mut self, index: usize, x: f32) -> bool {
+        let left = self.field_left(self.rows()[index], self.size.get().width as f32);
+        match &mut self.editing {
+            Some(input) if self.selected == Some(index) && x >= left => {
+                input.click(x - left, usize::MAX);
+                true
+            }
+            _ => false,
+        }
+    }
+
+    /// Where the text typed on `row` starts
+    fn field_left(&self, row: Row, width: f32) -> f32 {
+        match row {
+            Row::Group(_) => ui::PAD,
+            Row::Bind(group, bind) => {
+                args_left(&self.keybinds.groups[group].1[bind], value_left(width))
+            }
+            _ => value_left(width),
         }
     }
 
@@ -1063,7 +1098,7 @@ impl SettingsEditorApplet {
         );
         let complete = draft.to_json().is_some();
         let action_left = value_left;
-        let args_left = action_left + text_width(draft.action_name()) + 4.0 * font_size();
+        let args_left = args_left(draft, value_left);
         vec![
             rows.text(keys, ui::PAD + ui::INDENT, value_left),
             rows.text(
@@ -1295,6 +1330,15 @@ impl SettingsEditorApplet {
             Row::AddGroup => vec![label("+ group", palette.inactive)],
             Row::AddDefaults => vec![label("+ missing default groups", palette.inactive)],
         };
+        let mut parts = parts;
+        if editing.is_some() {
+            // the text cursor over the field
+            let left = self.field_left(row, width);
+            parts.push(
+                rows.text(UIElement::Nothing, left, width - ui::PAD)
+                    .with_text_cursor(),
+            );
+        }
         let tree = rows.row(index, width, background, parts);
         if row.is_title() {
             tree
@@ -1302,6 +1346,11 @@ impl SettingsEditorApplet {
             tree.with_pointer()
         }
     }
+}
+
+/// Where a keybind row's args start, after its command
+fn args_left(draft: &keybinds::Draft, value_left: f32) -> f32 {
+    value_left + text_width(draft.action_name()) + 4.0 * font_size()
 }
 
 impl Drop for SettingsEditorApplet {
