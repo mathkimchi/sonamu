@@ -155,13 +155,11 @@ impl TextInput {
             palette.fg
         };
         let (before, after) = self.text.split_at(self.cursor());
-        let mut before = shown(before);
-        if super::columns(&before) >= columns {
-            while super::columns(&before) + 2 > columns && !before.is_empty() {
-                before.remove(0);
-            }
-            before.insert(0, '…');
-        }
+        let start = self.shown_from(columns);
+        let before = match start {
+            Some(start) => format!("…{}", shown(&before[start..])),
+            None => shown(before),
+        };
         let after = shown(after);
         let (at, after) = match after.chars().next() {
             Some(c) => (c.to_string(), after[c.len_utf8()..].to_owned()),
@@ -173,6 +171,41 @@ impl TextInput {
             at.style |= CharCellStyle::CURSOR_LINE;
         }
         [Span::new(before, text), at, Span::new(after, text)]
+    }
+
+    /// Where the text shown within `columns` starts, after a `…`, if its start is cut to keep the cursor shown
+    fn shown_from(&self, columns: usize) -> Option<usize> {
+        let before = &self.text[..self.cursor()];
+        if super::columns(&shown(before)) < columns {
+            return None;
+        }
+        // room for the `…` and the cursor's char
+        let mut start = 0;
+        while super::columns(&shown(&before[start..])) + 2 > columns && start < before.len() {
+            start = before.ceil_char_boundary(start + 1);
+        }
+        Some(start)
+    }
+
+    /// Puts the cursor at the char edge nearest `x` (px from the field's left, as `element_within(columns)` draws
+    /// it) and ends the selection
+    pub fn click(&mut self, x: f32, columns: usize) {
+        self.cursor = self.cursor();
+        let start = self.shown_from(columns);
+        // the `…` is a column
+        let mut left = f32::from(u8::from(start.is_some()));
+        let column = x / super::char_width();
+        let start = start.unwrap_or(0);
+        self.cursor = self.text.len();
+        for (index, c) in self.text[start..].char_indices() {
+            let width = super::columns(&shown(&c.to_string())) as f32;
+            if column < left + width / 2.0 {
+                self.cursor = start + index;
+                break;
+            }
+            left += width;
+        }
+        self.selected = false;
     }
 }
 

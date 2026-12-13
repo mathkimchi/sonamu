@@ -807,6 +807,12 @@ impl UITree {
         self.with_cursor(Some(Cursor::Named(CursorIcon::Pointer)))
     }
 
+    /// The text cursor (I-beam) over it, for text that can be clicked into
+    #[must_use]
+    pub fn with_text_cursor(self) -> Self {
+        self.with_cursor(Some(Cursor::Named(CursorIcon::Text)))
+    }
+
     #[must_use]
     pub fn leaf(node: UIElement) -> Self {
         Self::new(node, Vec::new())

@@ -142,6 +142,11 @@ impl PathInput {
         self.selected = None;
     }
 
+    /// `TextInput::click`
+    pub fn click(&mut self, x: f32, columns: usize) {
+        self.input.click(x, columns);
+    }
+
     /// The path typed
     #[must_use]
     pub fn path(&self) -> &str {

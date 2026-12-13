@@ -23,7 +23,7 @@ use sonamu_common::{
     utils::tree::world_tree::WorldTree,
 };
 use sonamu_ui::{
-    display_units::DisplayContainerSize,
+    display_units::{DisplayContainerSize, ToPx},
     ui_element::{UIElement, UITree},
     ui_event::{KeyModifiers, KeySymbol, MouseEvent, MouseEventKind, UIEvent},
 };
@@ -416,7 +416,45 @@ impl ProjectManagerApplet {
         }
     }
 
+    /// Columns the filter has, in the header's first third
+    fn filter_columns(&self) -> usize {
+        ((self.size.width as f32 / 3.0 - PAD) / ui::char_width()).to_px() as usize
+    }
+
+    /// A press in the filter or the name being typed puts its cursor there; whether it was
+    fn click_field(&mut self, event: &MouseEvent) -> bool {
+        let MouseEventKind::Button {
+            button: ui::BTN_LEFT,
+            pressed: true,
+        } = event.kind
+        else {
+            return false;
+        };
+        let [x, y] = event.position.map(|at| at as f32);
+        if y < row_height() && x < self.size.width as f32 / 3.0 {
+            let columns = self.filter_columns();
+            self.filter.click(x - PAD, columns);
+            return self.renaming.is_none();
+        }
+        let area = self.area();
+        let Some(index) = self.list.selected_index(&self.rows) else {
+            return false;
+        };
+        let layout = self.list.layout(self.rows.len(), &area);
+        let left = PAD + self.rows[index].depth as f32 * ui::INDENT;
+        match &mut self.renaming {
+            Some(renaming) if layout.row_at(f64::from(y)) == Some(index) => {
+                renaming.click(x - left, usize::MAX);
+                true
+            }
+            _ => false,
+        }
+    }
+
     fn handle_mouse(&mut self, event: &MouseEvent) {
+        if self.click_field(event) {
+            return;
+        }
         let area = self.area();
         match self.list.handle_mouse(&self.rows, event, &area) {
             // a click on the selected row opens it
@@ -473,7 +511,7 @@ impl StandardApplet for ProjectManagerApplet {
         let filter = if self.filter.text.is_empty() && self.renaming.is_none() {
             ui::text("Type to filter", palette.inactive)
         } else {
-            self.filter.element(self.renaming.is_none(), &palette)
+            (self.filter).element_within(self.renaming.is_none(), &palette, self.filter_columns())
         };
         let note = self.message.as_deref().unwrap_or(HINT);
         let mut children = vec![header.row(
@@ -481,7 +519,7 @@ impl StandardApplet for ProjectManagerApplet {
             width,
             Some(ui::raised_bg(&palette)),
             vec![
-                header.text(filter, PAD, width / 3.0),
+                header.text(filter, PAD, width / 3.0).with_text_cursor(),
                 header.text(ui::text(note, palette.inactive), width / 3.0, width - PAD),
             ],
         )];
@@ -499,7 +537,11 @@ impl StandardApplet for ProjectManagerApplet {
                 children.push(UITree::new_styled(
                     UIElement::Nothing,
                     layout.style(index, 0.0, width),
-                    vec![layout.text(renaming.element(true, &palette), left, width - PAD)],
+                    vec![
+                        layout
+                            .text(renaming.element(true, &palette), left, width - PAD)
+                            .with_text_cursor(),
+                    ],
                 ));
             }
             _ => children.extend(self.list.draw(&self.rows, &area, true)),

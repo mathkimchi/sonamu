@@ -143,6 +143,11 @@ const ICONS: [(char, &str); 20] = [
 ];
 /// Most directory options shown
 const MAX_OPTIONS: usize = 20;
+/// Before the directory, on its row
+const DIRECTORY_LABEL: &str = "directory: ";
+/// Between the icon and the name, on the title row
+const TITLE_GAP: &str = "  ";
+
 /// What a `NEW_ROWS` row adds
 #[derive(Clone, Copy)]
 enum New {
@@ -869,6 +874,11 @@ impl GroupApplet {
         self.icon.clone().unwrap_or_else(|| GROUP_ICON.to_string())
     }
 
+    /// Where the name starts on the title row, after the icon
+    fn title_left(&self) -> f32 {
+        PAD + ui::text_width(&format!("{}{TITLE_GAP}", self.shown_icon()))
+    }
+
     /// Whether it is the whole world's root (the root's group), which never closes
     fn is_world_root(&self) -> bool {
         self.hook.uid().is_some_and(project_link::is_world_root)
@@ -1085,6 +1095,15 @@ impl GroupApplet {
                     input.set(option.path);
                 }
             }
+            Some(0) if self.renaming.is_some() => {
+                let left = self.title_left();
+                if let Some(input) = &mut self.renaming {
+                    input.click(x as f32 - left, usize::MAX);
+                }
+            }
+            Some(DIRECTORY_ROW) if let Some(input) = &mut self.setting_directory => {
+                input.click(x as f32 - PAD - ui::text_width(DIRECTORY_LABEL), usize::MAX);
+            }
             Some(0) => {
                 self.setting_directory = None;
                 self.picking_icon = None;
@@ -1232,7 +1251,7 @@ impl GroupApplet {
 
     /// Its icon and name, or the name being typed
     fn overview_title(&self, color: Color) -> UIElement {
-        let icon = format!("{}  ", self.shown_icon());
+        let icon = format!("{}{TITLE_GAP}", self.shown_icon());
         match &self.renaming {
             Some(input) => {
                 let field = input.spans(true, &settings::get().palette, usize::MAX);
@@ -1244,7 +1263,7 @@ impl GroupApplet {
 
     /// The directory row, or the path being typed, and the hint row
     fn overview_directory(&self) -> (UIElement, (&'static str, Color)) {
-        let label = "directory: ".to_owned();
+        let label = DIRECTORY_LABEL.to_owned();
         let Some(input) = &self.setting_directory else {
             let directory = self.holder.directory.as_ref().map_or_else(
                 || "none (the runner's)".to_string(),
@@ -1317,7 +1336,14 @@ impl GroupApplet {
             .map(|(index, element)| {
                 let row =
                     UITree::leaf_styled(element, layout.style(index, PAD, (width - PAD).max(0.0)));
-                if index == HINT_ROW || (!options && index > HIERARCHY_ROW) {
+                let typing = match index {
+                    0 => self.renaming.is_some(),
+                    DIRECTORY_ROW => self.setting_directory.is_some(),
+                    _ => false,
+                };
+                if typing {
+                    row.with_text_cursor()
+                } else if index == HINT_ROW || (!options && index > HIERARCHY_ROW) {
                     row
                 } else {
                     row.with_pointer()

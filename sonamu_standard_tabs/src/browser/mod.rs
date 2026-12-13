@@ -292,9 +292,15 @@ impl BrowserApplet {
             pressed: true,
         } = mouse_event.kind
         {
-            match button {
-                Some(index) => self.press(BUTTONS[index].1),
-                None => self.set_editing(true),
+            match (button, &mut self.editing) {
+                (Some(index), _) => self.press(BUTTONS[index].1),
+                // the url opens selected; a click in it puts the cursor there
+                (None, None) => self.set_editing(true),
+                (None, Some(editing)) => {
+                    let columns = url_columns(self.size.width as f32);
+                    editing.click(x as f32 - url_left(), columns);
+                    self.hook.damage_window();
+                }
             }
         }
     }
@@ -332,19 +338,11 @@ impl BrowserApplet {
             })
             .collect();
         let field = match &self.editing {
-            Some(editing) => {
-                let columns = (width - PAD - url_left()) / ui::char_width();
-                #[expect(
-                    clippy::cast_possible_truncation,
-                    clippy::cast_sign_loss,
-                    reason = "a column count"
-                )]
-                editing.element_within(true, &self.palette, columns.max(0.0) as usize)
-            }
+            Some(editing) => editing.element_within(true, &self.palette, url_columns(width)),
             None if self.url.is_empty() => ui::text("Type a url", self.palette.inactive),
             None => ui::text(ui::one_line(&self.url), self.palette.fg),
         };
-        parts.push(rows.text(field, url_left(), width - PAD));
+        parts.push(rows.text(field, url_left(), width - PAD).with_text_cursor());
         let background = if self.editing.is_some() {
             ui::selected_bg(&self.palette)
         } else {
@@ -513,6 +511,11 @@ impl StandardApplet for BrowserApplet {
 /// A url bar button's width: an icon (2 columns) and room around it
 fn button_width() -> f32 {
     ui::char_width() * 4.0
+}
+
+/// Columns the url field has in a bar `width` wide
+fn url_columns(width: f32) -> usize {
+    ((width - PAD - url_left()) / ui::char_width()).to_px() as usize
 }
 
 /// Where the url starts
