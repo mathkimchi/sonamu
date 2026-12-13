@@ -273,6 +273,25 @@ mod tests {
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
+    /// Typing mid-path keeps the cursor there and lists what the new path could complete to
+    #[test]
+    fn edits_at_the_cursor() {
+        let dir = temp("cursor");
+        let mut input = PathInput::file(format!("{}/s.png", dir.display()));
+        assert_eq!(input.options, []);
+        for _ in 0..4 {
+            input.handle_key(KeySymbol::ArrowKeyLeft, KeyModifiers::NONE);
+        }
+        assert_eq!(
+            input.handle_key(KeySymbol::Char('e'), KeyModifiers::NONE),
+            PathKey::Changed
+        );
+        input.handle_key(KeySymbol::Char('a'), KeyModifiers::NONE);
+        assert_eq!(input.path(), format!("{}/sea.png", dir.display()));
+        assert_eq!(input.options.len(), 1);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
     #[test]
     fn completes_into_a_directory() {
         let dir = temp("into");
