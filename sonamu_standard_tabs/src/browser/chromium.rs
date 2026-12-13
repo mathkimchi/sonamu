@@ -26,8 +26,8 @@ pub enum PageEvent {
     /// Its back/forward list, after its url changed
     History(History),
     Loading(bool),
-    /// It opened a link in a new window without a way back to it (eg `target=_blank`): that window is closed, and
-    /// this url should open in a new page
+    /// It opened a new window (eg a `target=_blank` link, `window.open`): that window is closed, and this url should
+    /// open in a new page (a window that kept a way back, eg a sign-in popup, loses it)
     OpenPage(String),
 }
 
@@ -204,8 +204,7 @@ struct State {
     pages: HashMap<String, Entry>,
     /// Calls whose answer is used, by id
     waiting: HashMap<u64, Waiting>,
-    /// Windows our pages opened without a way back (`canAccessOpener` false) whose url isn't known yet: their
-    /// opener's marker, by target id
+    /// Windows our pages opened whose url isn't known yet: their opener's marker, by target id
     orphans: HashMap<String, String>,
 }
 
@@ -361,8 +360,7 @@ impl Browser {
                 } else if url.starts_with(MARKER_URL) {
                     // its page was dropped before it opened
                     self.send("Target.closeTarget", &json!({ "targetId": target }), None);
-                } else if info["canAccessOpener"] == false
-                    && let Some(opener) = info["openerId"].as_str()
+                } else if let Some(opener) = info["openerId"].as_str()
                     && let Some((marker, _)) = by_target(&mut state.pages, opener)
                 {
                     state.orphans.insert(target.to_owned(), marker.clone());
@@ -388,6 +386,8 @@ impl Browser {
                         }
                     }
                 } else if !url.is_empty()
+                    // `window.open()` commits it first; a url may follow
+                    && url != "about:blank"
                     && let Some(opener) = state.orphans.remove(target)
                 {
                     self.send("Target.closeTarget", &json!({ "targetId": target }), None);
