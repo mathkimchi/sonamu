@@ -19,8 +19,8 @@ use sonamu_common::{
     settings::{self, Palette, Settings},
 };
 use sonamu_ui::{
-    display_units::DisplayContainerSize,
-    ui_element::{CharGrid, UITree},
+    display_units::{DisplayContainerSize, ToPx},
+    ui_element::{CharGrid, Style, UIElement, UITree},
     ui_event::{KeyModifiers, KeySymbol, MouseEventKind, UIEvent},
 };
 use std::{path::PathBuf, sync::Arc};
@@ -156,6 +156,19 @@ impl CommandHubApplet {
         self.hook.get_applet_spawners().into_keys().collect()
     }
 
+    /// A press on the prompt's row (the last) puts its cursor at the nearest char edge
+    fn click(&mut self, [x, y]: [f64; 2]) {
+        let (width, height) = CharGrid::largest_fittable_size(self.size);
+        let cell = [
+            f64::from(self.size.width) / width.max(1) as f64,
+            f64::from(self.size.height) / height.max(1) as f64,
+        ];
+        if (y / cell[1]).to_px() as usize + 1 == height {
+            self.repl
+                .click_grid((x / cell[0]).round().to_px() as usize, width);
+        }
+    }
+
     /// Positive scrolls up (back in the history)
     fn scroll_by(&mut self, lines: isize) {
         let (width, _) = CharGrid::largest_fittable_size(self.size);
@@ -202,14 +215,18 @@ impl StandardApplet for CommandHubApplet {
                         pressed: true,
                         ..
                     } => self.handle_key(key, modifiers),
-                    UIEvent::Mouse(mouse_event) => {
-                        let MouseEventKind::Scroll { delta, v120, .. } = mouse_event.kind else {
-                            return;
-                        };
-                        // positive scrolls down, toward the newest
-                        let steps = self.scrolled.add(delta, v120) as isize;
-                        self.scroll_by(-steps);
-                    }
+                    UIEvent::Mouse(mouse_event) => match mouse_event.kind {
+                        MouseEventKind::Scroll { delta, v120, .. } => {
+                            // positive scrolls down, toward the newest
+                            let steps = self.scrolled.add(delta, v120) as isize;
+                            self.scroll_by(-steps);
+                        }
+                        MouseEventKind::Button {
+                            button: ui::BTN_LEFT,
+                            pressed: true,
+                        } => self.click(mouse_event.position),
+                        _ => return,
+                    },
                     UIEvent::WindowResized(size) => {
                         self.size = size;
                         self.scroll_by(0);
@@ -310,7 +327,17 @@ impl StandardApplet for CommandHubApplet {
 
         let start = end.saturating_sub(body_rows);
         let bar = ui::grid_scrollbar(&self.palette, width, 1, start, body_rows, lines.len());
-        UITree::new(grid.element(), bar.into_iter().collect())
+        // the text cursor over the prompt's row
+        let row = container_size.height as f32 / height as f32;
+        let prompt = UITree::leaf_styled(
+            UIElement::Nothing,
+            Style::absolute(
+                [0.0, row * (height - 1) as f32],
+                [container_size.width as f32, row],
+            ),
+        )
+        .with_text_cursor();
+        UITree::new(grid.element(), bar.into_iter().chain([prompt]).collect())
     }
 }
 

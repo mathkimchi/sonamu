@@ -187,6 +187,17 @@ impl TextInput {
         Some(start)
     }
 
+    /// Puts the cursor before char `index` (after the last if past it) and ends the selection, eg for a click
+    /// where the caller draws the text itself (a char grid)
+    pub fn move_to(&mut self, index: usize) {
+        self.cursor = self
+            .text
+            .char_indices()
+            .nth(index)
+            .map_or(self.text.len(), |(at, _)| at);
+        self.selected = false;
+    }
+
     /// Puts the cursor at the char edge nearest `x` (px from the field's left, as `element_within(columns)` draws
     /// it) and ends the selection
     pub fn click(&mut self, x: f32, columns: usize) {

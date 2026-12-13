@@ -559,10 +559,9 @@ impl Repl {
             return;
         }
         fill_row(grid, row, bar_bg(palette));
-        let start = put(grid, row, 0, PROMPT, palette.accent);
-        let room = width.saturating_sub(start).max(1);
+        put(grid, row, 0, PROMPT, palette.accent);
+        let (start, skip) = self.grid_start(width);
         let cursor = self.prompt.cursor_chars();
-        let skip = cursor.saturating_sub(room - 1);
         // a pasted newline shows as `↵`
         let visible: String = self
             .prompt
@@ -579,6 +578,27 @@ impl Repl {
             cell.set_fg(palette.fg)
                 .combine_style(CharCellStyle::CURSOR_LINE);
         }
+    }
+
+    /// Where the prompt's text starts on its row, in `width` columns as `draw_prompt` draws it: the column and the
+    /// first char shown
+    fn grid_start(&self, width: usize) -> (usize, usize) {
+        let start = PROMPT.len();
+        let room = width.saturating_sub(start).max(1);
+        (start, self.prompt.cursor_chars().saturating_sub(room - 1))
+    }
+
+    /// A click on the prompt's row at `column` of `width` (`draw_prompt`'s) puts the cursor there
+    pub fn click_grid(&mut self, column: usize, width: usize) {
+        let (start, skip) = self.grid_start(width);
+        self.prompt.move_to(skip + column.saturating_sub(start));
+    }
+
+    /// A click `x` px into `prompt_element(columns)` puts the cursor there
+    pub fn click(&mut self, x: f32, columns: usize) {
+        let columns = columns.saturating_sub(PROMPT.len());
+        self.prompt
+            .click(x - crate::ui::text_width(PROMPT), columns);
     }
 
     /// The prompt as a line of text (`PROMPT`, then the field), its start cut to keep the cursor within `columns`;

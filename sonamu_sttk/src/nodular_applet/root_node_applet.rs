@@ -1109,6 +1109,20 @@ impl RootNodeApplet {
         // in the active screen's coords
         let [x, y, _, screen_height] = self.screens[self.holder.tree.active_screen()].rect;
         mouse_event.position = [pointer_x - f64::from(x), pointer_y - f64::from(y)];
+        // the prompt's row, a row tall at the bottom
+        if let MouseEventKind::Button {
+            button: ui::BTN_LEFT,
+            pressed: true,
+        } = mouse_event.kind
+            && self.buffer_mode
+            && mouse_event.position[1] >= f64::from(screen_height) - f64::from(ui::row_height())
+        {
+            let width = self.screens[self.holder.tree.active_screen()].rect[2] as f32;
+            let x = mouse_event.position[0] as f32 - ui::PAD;
+            self.repl.click(x, prompt_columns(width));
+            self.surface.damage();
+            return;
+        }
         if let MouseEventKind::Scroll { delta, v120, .. } = mouse_event.kind
             && self.buffer_mode
             && mouse_event.position[1]
@@ -2219,6 +2233,11 @@ fn buffer_window(count: usize, last: usize, scroll: usize) -> std::ops::Range<us
     end - rows..end
 }
 
+/// Columns the buffer line's prompt row has in a screen `width` wide
+fn prompt_columns(width: f32) -> usize {
+    ((width - 2.0 * ui::PAD) / ui::char_width()).to_px() as usize
+}
+
 /// The buffer line at the bottom of a screen of `size`: `bar`, under the echoed message; and its height (px)
 fn buffer_line(
     repl: &Repl,
@@ -2248,8 +2267,7 @@ fn buffer_line(
     } else {
         grid.display_size().height as f32
     };
-    // a row like the other text fields'
-    let field_columns = ((width - 2.0 * ui::PAD) / ui::char_width()).to_px() as usize;
+    let field_columns = prompt_columns(width);
     let field = match bar {
         Bar::Prompt(_) => Some(repl.prompt_element(field_columns, palette)),
         Bar::Insert => Some(ui::text("-- INSERT --", palette.accent)),
@@ -2272,7 +2290,12 @@ fn buffer_line(
     }
     children.extend(field.map(|field| {
         let text = bar_rows.text(field, ui::PAD, width - ui::PAD);
-        bar_rows.row(0, width, None, vec![text])
+        let row = bar_rows.row(0, width, None, vec![text]);
+        if matches!(bar, Bar::Prompt(_)) {
+            row.with_text_cursor()
+        } else {
+            row
+        }
     }));
     // only through the whole history: unscrolled, it shows just the last entry
     if scroll > 0 {
