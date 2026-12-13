@@ -264,7 +264,7 @@ impl BrowserApplet {
                 }
             }
             Edit::Cancel if self.page.is_some() => self.set_editing(false),
-            Edit::Changed | Edit::Ignored | Edit::Cancel => self.hook.damage_window(),
+            Edit::Changed | Edit::Moved | Edit::Ignored | Edit::Cancel => self.hook.damage_window(),
         }
     }
 

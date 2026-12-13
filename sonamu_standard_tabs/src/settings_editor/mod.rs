@@ -691,7 +691,7 @@ impl SettingsEditorApplet {
             match input.handle_key(symbol, modifiers) {
                 Edit::Commit => self.commit_editing(),
                 Edit::Cancel => self.editing = None,
-                Edit::Changed | Edit::Ignored => {}
+                Edit::Changed | Edit::Moved | Edit::Ignored => {}
             }
             return;
         }

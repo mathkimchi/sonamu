@@ -16,6 +16,7 @@ use crate::{
     standard_keybinds::terminal,
     ui::{
         self, PAD, Rows,
+        fields::{Edit, TextInput},
         path_input::{PathInput, PathKey, tilde},
         row_height,
         tree_list::{TreeAction, TreeArea, TreeList, TreeRow},
@@ -205,7 +206,7 @@ pub struct GroupApplet {
     sub_projects: SubProjects,
     name: String,
     /// The new name being typed (empty keeps the old one)
-    renaming: Option<String>,
+    renaming: Option<TextInput>,
     /// The new directory being typed (empty clears it)
     setting_directory: Option<PathInput>,
     /// Its treeview icon (`None`: `GROUP_ICON`)
@@ -1087,7 +1088,7 @@ impl GroupApplet {
                 self.setting_directory = None;
                 self.picking_icon = None;
                 self.picking_color = None;
-                self.renaming = Some(String::new());
+                self.renaming = Some(TextInput::selected(self.name.clone()));
             }
             Some(DIRECTORY_ROW) => self.start_setting_directory(),
             Some(ICON_ROW) => self.start_picking_icon(),
@@ -1156,25 +1157,29 @@ impl GroupApplet {
                 return true;
             }
         }
-        match (&mut self.renaming, key) {
+        if let Some(input) = &mut self.renaming {
+            match input.handle_key(key, modifiers) {
+                Edit::Commit => {
+                    let name = input.text.trim();
+                    if !name.is_empty() {
+                        self.name = name.to_string();
+                    }
+                    self.renaming = None;
+                }
+                Edit::Cancel => self.renaming = None,
+                Edit::Changed | Edit::Moved => {}
+                Edit::Ignored => return false,
+            }
+            self.hook.damage_window();
+            self.hook.damage_treeview();
+            return true;
+        }
+        match (&self.renaming, key) {
             (None, KeySymbol::Char('d')) if modifiers == KeyModifiers::NONE => {
                 self.start_setting_directory();
             }
-            (Some(_), KeySymbol::Enter) => {
-                let name = self.renaming.take().unwrap_or_default();
-                if !name.trim().is_empty() {
-                    self.name = name.trim().to_string();
-                }
-            }
-            (Some(_), KeySymbol::Escape) => self.renaming = None,
-            (Some(name), KeySymbol::Backspace) => {
-                name.pop();
-            }
-            (Some(name), KeySymbol::Char(key_char)) if !key_char.is_control() => {
-                name.push(key_char);
-            }
             (None, KeySymbol::Char('r')) if modifiers == KeyModifiers::NONE => {
-                self.renaming = Some(String::new());
+                self.renaming = Some(TextInput::selected(self.name.clone()));
             }
             (None, KeySymbol::Char('i')) if modifiers == KeyModifiers::NONE => {
                 self.start_picking_icon();
@@ -1224,13 +1229,22 @@ impl GroupApplet {
             .collect()
     }
 
+    /// Its icon and name, or the name being typed
+    fn overview_title(&self, color: Color) -> UIElement {
+        let icon = format!("{}  ", self.shown_icon());
+        match &self.renaming {
+            Some(input) => {
+                let field = input.spans(true, &settings::get().palette, usize::MAX);
+                ui::spans([(icon, color)].into_iter().chain(field))
+            }
+            None => ui::text(icon + &self.name, color),
+        }
+    }
+
     fn get_overview(&self, size: DisplayContainerSize) -> UITree {
         let width = size.width as f32;
         let text = settings::get().palette.fg;
-        let title = match &self.renaming {
-            Some(name) => format!("{}  {name}▏", self.shown_icon()),
-            None => format!("{}  {}", self.shown_icon(), self.name),
-        };
+        let title_color = self.color.unwrap_or(text);
         let icon_row = (
             format!(
                 "icon: {}{}",
@@ -1283,25 +1297,20 @@ impl GroupApplet {
         };
         let count = OPTIONS_ROW + below.len() + list;
         let rows = [
-            (title, self.color.unwrap_or(text)),
             directory,
             icon_row,
-            (
-                self.color_row_text().to_string(),
-                self.color.unwrap_or(text),
-            ),
+            (self.color_row_text().to_string(), title_color),
             (hint.0.to_string(), hint.1),
         ]
         .into_iter()
-        .chain(below);
+        .chain(below)
+        .map(|(text, color)| ui::text(text, color));
         let layout = overview_rows();
         let rows = (0..)
-            .zip(rows)
-            .map(|(index, (text, color))| {
-                let row = UITree::leaf_styled(
-                    ui::text(text, color),
-                    layout.style(index, PAD, (width - PAD).max(0.0)),
-                );
+            .zip([self.overview_title(title_color)].into_iter().chain(rows))
+            .map(|(index, element)| {
+                let row =
+                    UITree::leaf_styled(element, layout.style(index, PAD, (width - PAD).max(0.0)));
                 if index == HINT_ROW || (!options && index > HIERARCHY_ROW) {
                     row
                 } else {

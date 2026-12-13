@@ -11,9 +11,11 @@ use sonamu_ui::{
 /// What a key did to a `TextInput`
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Edit {
-    /// Not a text key, or nothing to do (eg Backspace at the start); moving the cursor is this too
+    /// Not a text key, or nothing to do (eg Backspace at the start)
     Ignored,
     Changed,
+    /// The cursor moved, or the selection ended; the text is the same
+    Moved,
     /// Enter
     Commit,
     /// Esc
@@ -84,7 +86,8 @@ impl TextInput {
     /// Typing, Backspace, Left/Right; Enter commits, Esc cancels
     pub fn handle_key(&mut self, symbol: KeySymbol, modifiers: KeyModifiers) -> Edit {
         let text_key = !(modifiers.ctrl || modifiers.alt || modifiers.logo);
-        if self.selected {
+        let selected = self.selected;
+        if selected {
             match symbol {
                 KeySymbol::Backspace if text_key => {
                     self.set(String::new());
@@ -96,6 +99,7 @@ impl TextInput {
             }
         }
         self.cursor = self.cursor();
+        let cursor = self.cursor;
         let before = self.text[..self.cursor]
             .chars()
             .next_back()
@@ -118,7 +122,11 @@ impl TextInput {
             }
             _ => {}
         }
-        Edit::Ignored
+        if self.cursor == cursor && self.selected == selected {
+            Edit::Ignored
+        } else {
+            Edit::Moved
+        }
     }
 
     /// Its text on one line (it may start with a line break, eg a name from outside), with a cursor when `focused`
@@ -132,6 +140,12 @@ impl TextInput {
     /// accent color
     #[must_use]
     pub fn element_within(&self, focused: bool, palette: &Palette, columns: usize) -> UIElement {
+        super::spans(self.spans(focused, palette, columns))
+    }
+
+    /// `element_within`'s runs of text, for a field after other text on its line (eg a label)
+    #[must_use]
+    pub fn spans(&self, focused: bool, palette: &Palette, columns: usize) -> [(String, Color); 3] {
         let text = if self.selected {
             palette.accent
         } else {
@@ -146,11 +160,11 @@ impl TextInput {
             before.insert(0, '…');
         }
         let cursor = if focused { "│" } else { "" };
-        super::spans([
+        [
             (before, text),
             (cursor.to_owned(), palette.accent),
             (super::one_line(after), text),
-        ])
+        ]
     }
 }
 

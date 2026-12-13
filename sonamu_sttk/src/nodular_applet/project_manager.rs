@@ -264,7 +264,7 @@ impl ProjectManagerApplet {
         };
         let name = meta.name.clone();
         self.select(id);
-        self.renaming = Some(TextInput::new(name));
+        self.renaming = Some(TextInput::selected(name));
     }
 
     /// Turns its tab into a link to the project
@@ -357,7 +357,7 @@ impl ProjectManagerApplet {
                     }
                 }
                 Edit::Cancel => {}
-                Edit::Changed | Edit::Ignored => self.renaming = Some(renaming),
+                Edit::Changed | Edit::Moved | Edit::Ignored => self.renaming = Some(renaming),
             }
             return;
         }
@@ -402,7 +402,7 @@ impl ProjectManagerApplet {
                 Some(id) if self.open_in(id, false) => self.message = Some(OPEN.to_string()),
                 Some(id) => {
                     self.renaming =
-                        (self.metas.get(&id)).map(|meta| TextInput::new(meta.name.clone()));
+                        (self.metas.get(&id)).map(|meta| TextInput::selected(meta.name.clone()));
                 }
                 None => {}
             },
