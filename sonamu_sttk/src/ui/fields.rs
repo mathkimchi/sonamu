@@ -360,7 +360,28 @@ mod tests {
             panic!("text");
         };
         let text: String = spans.iter().map(|span| span.text.as_str()).collect();
-        assert_eq!(text, "…fgh│");
+        assert_eq!(text, "…fgh ");
+        assert_eq!(cursor_at(&spans), Some(" "));
+    }
+
+    /// The span with the cursor line
+    fn cursor_at(spans: &[Span]) -> Option<&str> {
+        spans
+            .iter()
+            .find(|span| span.style.contains(CharCellStyle::CURSOR_LINE))
+            .map(|span| span.text.as_str())
+    }
+
+    /// The cursor is a line on the char after it: it adds no text, and none without focus
+    #[test]
+    fn cursor_takes_no_room() {
+        let mut input = TextInput::new("abc".to_owned());
+        key(&mut input, KeySymbol::ArrowKeyLeft);
+        let spans = input.spans(true, &Palette::default(), usize::MAX);
+        let text: String = spans.iter().map(|span| span.text.as_str()).collect();
+        assert_eq!((text.as_str(), cursor_at(&spans)), ("abc", Some("c")));
+        let spans = input.spans(false, &Palette::default(), usize::MAX);
+        assert_eq!(cursor_at(&spans), None);
     }
 
     #[test]
