@@ -9,7 +9,7 @@ Sonamu is the tab manager: each page of its own Chromium is a `browser` node (si
 - Window ↔ target: a page opens at marker url `data:,sonamu-<pid>-<n>`, so Chromium names its window `chrome-_,<marker>-Default` for good (`app_id`); the target is the one created at that url. Then attach (flat session), `Page.enable`, `Page.navigate`; once the url commits (`Target.targetInfoChanged`), `Page.resetNavigationHistory` drops the marker entry.
 - Url from `targetInfoChanged`; title from the window's (`WlSurfaceEvent::Title`; the protocol doesn't report title changes); loading from `Page.frameStarted/StoppedLoading`. Back/forward: `Page.getNavigationHistory` → `navigateToHistoryEntry` (`Waiting::Go`; `history.back()` didn't work after a link click).
 - History (`Restore`; the protocol can't set it): saved urls are gone to in turn with `Fetch` answering each document with `FAKE_PAGE` (no network; `no-store`; shown again from the bfcache it reloads), then `Fetch.disable` and the current entry loaded (`Page.reload`, or `Go` back). Kept: http(s)/file/data/about urls, the current one always, no consecutive duplicates (same-url navigations add no entry: it'd wait forever). Steps on `targetInfoChanged` matching the next url; a single url isn't faked and any commit ends it (redirects). After each commit outside a restore, `Page.getNavigationHistory` → `PageEvent::History`.
-- A page's new window (`openerId` one of ours: `target=_blank`, `window.open`, with or without opener; none: Ctrl/middle-click tabs, which Chromium opens itself, taken as the page last clicked in (`Page::clicked`), else any; `devtools://` left alone) is closed once its url is known (not `about:blank`, which `window.open()` commits first; a blank one written by script stays a plain wl tile) and opened as a new page, its child (`PageEvent::OpenPage` → `Open`, focused). A window that kept its opener loses it: sign-in popups that post back to it don't work. Dropping a `Page` closes its target.
+- A page's new window (`openerId` one of ours: `target=_blank`, `window.open` without opener; none: Ctrl/middle-click tabs, which Chromium opens itself, taken as the page last clicked in (`Page::clicked`), else any; `devtools://` left alone) is closed once its url is known (not `about:blank`, which `window.open()` commits first; a blank one written by script stays a plain wl tile) and opened as a new page, its child (`PageEvent::OpenPage` → `Open`, focused). One that can reach its opener (`canAccessOpener`: sign-in popups that post back to it) is left as Chromium's plain wl tile. Dropping a `Page` closes its target.
 
 ## Applet (`mod.rs`)
 
@@ -19,7 +19,7 @@ Sonamu is the tab manager: each page of its own Chromium is a `browser` node (si
 
 ## Gaps
 
-- New windows lose `window.opener` (sign-in popups break); a new window flashes first (and loses POST data).
+- A popup with an opener is a plain wl tile (no url bar). A new page's window flashes first (and loses POST data).
 - Profile directory fixed at `Default` (`--profile-directory` in `args` breaks matching). No downloads/permission UI beyond Chromium's own; search engine fixed (Google).
 - A restored history keeps no scroll positions or form contents (Chromium's own restore does); a POST entry becomes a GET.
 - Typing in the url bar is untested live (keys can't be injected headless).

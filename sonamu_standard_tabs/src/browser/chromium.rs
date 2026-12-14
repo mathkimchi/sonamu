@@ -370,6 +370,8 @@ impl Browser {
                     // its page was dropped before it opened
                     self.send("Target.closeTarget", &json!({ "targetId": target }), None);
                 } else if !url.starts_with("devtools://")
+                    // a popup that posts back to its opener (eg sign-in) stays Chromium's window
+                    && info["canAccessOpener"] != true
                     && let Some(opener) = opener(state, info["openerId"].as_str())
                 {
                     state.orphans.insert(target.to_owned(), opener);
