@@ -509,6 +509,29 @@ impl SmithayState {
         }
     }
 
+    /// Whether a drag shows an icon
+    pub fn dragging_icon(&self) -> bool {
+        self.dnd_icon.is_some()
+    }
+
+    /// A drag's icon at `pointer` (window px), drawn once over everything (#169)
+    pub fn dnd_icon_element(
+        &self,
+        pointer: [f64; 2],
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+    ) -> Option<UITree> {
+        let (icon, offset) = self.dnd_icon.as_ref().filter(|(icon, _)| icon.is_alive())?;
+        let location = Point::<f64, Physical>::from((pointer[0], pointer[1]))
+            .to_logical(self.scale)
+            .to_i32_round();
+        let layers = Self::surface_tree_layers(icon, location + *offset);
+        Some(UITree::new_container_styled(
+            Style::absolute([0.0, 0.0], self.screens_extent()),
+            self.layers_to_textures(layers, None, device, queue),
+        ))
+    }
+
     /// To the far corner of the screens (px), for containers of things drawn anywhere on them
     /// (a sized node clips its children)
     pub(super) fn screens_extent(&self) -> [f32; 2] {
@@ -1016,19 +1039,8 @@ impl SmithayState {
     ) -> Option<UITree> {
         let surface = self.surfaces.get(surface_id)?;
 
-        let mut layers = Self::window_layers(surface);
+        let layers = Self::window_layers(surface);
         let cursor = self.wl_cursor(&layers);
-
-        // the pointer isn't focused on anything during a drag, so the icon goes in every tile
-        if let Some((icon, offset)) = self.dnd_icon.as_ref().filter(|(icon, _)| icon.is_alive()) {
-            let location = self
-                .seat
-                .get_pointer()
-                .unwrap()
-                .current_location()
-                .to_i32_round();
-            layers.extend(Self::surface_tree_layers(icon, location + *offset));
-        }
 
         // like niri's `clip-to-geometry`: the root's surfaces (eg CSD shadows and borders) stay in the tile,
         // popups may leave it

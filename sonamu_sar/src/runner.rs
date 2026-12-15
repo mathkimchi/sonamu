@@ -628,8 +628,11 @@ impl AppletRunner {
             if self.floating_drag_mouse(mouse_event, last_position) {
                 return;
             }
-            // what's plucked follows the pointer, and so does the magnified view
-            if self.plucked.is_some() || self.magnification > 1.0 {
+            // what's plucked and a drag's icon follow the pointer, and so does the magnified view
+            if self.plucked.is_some()
+                || self.smithay_state.dragging_icon()
+                || self.magnification > 1.0
+            {
                 self.needs_redraw = true;
             }
             if let MouseEventKind::Scroll {
@@ -841,7 +844,7 @@ impl AppletRunner {
     fn content(&mut self, root: UITree, bar: UITree) -> UITree {
         // background and bottom layers, the root's content in the area left by the exclusive zones
         // (or a fullscreen toplevel over the whole window instead of them),
-        // then top (unless fullscreen) and overlay layers, floating toplevels, then what's plucked
+        // then top (unless fullscreen) and overlay layers, floating toplevels, a drag's icon, then what's plucked
         // other screens still show the root
         let mut layers =
             if self.smithay_state.fullscreen().is_some() && self.smithay_state.screens.len() <= 1 {
@@ -884,6 +887,11 @@ impl AppletRunner {
             self.smithay_state
                 .floating_elements(&self.ui_handle.device, &self.ui_handle.queue),
         );
+        layers.extend(self.smithay_state.dnd_icon_element(
+            self.pointer_position,
+            &self.ui_handle.device,
+            &self.ui_handle.queue,
+        ));
         layers.extend(self.plucked_ghost());
         let content = UITree::new_container(layers);
         if self.magnification > 1.0 {
