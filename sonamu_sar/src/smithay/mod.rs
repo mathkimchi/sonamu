@@ -4,6 +4,7 @@ mod floating;
 mod layer_shell;
 mod output_management;
 mod outputs;
+mod toplevel_icon;
 
 pub(crate) use outputs::area_contains;
 
@@ -44,7 +45,9 @@ use smithay::{
     reexports::wayland_server::{
         Client, Display, DisplayHandle, Resource as _,
         backend::ClientData,
-        protocol::{wl_output::WlOutput, wl_seat::WlSeat, wl_surface::WlSurface},
+        protocol::{
+            wl_buffer::WlBuffer, wl_output::WlOutput, wl_seat::WlSeat, wl_surface::WlSurface,
+        },
     },
     utils::{
         Buffer as BufferCoords, Clock, Logical, Monotonic, Physical, Point, Rectangle,
@@ -97,6 +100,7 @@ use smithay::{
         xdg_activation::{
             XdgActivationHandler, XdgActivationState, XdgActivationToken, XdgActivationTokenData,
         },
+        xdg_toplevel_icon::XdgToplevelIconManager,
     },
 };
 use sonamu_common::clipboard::Target;
@@ -158,6 +162,9 @@ pub struct SmithayState {
     _cursor_shape_state: CursorShapeManagerState,
     _fractional_scale_state: FractionalScaleManagerState,
     xdg_activation_state: XdgActivationState,
+    _toplevel_icon_state: XdgToplevelIconManager,
+    /// Surfaces whose icon was set, applied on their next commit (`icon_committed`)
+    pending_icons: Vec<WlSurface>,
     _text_input_state: TextInputManagerState,
     _pointer_constraints_state: PointerConstraintsState,
     _relative_pointer_state: RelativePointerManagerState,
@@ -813,6 +820,7 @@ impl SmithayState {
         let fractional_scale_state =
             FractionalScaleManagerState::new::<AppletRunner>(&display_handle);
         let xdg_activation_state = XdgActivationState::new::<AppletRunner>(&display_handle);
+        let toplevel_icon_state = XdgToplevelIconManager::new::<AppletRunner>(&display_handle);
         // smithay moves text input focus with keyboard focus
         let text_input_state = TextInputManagerState::new::<AppletRunner>(&display_handle);
         let pointer_constraints_state =
@@ -856,6 +864,8 @@ impl SmithayState {
             _cursor_shape_state: cursor_shape_state,
             _fractional_scale_state: fractional_scale_state,
             xdg_activation_state,
+            _toplevel_icon_state: toplevel_icon_state,
+            pending_icons: Vec::new(),
             _text_input_state: text_input_state,
             _pointer_constraints_state: pointer_constraints_state,
             _relative_pointer_state: relative_pointer_state,
@@ -1433,11 +1443,7 @@ fn is_xrgb(wl_buffer: &Buffer) -> bool {
 
 /// The buffer, commit and crop a texture was imported for
 /// (a new buffer committed without damage doesn't change the commit counter)
-type TextureKey = (
-    smithay::reexports::wayland_server::protocol::wl_buffer::WlBuffer,
-    CommitCounter,
-    Rectangle<f64, BufferCoords>,
-);
+type TextureKey = (WlBuffer, CommitCounter, Rectangle<f64, BufferCoords>);
 /// A surface's last imported texture
 #[derive(Default)]
 struct TextureCache(std::sync::Mutex<Option<(TextureKey, TextureElement)>>);
@@ -1506,7 +1512,22 @@ fn read_cursor_surface(surface: &WlSurface, scale: f64) -> Option<Cursor> {
     // the hotspot is logical, the image is in buffer px
     let hotspot = hotspot.upscale(buffer_scale);
 
-    smithay::wayland::shm::with_buffer_contents(&buffer, |content_ptr, length, metadata| {
+    let (width, height, rgba) = shm_rgba(&buffer)?;
+    Some(Cursor::Custom {
+        rgba: rgba.into(),
+        width,
+        height,
+        hotspot: [
+            u16::try_from(hotspot.x).ok()?,
+            u16::try_from(hotspot.y).ok()?,
+        ],
+        scale: (f64::from(buffer_scale) / scale) as f32,
+    })
+}
+
+/// An ARGB/XRGB shm buffer's pixels: width, height, straight (not premultiplied) RGBA
+fn shm_rgba(buffer: &WlBuffer) -> Option<(u16, u16, Vec<u8>)> {
+    smithay::wayland::shm::with_buffer_contents(buffer, |content_ptr, length, metadata| {
         // SAFETY: same as in `SmithayState::import_buffer`
         let data = unsafe { std::slice::from_raw_parts(content_ptr, length) };
 
@@ -1517,7 +1538,7 @@ fn read_cursor_surface(surface: &WlSurface, scale: f64) -> Option<Cursor> {
             _ => return None,
         };
 
-        // a cursor's size is a `u16`, so the sums below can't overflow whatever the buffer says
+        // sizes as `u16`, so the sums below can't overflow whatever the buffer says
         let width = u16::try_from(metadata.width).ok()?;
         let height = u16::try_from(metadata.height).ok()?;
         let row_len = usize::from(width) * 4;
@@ -1539,17 +1560,7 @@ fn read_cursor_surface(surface: &WlSurface, scale: f64) -> Option<Cursor> {
                 rgba.extend([unpremultiply(r), unpremultiply(g), unpremultiply(b), a]);
             }
         }
-
-        Some(Cursor::Custom {
-            rgba: rgba.into(),
-            width,
-            height,
-            hotspot: [
-                u16::try_from(hotspot.x).ok()?,
-                u16::try_from(hotspot.y).ok()?,
-            ],
-            scale: (f64::from(buffer_scale) / scale) as f32,
-        })
+        Some((width, height, rgba))
     })
     .ok()
     .flatten()
@@ -1696,6 +1707,9 @@ impl AppletRunner {
         if let Some(title) = title {
             let _ = wl_event_sender.send(WlSurfaceEvent::Title(title));
         }
+        if let Some(icon) = toplevel_icon::icon(surface) {
+            let _ = wl_event_sender.send(WlSurfaceEvent::Icon(Some(icon)));
+        }
         state.wl_event_queues.insert(surface_id, wl_event_sender);
         self.root_client
             .send_event(StandardEvent::WlSurfaceRegistered(NewWlSurface {
@@ -1812,6 +1826,8 @@ impl CompositorHandler for AppletRunner {
     fn commit(&mut self, surface: &WlSurface) {
         on_commit_buffer_handler::<Self>(surface);
         self.smithay_state.configure_remapped(surface);
+        // before registering, which sends the icon itself
+        self.icon_committed(surface);
         self.register_toplevel(surface);
         self.layer_surface_committed(surface);
 
@@ -1866,11 +1882,7 @@ impl CompositorHandler for AppletRunner {
 }
 
 impl BufferHandler for AppletRunner {
-    fn buffer_destroyed(
-        &mut self,
-        _buffer: &smithay::reexports::wayland_server::protocol::wl_buffer::WlBuffer,
-    ) {
-    }
+    fn buffer_destroyed(&mut self, _buffer: &WlBuffer) {}
 }
 
 impl ShmHandler for AppletRunner {

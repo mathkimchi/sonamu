@@ -22,6 +22,7 @@ use crate::{
         tree_list::{TreeAction, TreeArea, TreeList, TreeRow},
     },
 };
+use sonamu_common::sap::packets::AppIcon;
 use sonamu_common::{
     command::{self, CommandResult, NodeCall, NodeUid, Value, World},
     sap::{
@@ -1732,7 +1733,7 @@ impl StandardApplet for GroupApplet {
         self.holder.tree.treeview_links()
     }
 
-    fn treeview_app_icons(&self) -> Vec<(WorldTreePath, String)> {
+    fn treeview_app_icons(&self) -> Vec<(WorldTreePath, AppIcon)> {
         if self.dissolved {
             return Vec::new();
         }

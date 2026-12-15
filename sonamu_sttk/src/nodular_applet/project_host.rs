@@ -14,6 +14,7 @@ use calloop::{
     EventLoop, LoopHandle, LoopSignal, RegistrationToken,
     timer::{TimeoutAction, Timer},
 };
+use sonamu_common::sap::packets::AppIcon;
 use sonamu_common::{
     command::{CommandResult, NodeUid, Value},
     sap::{
@@ -679,7 +680,7 @@ impl StandardApplet for LinkView {
         self.published.links.clone()
     }
 
-    fn treeview_app_icons(&self) -> Vec<(WorldTreePath, String)> {
+    fn treeview_app_icons(&self) -> Vec<(WorldTreePath, AppIcon)> {
         self.published.app_icons.clone()
     }
 

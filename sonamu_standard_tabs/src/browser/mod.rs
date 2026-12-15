@@ -8,13 +8,13 @@ use sonamu_common::{
     command::{self, CommandResult, Signature, Value},
     sap::{
         packets::{
-            AwaitedWl, NewWlSurface, OpenApplet, StandardEvent, StandardRequest, WlSurfaceEvent,
-            WlSurfaceId, WlSurfaceRequest,
+            AppIcon, AwaitedWl, NewWlSurface, OpenApplet, StandardEvent, StandardRequest,
+            WlSurfaceEvent, WlSurfaceId, WlSurfaceRequest,
         },
         session::SavedApplet,
     },
     settings::{Palette, Settings},
-    utils::tree::world_tree::WorldTree,
+    utils::tree::world_tree::{WorldTree, WorldTreePath},
 };
 use sonamu_sttk::{
     nodular_applet::{
@@ -108,6 +108,8 @@ pub struct BrowserApplet {
     /// Its page's back/forward list, saved
     history: History,
     title: String,
+    /// Its window's icon: the page's favicon (#184)
+    favicon: Option<AppIcon>,
     loading: bool,
     /// Typing in the url bar: the keys come here, not to the page
     editing: Option<TextInput>,
@@ -131,6 +133,7 @@ impl BrowserApplet {
             url: String::new(),
             history: History::of(String::new()),
             title: String::new(),
+            favicon: None,
             loading: false,
             editing: None,
             error: None,
@@ -404,6 +407,11 @@ impl StandardApplet for BrowserApplet {
                 self.title = title;
                 self.hook.damage_treeview();
             }
+            // an app window's icon is its page's favicon
+            WlSurfaceEvent::Icon(icon) => {
+                self.favicon = icon;
+                self.hook.damage_treeview();
+            }
         }
     }
 
@@ -510,6 +518,12 @@ impl StandardApplet for BrowserApplet {
             .find(|text| !text.is_empty())
             .map_or_else(|| "Browser".to_owned(), |text| ui::one_line(text));
         WorldTree::Base(label)
+    }
+
+    fn treeview_app_icons(&self) -> Vec<(WorldTreePath, AppIcon)> {
+        (self.favicon.iter())
+            .map(|icon| (WorldTreePath::root(), icon.clone()))
+            .collect()
     }
 
     /// Its url and back/forward list, opened again on restore (`parse_args`)

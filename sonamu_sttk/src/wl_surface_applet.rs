@@ -132,6 +132,8 @@ impl StandardApplet for WlSurfaceApplet {
                 self.saved = self.read_saved();
                 self.hook.damage_treeview();
             }
+            // plain tiles keep their app's icon (#181)
+            WlSurfaceEvent::Icon(_) => {}
         }
     }
 

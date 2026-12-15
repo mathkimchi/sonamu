@@ -15,6 +15,7 @@ use crate::{
     wl_surface_applet::WlSurfaceApplet,
 };
 use slotmap::SlotMap;
+use sonamu_common::sap::packets::AppIcon;
 use sonamu_common::{
     command::{self, NodeUid, Value, World},
     sap::{
@@ -1745,10 +1746,15 @@ impl NodeTree {
             .map_or_else(|| label.clone(), |icon| format!("{icon} {label}"))
     }
 
-    /// Its app's icon, drawn in place of its `GENERIC_ICON` (`app_icon`), once loaded
+    /// Its icon drawn in place of its Nerd Font one, once loaded: its app's (`app_icon`), else its applet's own
     fn app_image(&self, id: NodeId) -> Option<Image> {
-        let main = self.nodes[id].main.as_ref()?;
-        icons::apps().get_app(app_icon(main.get_treeview().saved.as_ref())?)
+        let published = self.nodes[id].main.as_ref()?.get_treeview();
+        match app_icon(published.saved.as_ref()) {
+            Some(app_id) => icons::apps().get_app(app_id),
+            None => (published.app_icons.iter())
+                .find(|(path, _)| *path == WorldTreePath::root())
+                .and_then(|(_, icon)| icons::apps().get_icon(icon)),
+        }
     }
 
     /// Its title's color: a group's own (#76) or a link's project's (`Treeview::colors` at its root), else the
@@ -3382,7 +3388,7 @@ impl NodeTree {
         let title = self.title(pane.node);
         let (title, left) = match image {
             Some(_) => (
-                without_generic_icon(&title).to_string(),
+                without_icon(&title).to_string(),
                 ui::ICON_COLUMNS as f32 * ui::char_width(),
             ),
             None => (title, 0.0),
@@ -4077,8 +4083,8 @@ impl NodeTree {
         links
     }
 
-    /// Paths drawn with an app's icon (`Treeview::app_icons`): its own wl clients', and its applets'
-    pub fn treeview_app_icons(&self) -> Vec<(WorldTreePath, String)> {
+    /// Paths drawn with an icon of their own (`Treeview::app_icons`): its own wl clients', and its applets'
+    pub fn treeview_app_icons(&self) -> Vec<(WorldTreePath, AppIcon)> {
         let mut icons = Vec::new();
         for (id, node) in &self.nodes {
             let (Some(main), Some(path)) = (&node.main, self.path_of(id)) else {
@@ -4086,11 +4092,14 @@ impl NodeTree {
             };
             let published = main.get_treeview();
             if let Some(app_id) = app_icon(published.saved.as_ref()) {
-                icons.push((WorldTreePath::from_tree_path(&path), app_id.to_string()));
+                icons.push((
+                    WorldTreePath::from_tree_path(&path),
+                    AppIcon::App(app_id.to_string()),
+                ));
             }
             icons.extend(
                 (published.app_icons.iter())
-                    .map(|(inner, app_id)| (WorldTreePath::join(&path, inner), app_id.clone())),
+                    .map(|(inner, icon)| (WorldTreePath::join(&path, inner), icon.clone())),
             );
         }
         icons
@@ -4261,7 +4270,7 @@ fn icon(saved: Option<&SavedApplet>) -> Option<String> {
             "file_manager" => '\u{f07b}',
             "code_editor" => '\u{f121}',
             "image_viewer" => '\u{f03e}',
-            "browser" => '\u{f268}',
+            "browser" => BROWSER_ICON,
             _ => GENERIC_ICON,
         },
         SavedApplet::Wl(wl) => wl_icon(wl.app_id.as_deref().unwrap_or_default()),
@@ -4281,6 +4290,9 @@ fn wl_icon(app_id: &str) -> char {
 /// The icon of what has none of its own (a wl client's may be drawn with its app's, `app_icon`)
 pub(crate) const GENERIC_ICON: char = '\u{f2d0}';
 
+/// A browser page's, drawn with its favicon once it has one (#184)
+const BROWSER_ICON: char = '\u{f268}';
+
 /// The app id of a wl client with `GENERIC_ICON`, drawn with its app's icon once loaded (`Treeview::app_icons`)
 fn app_icon(saved: Option<&SavedApplet>) -> Option<&str> {
     let SavedApplet::Wl(wl) = saved? else {
@@ -4290,10 +4302,11 @@ fn app_icon(saved: Option<&SavedApplet>) -> Option<&str> {
     (wl_icon(app_id) == GENERIC_ICON).then_some(app_id)
 }
 
-/// `label` without its leading `GENERIC_ICON` (and space), for an image in its place
-pub(crate) fn without_generic_icon(label: &str) -> &str {
+/// `label` without its leading icon that an image may replace (`GENERIC_ICON`, `BROWSER_ICON`) and its space,
+/// for the image in its place
+pub(crate) fn without_icon(label: &str) -> &str {
     label
-        .strip_prefix(GENERIC_ICON)
+        .strip_prefix([GENERIC_ICON, BROWSER_ICON])
         .map_or(label, |rest| rest.strip_prefix(' ').unwrap_or(rest))
 }
 
@@ -4360,8 +4373,8 @@ mod tests {
         assert_eq!(app_icon(Some(&wl(None))), None);
         assert_eq!(app_icon(None), None);
         let label = format!("{GENERIC_ICON} GIMP");
-        assert_eq!(without_generic_icon(&label), "GIMP");
-        assert_eq!(without_generic_icon("GIMP"), "GIMP");
+        assert_eq!(without_icon(&label), "GIMP");
+        assert_eq!(without_icon("GIMP"), "GIMP");
     }
 
     /// A node with a main (hibernating, so nothing runs)

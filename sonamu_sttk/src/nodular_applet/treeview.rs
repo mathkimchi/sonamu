@@ -2,7 +2,7 @@
 //!
 //! Rows are placed at a fixed height, so the root can hit-test them itself.
 
-use super::node_tree::{INACTIVE_MARK, without_generic_icon};
+use super::node_tree::{INACTIVE_MARK, without_icon};
 use crate::{
     icons,
     ui::{
@@ -11,6 +11,7 @@ use crate::{
         with_opacity,
     },
 };
+use sonamu_common::sap::packets::AppIcon;
 use sonamu_common::{
     sap::packets::{NewApplet, NodeAction, SpawnPosition},
     settings::{self, Settings},
@@ -54,8 +55,8 @@ pub struct TreeviewRow {
     pub color: Option<Color>,
     /// A link to a stored project (`Treeview::links`, #112): underlined
     pub link: bool,
-    /// A wl client's app id, whose icon is drawn in place of its generic one (`Treeview::app_icons`, #181)
-    pub app_icon: Option<String>,
+    /// Drawn in place of its Nerd Font icon (`Treeview::app_icons`)
+    pub app_icon: Option<AppIcon>,
     /// Has a close button (shown while hovered): not the root, nor a `‹` row
     closable: bool,
     /// The `‹` row: the view root's parent
@@ -817,9 +818,9 @@ fn list_rows(
                 Some(label) => (INACTIVE_MARK.to_string(), label),
                 None => (String::new(), label),
             };
-            let icon = (row.app_icon.as_deref()).and_then(|app_id| icons::apps().get_app(app_id));
+            let icon = (row.app_icon.as_ref()).and_then(|icon| icons::apps().get_icon(icon));
             let label = match icon {
-                Some(_) => without_generic_icon(label),
+                Some(_) => without_icon(label),
                 None => label,
             };
             TreeRow {

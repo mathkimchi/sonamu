@@ -11,6 +11,7 @@ use slotmap::KeyData;
 use sonamu_ui::{
     color::Color,
     display_units::DisplayContainerSize,
+    ui_element::Image,
     ui_event::{MouseEvent, UIEvent},
     winit_backend::ScreenArea,
 };
@@ -98,9 +99,19 @@ pub struct Treeview {
     pub colors: Vec<(WorldTreePath, Color)>,
     /// Paths of `tree` that are links to stored projects, underlined (#112)
     pub links: Vec<WorldTreePath>,
-    /// Paths of `tree` that are wl clients with no icon of their own, with their app ids: drawn with the app's
-    /// icon in place of the generic one once it's loaded (#181)
-    pub app_icons: Vec<(WorldTreePath, String)>,
+    /// Paths of `tree` drawn with an icon in place of their Nerd Font one once it's loaded: wl clients with no
+    /// icon of their own, with their app ids (#181); pages, with their favicons (#184)
+    pub app_icons: Vec<(WorldTreePath, AppIcon)>,
+}
+
+/// An icon drawn in place of a Nerd Font one (`Treeview::app_icons`)
+#[derive(Clone, Debug)]
+pub enum AppIcon {
+    /// A wl client's app id: its `.desktop` file's icon, else the icon named like it
+    App(String),
+    /// An icon name or path
+    Name(String),
+    Image(Image),
 }
 impl Treeview {
     /// Focus inside the root, not traversing, not saved
@@ -354,6 +365,8 @@ pub enum WlSurfaceEvent {
     Destroyed,
     /// The toplevel's title changed
     Title(String),
+    /// The toplevel's icon (xdg-toplevel-icon, eg Chromium's page favicon) changed; `None`: unset
+    Icon(Option<AppIcon>),
 }
 
 /// Wl surface applet to compositor

@@ -1,6 +1,7 @@
 //! Freedesktop icons by name (or path), or a wl client's by its app id, loaded on a thread: the GTK icon theme (and
 //! what it inherits), then hicolor, then pixmaps; PNG, or SVG rasterized with resvg
 
+use sonamu_common::sap::packets::AppIcon;
 use sonamu_ui::ui_element::Image;
 use std::{
     collections::{HashMap, HashSet},
@@ -69,6 +70,15 @@ impl Icons {
     /// The wl client's icon if it's loaded; else asks for it (and is called back once it is)
     pub fn get_app(&self, app_id: &str) -> Option<Image> {
         self.lookup(Key::App(app_id.to_string()))
+    }
+
+    /// `icon` if it's loaded (an image always is); else asks for it (and is called back once it is)
+    pub fn get_icon(&self, icon: &AppIcon) -> Option<Image> {
+        match icon {
+            AppIcon::App(app_id) => self.get_app(app_id),
+            AppIcon::Name(name) => self.get(name),
+            AppIcon::Image(image) => Some(image.clone()),
+        }
     }
 
     fn lookup(&self, key: Key) -> Option<Image> {

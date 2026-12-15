@@ -5,6 +5,7 @@ use calloop::{
     channel::Sender,
     timer::{TimeoutAction, Timer},
 };
+use sonamu_common::sap::packets::AppIcon;
 use sonamu_common::{
     command::{self, CommandResult, NodeCall, NodeUid, Signature, Value, World},
     sap::{
@@ -94,8 +95,8 @@ pub trait StandardApplet {
         Vec::new()
     }
 
-    /// Paths of its inner tree drawn with an app's icon (`Treeview::app_icons`)
-    fn treeview_app_icons(&self) -> Vec<(WorldTreePath, String)> {
+    /// Paths of its inner tree (root: itself) drawn with an icon of their own (`Treeview::app_icons`)
+    fn treeview_app_icons(&self) -> Vec<(WorldTreePath, AppIcon)> {
         Vec::new()
     }
 
