@@ -4375,6 +4375,8 @@ mod tests {
         let label = format!("{GENERIC_ICON} GIMP");
         assert_eq!(without_icon(&label), "GIMP");
         assert_eq!(without_icon("GIMP"), "GIMP");
+        // a page's favicon replaces its browser icon (#184)
+        assert_eq!(without_icon(&format!("{BROWSER_ICON} Example")), "Example");
     }
 
     /// A node with a main (hibernating, so nothing runs)
