@@ -4702,6 +4702,30 @@ mod tests {
         assert!(tree.zoom.anim.is_none());
     }
 
+    /// Each screen's zoom-out view keeps its own center (#169)
+    #[test]
+    fn screens_keep_their_zoom_center() {
+        let mut tree = new_tree(SavedTree {
+            children: vec![tab(Vec::new()), tab(Vec::new())],
+            ..SavedTree::default()
+        });
+        tree.latest_size = Some(DisplayContainerSize::new(1600, 1000));
+        tree.set_screen_count(2);
+        tree.activate_screen(0);
+        // zoomed out from the first
+        tree.focus_path(&WorldTreePath(vec![Step::Child(0)]));
+        tree.focus_path(&WorldTreePath::default());
+        let [first, second] = [0, 1].map(|index| tree.nodes[tree.root()].children[index]);
+        tree.activate_screen(1);
+        tree.focus_path(&WorldTreePath::default());
+        tree.move_zoom(Traversal::Sibling(1));
+        assert_eq!(tree.zoom_center(1), Some(second));
+        assert_eq!(tree.zoom_center(0), Some(first), "the other screen's stays");
+        tree.activate_screen(0);
+        assert_eq!(tree.zoom_center(0), Some(first));
+        assert_eq!(tree.zoom_center(1), Some(second));
+    }
+
     /// A group made on the second screen keeps its size there when it learns of the screens
     #[test]
     fn first_screen_views_size_the_active_screen() {
