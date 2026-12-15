@@ -177,45 +177,14 @@ pub struct NodeTree {
     /// The node a swipe was passed into (its main's inner world has both ends), to stop it there
     swipe_sent_to: Option<NodeId>,
 
-    /// Where focus last was below the root: the zoom-out view's center (`zoom_center`, #145)
-    last_focus: NodeId,
-    /// How far a scroll in the zoom-out view moved, until it steps (`zoom_scroll`)
-    zoom_scrolled: [f64; 2],
+    /// The zoom-out view of the active screen (the others' are in `screens`)
+    zoom: Zoom,
     /// A press in the zoom-out view, until its release (`zoom_button`)
     zoom_press: Option<ZoomPress>,
     /// A pane's right-click menu in the zoom-out view (`zoom_menu_mouse`)
     zoom_menu: Option<Menu<NodeId>>,
     /// What was chosen in it, for the holder to do (`take_zoom_action`)
     zoom_action: Option<(NodeId, NodeAction)>,
-    /// How far the free zoom-out view (`ZoomOutView::Free`) was moved: px (before scaling) and rows down, like
-    /// `zoom_pan`
-    zoom_free: ([f32; 2], f32),
-    /// Where the pointer last was in the zoom-out view, which scaling keeps still (`zoom_motion`)
-    zoom_pointer: Option<[f64; 2]>,
-    /// While scaling around the pointer: where it is from the view's middle (px of the view), and the scale then
-    zoom_anchor: Option<([f32; 2], f32)>,
-    /// While 2 finger scrolling the free view: its speed (px before scaling a second), and when it last scrolled
-    zoom_fling: Option<([f32; 2], Instant)>,
-    /// The free view gliding on after the fingers lift: its speed, and when it last moved
-    zoom_glide: Option<([f32; 2], Instant)>,
-    /// The size the zoom-out view was last drawn at (`zoom_window`)
-    zoom_drawn: Cell<Option<DisplayContainerSize>>,
-    /// How much a pinch scales the zoom-out view (`zoom_pinch`), and what it was when the pinch began
-    zoom_pinched: (f32, Option<f32>),
-    /// The pinch scale springing to `zoom_pinched` (Ctrl+scroll, Shift+C): since when, and from what
-    zoom_rescale: Option<(Instant, f32)>,
-    /// The zoom-out view growing out of, or back into, a node's view
-    zoom_anim: Option<ZoomAnim>,
-    /// Whether focus was at a node without a main (zoomed out) at the last `update_layout`; `None` before it and
-    /// after switching screens
-    was_zoomed: Option<bool>,
-    /// The zoom-out view springing to its moved center: since when, and from how far off: px (before scaling) and
-    /// rows down (rows are further apart than their views when zoomed out, by their titles), and px across for
-    /// the center's row and those below only (a lateral move, to a sibling: the rows above stay)
-    zoom_pan: Option<(Instant, [f32; 2], f32, f32)>,
-    /// Panes sliding to where a drop or swap put them in the zoom-out view: since when, and from how far off (px,
-    /// before scaling) per node and its occurrence (rows show a node more than once)
-    zoom_moves: Option<(Instant, ZoomOccurrences<[f32; 2]>)>,
 }
 
 impl Drop for NodeTree {
@@ -278,6 +247,63 @@ struct TreeSwipe {
     strip: Option<(NodeId, [i32; 2])>,
 }
 
+/// A screen's zoom-out view (#145): where it is centered, moved and scaled, and its animations (#169)
+struct Zoom {
+    /// Where focus last was below the root: the zoom-out view's center (`zoom_center`, #145)
+    last_focus: NodeId,
+    /// How far a scroll in the zoom-out view moved, until it steps (`zoom_scroll`)
+    scrolled: [f64; 2],
+    /// How far the free zoom-out view (`ZoomOutView::Free`) was moved: px (before scaling) and rows down, like
+    /// `pan`
+    free: ([f32; 2], f32),
+    /// Where the pointer last was in the zoom-out view, which scaling keeps still (`zoom_motion`)
+    pointer: Option<[f64; 2]>,
+    /// While scaling around the pointer: where it is from the view's middle (px of the view), and the scale then
+    anchor: Option<([f32; 2], f32)>,
+    /// While 2 finger scrolling the free view: its speed (px before scaling a second), and when it last scrolled
+    fling: Option<([f32; 2], Instant)>,
+    /// The free view gliding on after the fingers lift: its speed, and when it last moved
+    glide: Option<([f32; 2], Instant)>,
+    /// The size the zoom-out view was last drawn at (`zoom_window`)
+    drawn: Cell<Option<DisplayContainerSize>>,
+    /// How much a pinch scales the zoom-out view (`zoom_pinch`), and what it was when the pinch began
+    pinched: (f32, Option<f32>),
+    /// The pinch scale springing to `pinched` (Ctrl+scroll, Shift+C): since when, and from what
+    rescale: Option<(Instant, f32)>,
+    /// The zoom-out view growing out of, or back into, a node's view
+    anim: Option<ZoomAnim>,
+    /// Whether focus was at a node without a main (zoomed out) at the last `update_layout`; `None` before it
+    was_zoomed: Option<bool>,
+    /// The zoom-out view springing to its moved center: since when, and from how far off: px (before scaling) and
+    /// rows down (rows are further apart than their views when zoomed out, by their titles), and px across for
+    /// the center's row and those below only (a lateral move, to a sibling: the rows above stay)
+    pan: Option<(Instant, [f32; 2], f32, f32)>,
+    /// Panes sliding to where a drop or swap put them in the zoom-out view: since when, and from how far off (px,
+    /// before scaling) per node and its occurrence (rows show a node more than once)
+    moves: Option<(Instant, ZoomOccurrences<[f32; 2]>)>,
+}
+
+impl Default for Zoom {
+    fn default() -> Self {
+        Self {
+            last_focus: NodeId::default(),
+            scrolled: [0.0; 2],
+            pinched: (1.0, None),
+            rescale: None,
+            free: ([0.0; 2], 0.0),
+            drawn: Cell::new(None),
+            pointer: None,
+            anchor: None,
+            fling: None,
+            glide: None,
+            anim: None,
+            was_zoomed: None,
+            pan: None,
+            moves: None,
+        }
+    }
+}
+
 /// A screen showing the tree, as it was left when another became active
 struct Screen {
     size: Option<DisplayContainerSize>,
@@ -285,6 +311,7 @@ struct Screen {
     /// The focused node, and whether focus is inside its main
     focus: (NodeId, bool),
     view_root: NodeId,
+    zoom: Zoom,
 }
 
 /// A node shown on screen, at `rect` (`[x, y, width, height]`, border included) of the tree's area,
@@ -438,23 +465,10 @@ impl NodeTree {
             active_screen: 0,
             swipe: None,
             swipe_sent_to: None,
-            last_focus: NodeId::default(),
-            zoom_scrolled: [0.0; 2],
+            zoom: Zoom::default(),
             zoom_press: None,
-            zoom_pinched: (1.0, None),
-            zoom_rescale: None,
-            zoom_free: ([0.0; 2], 0.0),
-            zoom_drawn: Cell::new(None),
-            zoom_pointer: None,
-            zoom_anchor: None,
-            zoom_fling: None,
-            zoom_glide: None,
-            zoom_anim: None,
-            was_zoomed: None,
             zoom_menu: None,
             zoom_action: None,
-            zoom_pan: None,
-            zoom_moves: None,
         };
         tree.root = insert_root(&mut tree);
         tree.view_root = tree.root;
@@ -463,6 +477,7 @@ impl NodeTree {
             panes: Vec::new(),
             focus: (tree.root, false),
             view_root: tree.root,
+            zoom: Zoom::default(),
         });
         tree
     }
@@ -1067,7 +1082,7 @@ impl NodeTree {
     /// Points every ancestor's focus down to the node, without changing the node's own focus
     fn focus_node(&mut self, id: NodeId) {
         if id != self.root {
-            self.last_focus = id;
+            self.zoom.last_focus = id;
         }
         let mut child = id;
         while let Some(parent) = self.nodes[child].parent {
@@ -1515,6 +1530,7 @@ impl NodeTree {
             panes: Vec::new(),
             focus,
             view_root,
+            zoom: Zoom::default(),
         });
         self.damaged = true;
     }
@@ -1558,23 +1574,27 @@ impl NodeTree {
             panes: std::mem::take(&mut self.panes),
             focus: (focused, self.is_inner(focused)),
             view_root: self.view_root,
+            zoom: std::mem::take(&mut self.zoom),
         };
         let Screen {
             size,
             panes,
             focus: (id, inner),
             view_root,
+            zoom,
         } = std::mem::replace(&mut self.screens[screen], left);
         self.screens.swap(screen, self.active_screen);
         self.active_screen = screen;
         self.latest_size = size;
         self.panes = panes;
         self.pointer_grab = None;
-        // the other screen's, so it isn't taken as zooming (#167)
-        self.was_zoomed = None;
+        self.zoom = zoom;
         self.view_root = self.live_or_root(view_root);
         if self.contains(self.view_root, id) {
+            // the zoom-out view's center stays
+            let last_focus = self.zoom.last_focus;
             self.focus(id, inner && self.has_main(id));
+            self.zoom.last_focus = last_focus;
             self.wake_focused();
         }
         self.damaged = true;
@@ -2145,7 +2165,7 @@ impl NodeTree {
         } else if matches!(key, KeySymbol::Char(' ')) {
             self.toggle_collapsed(id);
         } else if matches!(key, KeySymbol::Enter)
-            && let Some(center) = self.zoom_center()
+            && let Some(center) = self.zoom_center(self.active_screen)
         {
             // into the zoom-out view's center
             self.focus(center, false);
@@ -2652,10 +2672,10 @@ impl NodeTree {
     /// Every pane, bordered unless it is the only one; the focused one's border shows whether focus is inside it.
     /// Focus ending at a node without a main (eg the root) shows the zoom-out view instead (#145).
     pub fn get_window(&self) -> UITree {
-        if (self.zoomed_out() || self.zoom_progress().is_some())
+        if (self.zoomed_out() || self.zoom_progress(self.active_screen).is_some())
             && let Some(size) = self.latest_size
         {
-            return self.zoom_window(size);
+            return self.zoom_window(self.active_screen, size);
         }
         self.get_window_with(None)
     }
@@ -2668,47 +2688,51 @@ impl NodeTree {
     /// Starts the zoom-out view springing when focus went to or from a node without a main, and ends it once there
     fn update_zoom_anim(&mut self) {
         let zoomed = self.nodes[self.focused_node()].main.is_none();
-        if self.was_zoomed.is_some_and(|was| was != zoomed) {
+        if self.zoom.was_zoomed.is_some_and(|was| was != zoomed) {
             self.zoom_menu = None;
             let center = if zoomed {
-                self.zoom_center()
+                self.zoom_center(self.active_screen)
             } else {
                 Some(self.focused_node())
             };
-            self.zoom_anim = center.map(|center| ZoomAnim {
+            self.zoom.anim = center.map(|center| ZoomAnim {
                 started: Instant::now(),
                 out: zoomed,
                 center,
             });
         }
-        self.was_zoomed = Some(zoomed);
+        self.zoom.was_zoomed = Some(zoomed);
         if self
-            .zoom_anim
+            .zoom
+            .anim
             .is_some_and(|anim| swipe::spring_progress(anim.started).is_none())
         {
-            self.zoom_anim = None;
+            self.zoom.anim = None;
         }
         if self
-            .zoom_pan
+            .zoom
+            .pan
             .is_some_and(|(started, ..)| swipe::spring_progress(started).is_none())
         {
-            self.zoom_pan = None;
+            self.zoom.pan = None;
         }
         if self
-            .zoom_moves
+            .zoom
+            .moves
             .as_ref()
             .is_some_and(|(started, _)| swipe::spring_progress(*started).is_none())
         {
-            self.zoom_moves = None;
+            self.zoom.moves = None;
         }
         if self
-            .zoom_rescale
+            .zoom
+            .rescale
             .is_some_and(|(started, _)| swipe::spring_progress(started).is_none())
         {
-            self.zoom_rescale = None;
-            if self.zoom_pinched.1.is_none() {
+            self.zoom.rescale = None;
+            if self.zoom.pinched.1.is_none() {
                 self.bake_zoom_anchor();
-                if let Some(size) = self.zoom_drawn.get() {
+                if let Some(size) = self.zoom.drawn.get() {
                     self.bound_zoom_free(size);
                 }
             }
@@ -2740,7 +2764,7 @@ impl NodeTree {
         let speed = self.zoom_edge_speed();
         let scale = self
             .zoom_press
-            .and_then(|press| self.zoom_full_scale(press.size));
+            .and_then(|press| self.zoom_full_scale(self.active_screen, press.size));
         let Some(press) = &mut self.zoom_press else {
             return;
         };
@@ -2759,12 +2783,12 @@ impl NodeTree {
     pub fn zoom_pinch(&mut self, phase: PinchPhase) {
         // from where a spring is
         if matches!(phase, PinchPhase::Begin { .. }) {
-            self.zoom_pinched.0 = self.zoom_pinch_now();
-            self.zoom_rescale = None;
+            self.zoom.pinched.0 = self.zoom_pinch_now(self.active_screen);
+            self.zoom.rescale = None;
             // around the fingers (the pointer)
             self.anchor_zoom();
         }
-        let (pinched, began) = &mut self.zoom_pinched;
+        let (pinched, began) = &mut self.zoom.pinched;
         match phase {
             PinchPhase::Begin { .. } => *began = Some(*pinched),
             PinchPhase::Update { scale, .. } => {
@@ -2783,7 +2807,7 @@ impl NodeTree {
                     *pinched = began;
                 }
                 self.bake_zoom_anchor();
-                if let Some(size) = self.zoom_drawn.get() {
+                if let Some(size) = self.zoom.drawn.get() {
                     self.bound_zoom_free(size);
                 }
             }
@@ -2795,18 +2819,20 @@ impl NodeTree {
     const ZOOM_PINCH: [f32; 2] = [0.25, 4.0];
 
     /// The pinch scale, partway while it springs
-    fn zoom_pinch_now(&self) -> f32 {
-        let target = self.zoom_pinched.0;
-        self.zoom_rescale.map_or(target, |(started, from)| {
-            from + (target - from) * swipe::spring_progress(started).unwrap_or(1.0)
-        })
+    fn zoom_pinch_now(&self, screen: usize) -> f32 {
+        let target = self.zoom_of(screen).pinched.0;
+        self.zoom_of(screen)
+            .rescale
+            .map_or(target, |(started, from)| {
+                from + (target - from) * swipe::spring_progress(started).unwrap_or(1.0)
+            })
     }
 
     /// Springs the pinch scale to `target`
     fn rescale_zoom(&mut self, target: f32) {
-        let from = self.zoom_pinch_now();
-        self.zoom_pinched.0 = target.clamp(Self::ZOOM_PINCH[0], Self::ZOOM_PINCH[1]);
-        self.zoom_rescale = Some((Instant::now(), from));
+        let from = self.zoom_pinch_now(self.active_screen);
+        self.zoom.pinched.0 = target.clamp(Self::ZOOM_PINCH[0], Self::ZOOM_PINCH[1]);
+        self.zoom.rescale = Some((Instant::now(), from));
         self.damaged = true;
     }
 
@@ -2819,30 +2845,31 @@ impl NodeTree {
     /// Slides the free zoom-out view's center back to the middle, keeping its scale
     fn center_zoom_free(&mut self) {
         self.bake_zoom_anchor();
-        self.zoom_glide = None;
+        self.zoom.glide = None;
         if Self::zoom_free_view() {
-            let (carried, carried_rows, lateral) = self.zoom_pan_offset();
-            let (free, free_rows) = std::mem::replace(&mut self.zoom_free, ([0.0; 2], 0.0));
+            let (carried, carried_rows, lateral) = self.zoom_pan_offset(self.active_screen);
+            let (free, free_rows) = std::mem::replace(&mut self.zoom.free, ([0.0; 2], 0.0));
             let offset = [0, 1].map(|axis| carried[axis] + free[axis]);
-            self.zoom_pan = Some((Instant::now(), offset, carried_rows + free_rows, lateral));
+            self.zoom.pan = Some((Instant::now(), offset, carried_rows + free_rows, lateral));
             self.damaged = true;
         }
     }
 
     /// Whether the zoom-out view is springing (zooming, panning or moving panes), so holders redraw
     pub fn zoom_animating(&self) -> bool {
-        self.zoom_rescale.is_some()
-            || self.zoom_glide.is_some()
-            || self.zoom_fling.is_some()
-            || self.zoom_anim.is_some()
-            || self.zoom_pan.is_some()
-            || self.zoom_moves.is_some()
+        self.zoom.rescale.is_some()
+            || self.zoom.glide.is_some()
+            || self.zoom.fling.is_some()
+            || self.zoom.anim.is_some()
+            || self.zoom.pan.is_some()
+            || self.zoom.moves.is_some()
             || self.zoom_edge_speed().is_some()
     }
 
     /// How far off its center the zoom-out view still is while panning to it (like `zoom_pan`)
-    fn zoom_pan_offset(&self) -> ([f32; 2], f32, f32) {
-        self.zoom_pan
+    fn zoom_pan_offset(&self, screen: usize) -> ([f32; 2], f32, f32) {
+        self.zoom_of(screen)
+            .pan
             .map_or(([0.0; 2], 0.0, 0.0), |(started, offset, rows, lateral)| {
                 let left = 1.0 - swipe::spring_progress(started).unwrap_or(1.0);
                 (
@@ -2853,9 +2880,17 @@ impl NodeTree {
             })
     }
 
+    /// The screen's zoom-out view (the active one's if there is no such screen)
+    fn zoom_of(&self, screen: usize) -> &Zoom {
+        match self.screens.get(screen) {
+            Some(shown) if screen != self.active_screen => &shown.zoom,
+            _ => &self.zoom,
+        }
+    }
+
     /// While the zoom-out view springs: how zoomed out it is, 0 (its center's view) to 1; holders redraw meanwhile
-    pub fn zoom_progress(&self) -> Option<f32> {
-        let anim = self.zoom_anim?;
+    pub fn zoom_progress(&self, screen: usize) -> Option<f32> {
+        let anim = self.zoom_of(screen).anim?;
         let progress = swipe::spring_progress(anim.started).unwrap_or(1.0);
         Some(if anim.out { progress } else { 1.0 - progress })
     }
@@ -2869,13 +2904,14 @@ impl NodeTree {
     }
 
     /// The zoom-out view's center: where focus last was below the focused node, else its remembered child
-    fn zoom_center(&self) -> Option<NodeId> {
-        let focused = self.focused_node();
-        if self.nodes.contains_key(self.last_focus)
-            && self.last_focus != focused
-            && self.contains(focused, self.last_focus)
+    fn zoom_center(&self, screen: usize) -> Option<NodeId> {
+        let focused = self.screen_focused_node(screen);
+        let last_focus = self.zoom_of(screen).last_focus;
+        if self.nodes.contains_key(last_focus)
+            && last_focus != focused
+            && self.contains(focused, last_focus)
         {
-            return Some(self.last_focus);
+            return Some(last_focus);
         }
         self.remembered_child(focused)
     }
@@ -2884,7 +2920,7 @@ impl NodeTree {
     /// focused node; focus stays
     pub fn move_zoom(&mut self, traversal: Traversal) {
         let focused = self.focused_node();
-        let Some(center) = self.zoom_center() else {
+        let Some(center) = self.zoom_center(self.active_screen) else {
             return;
         };
         let target = match traversal {
@@ -2910,19 +2946,20 @@ impl NodeTree {
         if back.iter().all(|value| value.abs() < f32::EPSILON) {
             return;
         }
-        let (carried, carried_rows, lateral) = self.zoom_pan_offset();
+        let (carried, carried_rows, lateral) = self.zoom_pan_offset(self.active_screen);
         for axis in [0, 1] {
-            self.zoom_free.0[axis] += back[axis];
+            self.zoom.free.0[axis] += back[axis];
         }
         let offset = [0, 1].map(|axis| carried[axis] - back[axis]);
-        self.zoom_pan = Some((Instant::now(), offset, carried_rows, lateral));
+        self.zoom.pan = Some((Instant::now(), offset, carried_rows, lateral));
         self.damaged = true;
     }
 
     /// How far the free zoom-out view drawn at `size` is to move back so its middle is over its panes (px before
     /// scaling)
     fn zoom_overshoot(&self, size: DisplayContainerSize) -> [f32; 2] {
-        let Some(ZoomLayout { panes, scale, .. }) = self.zoom_layout(size, 1.0) else {
+        let Some(ZoomLayout { panes, scale, .. }) = self.zoom_layout(self.active_screen, size, 1.0)
+        else {
             return [0.0; 2];
         };
         let Some(bounds) = panes.iter().map(|pane| pane.rect).reduce(|a, b| {
@@ -2947,10 +2984,10 @@ impl NodeTree {
         const RUBBER: f32 = 0.3;
         // slower, it doesn't glide (px before scaling a second)
         const GLIDE: f32 = 100.0;
-        let Some(scale) = self.zoom_full_scale(size) else {
+        let Some(scale) = self.zoom_full_scale(self.active_screen, size) else {
             return;
         };
-        self.zoom_glide = None;
+        self.zoom.glide = None;
         let back = self.zoom_overshoot(size);
         let moved = [0, 1].map(|axis| {
             let moved = -delta[axis] as f32 / scale;
@@ -2962,10 +2999,10 @@ impl NodeTree {
             }
         });
         for axis in [0, 1] {
-            self.zoom_free.0[axis] += moved[axis];
+            self.zoom.free.0[axis] += moved[axis];
         }
         let now = Instant::now();
-        let speed = match self.zoom_fling {
+        let speed = match self.zoom.fling {
             Some((speed, last)) => {
                 let elapsed = now.duration_since(last).as_secs_f32();
                 if elapsed > 0.1 {
@@ -2978,11 +3015,11 @@ impl NodeTree {
             }
             None => [0.0; 2],
         };
-        self.zoom_fling = Some((speed, now));
+        self.zoom.fling = Some((speed, now));
         if stop.contains(&true) {
-            self.zoom_fling = None;
+            self.zoom.fling = None;
             if speed[0].hypot(speed[1]) > GLIDE {
-                self.zoom_glide = Some((speed, now));
+                self.zoom.glide = Some((speed, now));
             } else {
                 self.bound_zoom_free(size);
             }
@@ -2997,24 +3034,24 @@ impl NodeTree {
         const FRICTION: f32 = 4.0;
         const BRAKE: f32 = 25.0;
         const STOPPED: f32 = 20.0;
-        let Some(size) = self.zoom_drawn.get() else {
+        let Some(size) = self.zoom.drawn.get() else {
             return;
         };
-        if let Some((_, last)) = self.zoom_fling
+        if let Some((_, last)) = self.zoom.fling
             && last.elapsed().as_secs_f32() > 0.15
         {
-            self.zoom_fling = None;
+            self.zoom.fling = None;
             if self.zoom_press.is_none() {
                 self.bound_zoom_free(size);
             }
         }
-        let Some((speed, last)) = self.zoom_glide else {
+        let Some((speed, last)) = self.zoom.glide else {
             return;
         };
         let now = Instant::now();
         let elapsed = now.duration_since(last).as_secs_f32().min(0.05);
         for axis in [0, 1] {
-            self.zoom_free.0[axis] += speed[axis] * elapsed;
+            self.zoom.free.0[axis] += speed[axis] * elapsed;
         }
         let back = self.zoom_overshoot(size);
         let speed = [0, 1].map(|axis| {
@@ -3027,10 +3064,10 @@ impl NodeTree {
         });
         self.damaged = true;
         if speed[0].hypot(speed[1]) < STOPPED {
-            self.zoom_glide = None;
+            self.zoom.glide = None;
             self.bound_zoom_free(size);
         } else {
-            self.zoom_glide = Some((speed, now));
+            self.zoom.glide = Some((speed, now));
         }
     }
 
@@ -3040,44 +3077,47 @@ impl NodeTree {
         if !Self::zoom_free_view() {
             return;
         }
-        let (Some(size), Some(pointer)) = (self.zoom_drawn.get(), self.zoom_pointer) else {
+        let (Some(size), Some(pointer)) = (self.zoom.drawn.get(), self.zoom.pointer) else {
             return;
         };
-        let Some(scale) = self.zoom_full_scale(size) else {
+        let Some(scale) = self.zoom_full_scale(self.active_screen, size) else {
             return;
         };
         let middle = [size.width, size.height].map(|length| f64::from(length) / 2.0);
         let from_middle = [0, 1].map(|axis| (pointer[axis] - middle[axis]) as f32);
-        self.zoom_anchor = Some((from_middle, scale));
+        self.zoom.anchor = Some((from_middle, scale));
     }
 
     /// How far scaling around the pointer moved the free view so far, at `scale` (px before scaling)
-    fn zoom_anchor_shift(&self, scale: f32) -> [f32; 2] {
-        self.zoom_anchor.map_or([0.0; 2], |(from_middle, began)| {
-            from_middle.map(|value| value * (1.0 / scale - 1.0 / began))
-        })
+    fn zoom_anchor_shift(&self, screen: usize, scale: f32) -> [f32; 2] {
+        self.zoom_of(screen)
+            .anchor
+            .map_or([0.0; 2], |(from_middle, began)| {
+                from_middle.map(|value| value * (1.0 / scale - 1.0 / began))
+            })
     }
 
     /// Ends scaling around the pointer, keeping where it moved the view
     fn bake_zoom_anchor(&mut self) {
         let Some(scale) = self
-            .zoom_drawn
+            .zoom
+            .drawn
             .get()
-            .and_then(|size| self.zoom_full_scale(size))
+            .and_then(|size| self.zoom_full_scale(self.active_screen, size))
         else {
-            self.zoom_anchor = None;
+            self.zoom.anchor = None;
             return;
         };
-        let shift = self.zoom_anchor_shift(scale);
-        self.zoom_anchor = None;
+        let shift = self.zoom_anchor_shift(self.active_screen, scale);
+        self.zoom.anchor = None;
         for axis in [0, 1] {
-            self.zoom_free.0[axis] += shift[axis];
+            self.zoom.free.0[axis] += shift[axis];
         }
     }
 
     /// Swaps the zoom-out view's center with a sibling; it stays the center
     fn swap_zoom_center(&mut self, shift: isize) {
-        if let Some(center) = self.zoom_center() {
+        if let Some(center) = self.zoom_center(self.active_screen) {
             self.move_zoom_panes(|tree| {
                 tree.swap_sibling(center, shift);
                 tree.remember_zoom_center(center);
@@ -3094,7 +3134,7 @@ impl NodeTree {
     /// Like `set_zoom_center`, without panning
     fn remember_zoom_center(&mut self, id: NodeId) {
         let focused = self.focused_node();
-        self.last_focus = id;
+        self.zoom.last_focus = id;
         let mut child = id;
         while child != focused
             && let Some(parent) = self.nodes[child].parent
@@ -3108,16 +3148,18 @@ impl NodeTree {
     /// Changes the zoom-out view, panning from where the old center was, carrying on a pan underway. Lateral if
     /// the center stays among the same siblings.
     fn pan_zoom(&mut self, change: impl FnOnce(&mut Self)) {
-        let old = self.zoom_center();
+        let old = self.zoom_center(self.active_screen);
         let before = old.and_then(|old| Some((self.nodes[old].parent, self.zoom_position(old)?)));
-        let (carried, carried_rows, carried_lateral) = self.zoom_pan_offset();
+        let (carried, carried_rows, carried_lateral) = self.zoom_pan_offset(self.active_screen);
         change(self);
         if let (Some(old), Some((old_parent, (before, before_row)))) = (old, before)
             && let Some((after, after_row)) = self.zoom_position(old)
         {
             let moved = [0, 1].map(|axis| (before[axis] - after[axis]) as f32);
-            let siblings =
-                self.zoom_center().map(|center| self.nodes[center].parent) == Some(old_parent);
+            let siblings = self
+                .zoom_center(self.active_screen)
+                .map(|center| self.nodes[center].parent)
+                == Some(old_parent);
             // a lateral move slides only the center's row and those below, under its parent
             let (moved, lateral) = if siblings && before_row == after_row {
                 ([0.0, moved[1]], carried_lateral + moved[0])
@@ -3128,14 +3170,14 @@ impl NodeTree {
             let mut rows = (before_row - after_row) as f32 + carried_rows;
             if Self::zoom_free_view() {
                 // free: it stays put, but for the lateral part
-                let (free, free_rows) = &mut self.zoom_free;
+                let (free, free_rows) = &mut self.zoom.free;
                 for axis in [0, 1] {
                     free[axis] += offset[axis];
                 }
                 *free_rows += rows;
                 (offset, rows) = ([0.0; 2], 0.0);
             }
-            self.zoom_pan = Some((Instant::now(), offset, rows, lateral));
+            self.zoom.pan = Some((Instant::now(), offset, rows, lateral));
         }
     }
 
@@ -3150,8 +3192,8 @@ impl NodeTree {
         // a free view stays put
         self.pan_zoom(change);
         // `before` has them in
-        self.zoom_pan = None;
-        self.zoom_moves = None;
+        self.zoom.pan = None;
+        self.zoom.moves = None;
         let moves = self
             .zoom_occurrences()
             .into_iter()
@@ -3161,7 +3203,7 @@ impl NodeTree {
                 (offset != [0; 2]).then_some((key, offset.map(|value| value as f32)))
             })
             .collect();
-        self.zoom_moves = Some((Instant::now(), moves));
+        self.zoom.moves = Some((Instant::now(), moves));
         self.damaged = true;
     }
 
@@ -3169,7 +3211,7 @@ impl NodeTree {
     fn zoom_occurrences(&self) -> ZoomOccurrences<[i32; 2]> {
         let Some(ZoomLayout { panes, .. }) = self
             .latest_size
-            .and_then(|size| self.zoom_layout(size, 1.0))
+            .and_then(|size| self.zoom_layout(self.active_screen, size, 1.0))
         else {
             return HashMap::new();
         };
@@ -3198,17 +3240,17 @@ impl NodeTree {
         const RESCALE: f64 = 0.01;
         if ctrl {
             self.anchor_zoom();
-            self.rescale_zoom(self.zoom_pinched.0 * (-y * RESCALE).exp() as f32);
+            self.rescale_zoom(self.zoom.pinched.0 * (-y * RESCALE).exp() as f32);
             return;
         }
         if Self::zoom_free_view() {
             self.scroll_zoom_free(size, [x, y], stop);
             return;
         }
-        let [moved_x, moved_y] = &mut self.zoom_scrolled;
+        let [moved_x, moved_y] = &mut self.zoom.scrolled;
         *moved_x += x;
         *moved_y += y;
-        let [moved_x, moved_y] = self.zoom_scrolled;
+        let [moved_x, moved_y] = self.zoom.scrolled;
         let zoom_move = if moved_x.abs() >= STEP {
             Some(Traversal::Sibling(if moved_x > 0.0 { 1 } else { -1 }))
         } else if moved_y.abs() >= STEP {
@@ -3224,7 +3266,7 @@ impl NodeTree {
             self.move_zoom(zoom_move);
         }
         if zoom_move.is_some() || stop.contains(&true) {
-            self.zoom_scrolled = [0.0; 2];
+            self.zoom.scrolled = [0.0; 2];
         }
     }
 
@@ -3234,7 +3276,7 @@ impl NodeTree {
         let world_path = |id| Some(WorldTreePath::from_tree_path(&self.path_of(id)?));
         let focused = self.focused_node();
         let Some(main) = &self.nodes[focused].main else {
-            return world_path(self.zoom_center()?);
+            return world_path(self.zoom_center(self.active_screen)?);
         };
         // from the node itself: `zoom_focus` is from its main's inner root
         let mut path = world_path(focused)?;
@@ -3243,8 +3285,8 @@ impl NodeTree {
     }
 
     /// The zoom-out view's rows, each in its view's own place
-    fn zoom_rows(&self) -> Option<ZoomRows> {
-        let view = self.latest_size?;
+    fn zoom_rows(&self, screen: usize) -> Option<ZoomRows> {
+        let view = self.screen_size(screen)?;
         let (gap, border) = settings::get().gap_and_border_px();
         let gap = gap.cast_signed();
         let area = grow(
@@ -3253,13 +3295,16 @@ impl NodeTree {
         );
         let unclipped = [i32::MIN / 2, i32::MIN / 2, i32::MAX, i32::MAX];
         // zooming in, on the node going in
-        let center = match self.zoom_anim {
+        let center = match self.zoom_of(screen).anim {
             Some(anim) if !anim.out && self.nodes.contains_key(anim.center) => anim.center,
-            _ => self.zoom_center().unwrap_or_else(|| self.focused_node()),
+            _ => self
+                .zoom_center(screen)
+                .unwrap_or_else(|| self.screen_focused_node(screen)),
         };
         let mut chain = Vec::new();
         let mut id = center;
-        while id != self.view_root
+        let view_root = self.screen_view_root(screen);
+        while id != view_root
             && let Some(parent) = self.nodes[id].parent
         {
             chain.push(id);
@@ -3283,7 +3328,7 @@ impl NodeTree {
                 whole: true,
             };
             let mut panes = Vec::new();
-            self.push_panes(self.view_root, area, unclipped, &strips, &mut panes);
+            self.push_panes(view_root, area, unclipped, &strips, &mut panes);
             for pane in &mut panes {
                 pane.border = border;
             }
@@ -3317,7 +3362,7 @@ impl NodeTree {
     fn zoom_position(&self, id: NodeId) -> Option<([i32; 2], i32)> {
         let ZoomRows {
             rows, center_row, ..
-        } = self.zoom_rows()?;
+        } = self.zoom_rows(self.active_screen)?;
         rows.iter().enumerate().find_map(|(index, (_, panes))| {
             let pane = panes.iter().find(|pane| self.contains(id, pane.node))?;
             Some((
@@ -3364,15 +3409,16 @@ impl NodeTree {
     /// The zoom-out view (#145) fitted in `size`: the swipe space drawn small. A row per node down the focused node's
     /// remembered chain (ancestors above), each the view focus there gives with all its strip's siblings, centered
     /// on that view; the focused node's remembered child is in the middle, a thin box around the views' column.
-    pub fn zoom_window(&self, size: DisplayContainerSize) -> UITree {
-        self.zoom_drawn.set(Some(size));
+    pub fn zoom_window(&self, screen: usize, size: DisplayContainerSize) -> UITree {
+        self.zoom_of(screen).drawn.set(Some(size));
+        let active = screen == self.active_screen;
         let Some(ZoomLayout {
             panes,
             row_focus,
             center,
             scale,
             column,
-        }) = self.zoom_layout(size, self.zoom_progress().unwrap_or(1.0))
+        }) = self.zoom_layout(screen, size, self.zoom_progress(screen).unwrap_or(1.0))
         else {
             return UITree::leaf(UIElement::Nothing);
         };
@@ -3380,22 +3426,24 @@ impl NodeTree {
         let border = settings.border.unfocused;
         const DROP_LINE: f32 = 3.0;
         let titles = self
-            .zoom_progress()
+            .zoom_progress(screen)
             .is_none()
             .then(|| panes.iter().flat_map(|pane| self.zoom_title(pane, scale)))
             .into_iter()
             .flatten();
         // a drag's drop: a line on the side of the pane it goes to
-        let drop_line = self.zoom_drop(size).map(|(_, _, side, rect)| {
-            let [x, y, width, height] = rect.map(|value| value as f32 * scale);
-            let (position, size) = match side {
-                ZoomSide::Before => ([x - 1.0 - DROP_LINE, y], [DROP_LINE, height]),
-                ZoomSide::After => ([x + width + 1.0, y], [DROP_LINE, height]),
-                ZoomSide::Below => ([x, y + height + 1.0], [width, DROP_LINE]),
-            };
-            ui::rect(settings.palette.accent, position, size)
-        });
-        let marks = self.zoom_marks(&panes, &row_focus, center, scale);
+        let drop_line = (self.zoom_drop(size))
+            .filter(|_| active)
+            .map(|(_, _, side, rect)| {
+                let [x, y, width, height] = rect.map(|value| value as f32 * scale);
+                let (position, size) = match side {
+                    ZoomSide::Before => ([x - 1.0 - DROP_LINE, y], [DROP_LINE, height]),
+                    ZoomSide::After => ([x + width + 1.0, y], [DROP_LINE, height]),
+                    ZoomSide::Below => ([x, y + height + 1.0], [width, DROP_LINE]),
+                };
+                ui::rect(settings.palette.accent, position, size)
+            });
+        let marks = self.zoom_marks(screen, &panes, &row_focus, center, scale);
         let size_style = Style::absolute([0.0, 0.0], [size.width as f32, size.height as f32]);
         // a box: nothing is drawn outside `size`
         let scaled = UITree::new_styled(
@@ -3407,8 +3455,8 @@ impl NodeTree {
                         [0.0, 0.0],
                         [size.width as f32 / scale, size.height as f32 / scale],
                     ),
-                    std::iter::once(self.window(&panes, None, self.active_screen))
-                        .chain(self.zoom_previews(&panes, &row_focus))
+                    std::iter::once(self.window(&panes, None, screen))
+                        .chain(self.zoom_previews(screen, &panes, &row_focus))
                         .collect(),
                 ),
                 ui::frame(
@@ -3432,6 +3480,7 @@ impl NodeTree {
                 .chain(
                     self.zoom_menu
                         .as_ref()
+                        .filter(|_| active)
                         .map(|menu| menu.render([size.width as f32, size.height as f32])),
                 )
                 .collect(),
@@ -3442,6 +3491,7 @@ impl NodeTree {
     /// dragging, the node's in the accent, what is shown of its children greyed out (rows focused inside it)
     fn zoom_marks(
         &self,
+        screen: usize,
         panes: &[Pane],
         row_focus: &[NodeId],
         center: NodeId,
@@ -3467,7 +3517,9 @@ impl NodeTree {
         let dragged = self
             .zoom_press
             .filter(|press| {
-                self.nodes.contains_key(press.node) && ui::dragged(press.from, press.at)
+                screen == self.active_screen
+                    && self.nodes.contains_key(press.node)
+                    && ui::dragged(press.from, press.at)
             })
             .into_iter()
             .flat_map(|ZoomPress { node: id, .. }| {
@@ -3520,12 +3572,12 @@ impl NodeTree {
 
     /// Tiny views of the children of the nodes beside each row's own, under their panes (before scaling), as many as
     /// fit, at most 4
-    fn zoom_previews(&self, panes: &[Pane], row_focus: &[NodeId]) -> Vec<UITree> {
+    fn zoom_previews(&self, screen: usize, panes: &[Pane], row_focus: &[NodeId]) -> Vec<UITree> {
         const LIMIT: usize = 4;
         let settings = settings::get();
         let settings = &*settings;
         let Some(view) = self
-            .latest_size
+            .screen_size(screen)
             .filter(|_| settings.zoom_out.child_previews)
         else {
             return Vec::new();
@@ -3564,7 +3616,7 @@ impl NodeTree {
                             Style::absolute(position, mini),
                             vec![UITree::new_container_styled(
                                 Style::absolute([0.0, 0.0], [width, height]),
-                                vec![self.window(&[shown], None, self.active_screen)],
+                                vec![self.window(&[shown], None, screen)],
                             )],
                         )
                     })
@@ -3573,17 +3625,17 @@ impl NodeTree {
     }
 
     /// The zoom-out view's scale in `size`, fully zoomed out: 4 × 3 views fit, times a pinch
-    fn zoom_full_scale(&self, size: DisplayContainerSize) -> Option<f32> {
+    fn zoom_full_scale(&self, screen: usize, size: DisplayContainerSize) -> Option<f32> {
         // pinched no further than a view filling `size`, or a quarter
         const LEAST: f32 = 0.25;
-        let view = self.latest_size?;
+        let view = self.screen_size(screen)?;
         // across and down (the smaller scale of the two); the center view is in the middle, so an even count shows
         // halves at the edges
         let [across, down] = [4.0, 3.0];
         let [width, height] = [view.width, view.height].map(|length| length.max(1) as f32);
         let fit = (size.width as f32 / (across * width)).min(size.height as f32 / (down * height));
         let most = (size.width as f32 / width).min(size.height as f32 / height);
-        let scale = (fit * self.zoom_pinch_now().max(LEAST)).min(most);
+        let scale = (fit * self.zoom_pinch_now(screen).max(LEAST)).min(most);
         // drawn with no room (eg a small group's view): dividing by it would make NaN positions, drawn at the
         // top left, that no scroll moves
         (scale > 0.0 && scale.is_finite()).then_some(scale)
@@ -3591,28 +3643,34 @@ impl NodeTree {
 
     /// Where `zoom_window(size)` draws everything, before scaling, `zoomed` of the way (0 to 1) from the center's
     /// view filling `size` to all of it
-    fn zoom_layout(&self, size: DisplayContainerSize, zoomed: f32) -> Option<ZoomLayout> {
-        let view = self.latest_size?;
+    fn zoom_layout(
+        &self,
+        screen: usize,
+        size: DisplayContainerSize,
+        zoomed: f32,
+    ) -> Option<ZoomLayout> {
+        let view = self.screen_size(screen)?;
+        let zoom = self.zoom_of(screen);
         let ZoomRows {
             rows,
             center,
             center_row,
             step,
-        } = self.zoom_rows()?;
+        } = self.zoom_rows(screen)?;
 
         let [width, height] = [view.width, view.height].map(|length| length.max(1) as f32);
-        let full_scale = self.zoom_full_scale(size)?;
+        let full_scale = self.zoom_full_scale(screen, size)?;
         let scale = 1.0 + (full_scale - 1.0) * zoomed;
         // rows have room for their titles above them, which aren't scaled, and for child previews below them
         let step = step as f32
             + ui::row_height() * zoomed / scale
             + Self::zoom_preview_room(height) * zoomed;
         // the center view's middle at the middle of `size`, from its top left; off by the pan left
-        let (pan, pan_rows, lateral) = self.zoom_pan_offset();
+        let (pan, pan_rows, lateral) = self.zoom_pan_offset(screen);
         let pan = [pan[0], pan[1] + pan_rows * step];
         // dragged at the edges, and floated (gone once zoomed in)
-        let (free, free_rows) = self.zoom_free;
-        let anchored = self.zoom_anchor_shift(full_scale);
+        let (free, free_rows) = zoom.free;
+        let anchored = self.zoom_anchor_shift(screen, full_scale);
         let free = if Self::zoom_free_view() {
             [
                 free[0] + anchored[0],
@@ -3622,7 +3680,9 @@ impl NodeTree {
         } else {
             [0.0; 2]
         };
-        let dragged = self.zoom_press.map_or([0.0; 2], |press| press.scroll);
+        let dragged = (self.zoom_press)
+            .filter(|_| screen == self.active_screen)
+            .map_or([0.0; 2], |press| press.scroll);
         let scroll = [0, 1].map(|axis| dragged[axis] + free[axis]);
         let [x_above, y] = [
             [size.width as f32, width, pan[0], scroll[0]],
@@ -3635,7 +3695,7 @@ impl NodeTree {
         // a lateral pan leaves the rows above the center's and the box alone
         let x = x_above + lateral.round() as i32;
         // moved panes are still this far off
-        let moves = self.zoom_moves.as_ref().map(|(started, moves)| {
+        let moves = zoom.moves.as_ref().map(|(started, moves)| {
             let left = 1.0 - swipe::spring_progress(*started).unwrap_or(1.0);
             (moves, left)
         });
@@ -3688,7 +3748,7 @@ impl NodeTree {
         size: DisplayContainerSize,
         [x, y]: [f64; 2],
     ) -> Option<(Pane, [f64; 2])> {
-        let ZoomLayout { panes, scale, .. } = self.zoom_layout(size, 1.0)?;
+        let ZoomLayout { panes, scale, .. } = self.zoom_layout(self.active_screen, size, 1.0)?;
         let scale = f64::from(scale);
         let at = [x / scale, y / scale];
         panes
@@ -3774,7 +3834,7 @@ impl NodeTree {
 
     /// The pointer moved in the zoom-out view; a drag there shows where it drops
     pub fn zoom_motion(&mut self, position: [f64; 2]) {
-        self.zoom_pointer = Some(position);
+        self.zoom.pointer = Some(position);
         if let Some(press) = &mut self.zoom_press {
             press.at = position;
             self.damaged = true;
@@ -3815,7 +3875,7 @@ impl NodeTree {
                 tree.zoom_press = None;
                 // a free view keeps where it scrolled to
                 if Self::zoom_free_view() {
-                    for (free, scroll) in tree.zoom_free.0.iter_mut().zip(scroll) {
+                    for (free, scroll) in tree.zoom.free.0.iter_mut().zip(scroll) {
                         *free += scroll;
                     }
                 }
@@ -3827,18 +3887,18 @@ impl NodeTree {
         self.zoom_press = None;
         if Self::zoom_free_view() {
             // floats where it scrolled to
-            for (free, scroll) in self.zoom_free.0.iter_mut().zip(scroll) {
+            for (free, scroll) in self.zoom.free.0.iter_mut().zip(scroll) {
                 *free += scroll;
             }
             self.bound_zoom_free(size);
         } else if scroll.iter().any(|value| value.abs() > f32::EPSILON) {
-            let (carried, carried_rows, lateral) = self.zoom_pan_offset();
+            let (carried, carried_rows, lateral) = self.zoom_pan_offset(self.active_screen);
             let offset = [0, 1].map(|axis| carried[axis] + scroll[axis]);
-            self.zoom_pan = Some((Instant::now(), offset, carried_rows, lateral));
+            self.zoom.pan = Some((Instant::now(), offset, carried_rows, lateral));
         }
         if self.nodes.contains_key(id) && !ui::dragged(from, position) {
             // a click
-            if Some(id) == self.zoom_center() {
+            if Some(id) == self.zoom_center(self.active_screen) {
                 self.focus(id, false);
             } else {
                 self.set_zoom_center(id);
@@ -4577,7 +4637,7 @@ mod tests {
 
     /// Where `node`'s pane is drawn in the zoom-out view now
     fn zoom_x(tree: &NodeTree, size: DisplayContainerSize, node: NodeId) -> i32 {
-        let layout = tree.zoom_layout(size, 1.0).unwrap();
+        let layout = tree.zoom_layout(tree.active_screen, size, 1.0).unwrap();
         layout
             .panes
             .iter()
@@ -4606,10 +4666,10 @@ mod tests {
         tree.focus_path(&WorldTreePath::default());
         let parent = tree.nodes[tree.root()].children[0];
         tree.move_zoom(Traversal::Child(0));
-        tree.zoom_pan = None;
+        tree.zoom.pan = None;
         let before = zoom_x(&tree, size, parent);
         tree.move_zoom(Traversal::Sibling(1));
-        assert!(tree.zoom_pan.is_some(), "the row slides");
+        assert!(tree.zoom.pan.is_some(), "the row slides");
         assert_eq!(zoom_x(&tree, size, parent), before);
     }
 
@@ -4636,10 +4696,10 @@ mod tests {
         tree.activate_screen(1);
         tree.focus_path(&WorldTreePath::default());
         tree.update_layout();
-        tree.zoom_anim = None;
+        tree.zoom.anim = None;
         tree.activate_screen(0);
         tree.update_layout();
-        assert!(tree.zoom_anim.is_none());
+        assert!(tree.zoom.anim.is_none());
     }
 
     /// A group made on the second screen keeps its size there when it learns of the screens
@@ -5001,7 +5061,7 @@ mod tests {
                     );
                 }
                 tree.get_window();
-                let _ = tree.zoom_window(size);
+                let _ = tree.zoom_window(tree.active_screen, size);
                 tree.get_treeview();
                 assert_eq!(
                     tree.node_at(&tree.get_focus_path().split_world().0),

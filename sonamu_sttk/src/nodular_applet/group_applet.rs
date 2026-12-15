@@ -1384,7 +1384,7 @@ impl GroupApplet {
         (ui::styled([label].into_iter().chain(field)), hint)
     }
 
-    fn get_overview(&self, size: DisplayContainerSize) -> UITree {
+    fn get_overview(&self, screen: usize, size: DisplayContainerSize) -> UITree {
         let width = size.width as f32;
         let text = settings::get().palette.fg;
         let title_color = self.color.unwrap_or(text);
@@ -1456,7 +1456,7 @@ impl GroupApplet {
             .chain(self.make_project_cell())
             .chain(self.sub_project_list(list))
             .chain(self.color_controls(width))
-            .chain(self.zoom_view(size))
+            .chain(self.zoom_view(screen, size))
             .collect();
         UITree::new_styled(
             UIElement::Backgrounded(ui::bg(&settings::get().palette)),
@@ -1574,17 +1574,17 @@ impl GroupApplet {
         std::iter::once(header).chain(new_cells).collect()
     }
 
-    /// Its tree's zoom-out view below the overview's rows; while it springs, from or to all of `size`
-    fn zoom_view(&self, size: DisplayContainerSize) -> Option<UITree> {
+    /// Its tree's zoom-out view on the screen below the overview's rows; while it springs, from or to all of `size`
+    fn zoom_view(&self, screen: usize, size: DisplayContainerSize) -> Option<UITree> {
         let tree = &self.holder.tree;
-        let top = self.zoom_top()? * tree.zoom_progress().unwrap_or(1.0);
+        let top = self.zoom_top()? * tree.zoom_progress(screen).unwrap_or(1.0);
         let [width, height] = [size.width, size.height].map(|length| length as f32);
         Some(UITree::new_container_styled(
             Style::absolute([0.0, top], [width, (height - top).max(0.0)]),
-            vec![tree.zoom_window(DisplayContainerSize::new(
-                size.width,
-                size.height.saturating_sub(top.to_px()),
-            ))],
+            vec![tree.zoom_window(
+                screen,
+                DisplayContainerSize::new(size.width, size.height.saturating_sub(top.to_px())),
+            )],
         ))
     }
 }
@@ -1641,10 +1641,11 @@ impl StandardApplet for GroupApplet {
             return UITree::leaf(UIElement::Nothing);
         }
         let tree = &self.holder.tree;
-        let active = match self.zoom_view(container_size) {
+        let screen = tree.active_screen();
+        let active = match self.zoom_view(screen, container_size) {
             // zooming into a node: the zoom-out view grows into its view
-            Some(zoom) if !self.at_root() && tree.zoom_progress().is_some() => zoom,
-            _ => tree.get_window_with(Some(&|| self.get_overview(container_size))),
+            Some(zoom) if !self.at_root() && tree.zoom_progress(screen).is_some() => zoom,
+            _ => tree.get_window_with(Some(&|| self.get_overview(screen, container_size))),
         };
         if !self.screen_windows() {
             return active;
@@ -1660,6 +1661,7 @@ impl StandardApplet for GroupApplet {
                             .unwrap_or_else(|| UITree::leaf(UIElement::Nothing))
                     } else if self.at_root_on(screen) {
                         self.get_overview(
+                            screen,
                             tree.screen_size(screen)
                                 .unwrap_or(DisplayContainerSize::new(0, 0)),
                         )
