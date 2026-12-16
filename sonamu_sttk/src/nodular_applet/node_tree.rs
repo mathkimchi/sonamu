@@ -3431,12 +3431,7 @@ impl NodeTree {
         let settings = settings::get();
         let border = settings.border.unfocused;
         const DROP_LINE: f32 = 3.0;
-        let titles = self
-            .zoom_progress(screen)
-            .is_none()
-            .then(|| panes.iter().flat_map(|pane| self.zoom_title(pane, scale)))
-            .into_iter()
-            .flatten();
+        let titles = panes.iter().flat_map(|pane| self.zoom_title(pane, scale));
         // a drag's drop: a line on the side of the pane it goes to
         let drop_line = (self.zoom_drop(size))
             .filter(|_| active)

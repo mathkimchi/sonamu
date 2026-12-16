@@ -1970,8 +1970,10 @@ impl StandardApplet for GroupApplet {
             self.hook.damage_window();
             self.hook.damage_treeview();
         }
+        let animating = self.holder.tree.zoom_animating();
         self.holder.tree.update_layout();
-        if self.holder.tree.zoom_animating() {
+        // and a frame once it settles
+        if animating || self.holder.tree.zoom_animating() {
             self.hook.animate();
         }
         self.holder.update_wl_focus();
