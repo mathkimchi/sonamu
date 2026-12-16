@@ -3547,6 +3547,52 @@ mod tests {
         assert!(shown.contains("Scaled"), "screen B isn't zoomed out");
     }
 
+    /// 4 fingers up zoom out of `g` as they move, focus staying until they lift past halfway; then it is `g`'s
+    /// overview
+    #[test]
+    fn four_fingers_zoom_with_the_fingers() {
+        let (mut event_loop, mut root, kept) =
+            start_in_group(vec![tab("zoomed", Vec::new())], &[Step::Inner(0)]);
+        let tab = WorldTreePath(vec![Step::Inner(0), Step::Inner(0)]);
+        let step = f64::from(settings::get().swipe.distance_y) / 10.0;
+        send(&mut event_loop, &mut root, swipe(4, SwipePhase::Begin));
+        for _ in 0..7 {
+            send(
+                &mut event_loop,
+                &mut root,
+                swipe(4, SwipePhase::Update([0.0, -step])),
+            );
+        }
+        let shown = shown_after(&mut event_loop, &mut root, &kept, 100);
+        assert_eq!(root.holder.tree.get_focus_path(), tab);
+        assert!(
+            shown.contains("Scaled"),
+            "no zoom-out view while the fingers are down"
+        );
+        send(
+            &mut event_loop,
+            &mut root,
+            swipe(4, SwipePhase::End { cancelled: false }),
+        );
+        assert_eq!(
+            root.holder.tree.get_focus_path(),
+            WorldTreePath(vec![Step::Inner(0)])
+        );
+    }
+
+    /// 4 fingers lifting before halfway spring back: focus stays, the zoom-out view goes
+    #[test]
+    fn four_fingers_spring_back() {
+        let (mut event_loop, mut root, kept) =
+            start_in_group(vec![tab("zoomed", Vec::new())], &[Step::Inner(0)]);
+        let tab = WorldTreePath(vec![Step::Inner(0), Step::Inner(0)]);
+        let step = f64::from(settings::get().swipe.distance_y) / 10.0;
+        swipe_through(&mut event_loop, &mut root, 4, [[0.0, -step]; 3], false);
+        let shown = shown_after(&mut event_loop, &mut root, &kept, 2000);
+        assert_eq!(root.holder.tree.get_focus_path(), tab);
+        assert!(!shown.contains("Scaled"), "still zoomed out");
+    }
+
     /// A world saved without its root group (dissolved before it couldn't be) gets one back around its contents
     #[test]
     fn rootless_world_is_regrouped() {
