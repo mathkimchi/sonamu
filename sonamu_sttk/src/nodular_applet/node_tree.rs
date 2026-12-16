@@ -234,6 +234,8 @@ struct ZoomAnim {
     /// Zooming out, else in
     out: bool,
     center: NodeId,
+    /// Zoomed out at the tree's root (a group's overview, which draws it below its rows)
+    at_root: bool,
 }
 
 /// A swipe between two nodes of the tree (`StandardEvent::Swipe`), drawn on the active screen
@@ -273,8 +275,9 @@ struct Zoom {
     rescale: Option<(Instant, f32)>,
     /// The zoom-out view growing out of, or back into, a node's view
     anim: Option<ZoomAnim>,
-    /// Whether focus was at a node without a main (zoomed out) at the last `update_layout`; `None` before it
-    was_zoomed: Option<bool>,
+    /// Whether focus was at a node without a main (zoomed out) at the last `update_layout`, and at the root;
+    /// `None` before it
+    was_zoomed: Option<(bool, bool)>,
     /// The zoom-out view springing to its moved center: since when, and from how far off: px (before scaling) and
     /// rows down (rows are further apart than their views when zoomed out, by their titles), and px across for
     /// the center's row and those below only (a lateral move, to a sibling: the rows above stay)
@@ -2255,6 +2258,10 @@ impl NodeTree {
             self.handle_mouse(mouse_event);
             return;
         }
+        // its zoom-out view only acts on the active screen
+        if self.zoom_shown_on(screen) {
+            return;
+        }
         let Some(&pane) = self
             .screen_panes(screen)
             .iter()
@@ -2676,14 +2683,23 @@ impl NodeTree {
     }
 
     /// Every pane, bordered unless it is the only one; the focused one's border shows whether focus is inside it.
-    /// Focus ending at a node without a main (eg the root) shows the zoom-out view instead (#145).
-    pub fn get_window(&self) -> UITree {
-        if (self.zoomed_out() || self.zoom_progress(self.active_screen).is_some())
+    /// Focus ending at a node without a main (eg the root) shows the zoom-out view instead (#145), but at the root
+    /// with `at_root` (eg a group's overview), which shows that.
+    pub fn get_window(&self, at_root: Option<&dyn Fn() -> UITree>) -> UITree {
+        let overview = at_root.is_some() && self.focused_node() == self.root;
+        if !overview
+            && (self.zoomed_out() || self.zoom_progress(self.active_screen).is_some())
             && let Some(size) = self.latest_size
         {
             return self.zoom_window(self.active_screen, size);
         }
-        self.get_window_with(None)
+        self.get_window_with(at_root)
+    }
+
+    /// Whether an inactive screen shows its zoom-out view, not its panes
+    fn zoom_shown_on(&self, screen: usize) -> bool {
+        self.nodes[self.screen_focused_node(screen)].main.is_none()
+            || self.zoom_progress(screen).is_some()
     }
 
     /// Whether the zoom-out view is shown, so panes don't take the pointer
@@ -2694,7 +2710,10 @@ impl NodeTree {
     /// Starts the zoom-out view springing when focus went to or from a node without a main, and ends it once there
     fn update_zoom_anim(&mut self) {
         let zoomed = self.nodes[self.focused_node()].main.is_none();
-        if self.zoom.was_zoomed.is_some_and(|was| was != zoomed) {
+        let at_root = self.focused_node() == self.root;
+        if let Some((was, was_at_root)) = self.zoom.was_zoomed
+            && was != zoomed
+        {
             self.zoom_menu = None;
             let center = if zoomed {
                 self.zoom_center(self.active_screen)
@@ -2705,9 +2724,10 @@ impl NodeTree {
                 started: Instant::now(),
                 out: zoomed,
                 center,
+                at_root: if zoomed { at_root } else { was_at_root },
             });
         }
-        self.zoom.was_zoomed = Some(zoomed);
+        self.zoom.was_zoomed = Some((zoomed, at_root));
         if self
             .zoom
             .anim
@@ -2899,6 +2919,11 @@ impl NodeTree {
         let anim = self.zoom_of(screen).anim?;
         let progress = swipe::spring_progress(anim.started).unwrap_or(1.0);
         Some(if anim.out { progress } else { 1.0 - progress })
+    }
+
+    /// Whether the screen's zoom-out view springs from or to the tree's root (a group's overview)
+    pub fn zoom_springs_at_root(&self, screen: usize) -> bool {
+        self.zoom_of(screen).anim.is_some_and(|anim| anim.at_root)
     }
 
     /// The child focus was last under, else (it left, or focus never was under one) the first
@@ -3907,9 +3932,8 @@ impl NodeTree {
         }
     }
 
-    /// Like `get_window`, but with `at_root` drawn while its root is focused (eg a group's overview).
-    /// During a swipe, its ends slide past each other.
-    pub fn get_window_with(&self, at_root: Option<&dyn Fn() -> UITree>) -> UITree {
+    /// The panes, `at_root` drawn while its root is focused. During a swipe, its ends slide past each other.
+    fn get_window_with(&self, at_root: Option<&dyn Fn() -> UITree>) -> UITree {
         let focused = self.focused_node();
         let view = |id: NodeId, panes: &[Pane]| match at_root {
             Some(at_root) if id == self.root => at_root(),
@@ -4103,7 +4127,12 @@ impl NodeTree {
     /// Like `get_window`, for the screen (an inactive one shows no focus)
     pub fn get_screen_window(&self, screen: usize) -> UITree {
         if screen == self.active_screen {
-            return self.get_window();
+            return self.get_window(None);
+        }
+        if self.zoom_shown_on(screen)
+            && let Some(size) = self.screen_size(screen)
+        {
+            return self.zoom_window(screen, size);
         }
         self.window(self.screen_panes(screen), None, screen)
     }
@@ -5094,7 +5123,7 @@ mod tests {
                         context()
                     );
                 }
-                tree.get_window();
+                tree.get_window(None);
                 let _ = tree.zoom_window(tree.active_screen, size);
                 tree.get_treeview();
                 assert_eq!(

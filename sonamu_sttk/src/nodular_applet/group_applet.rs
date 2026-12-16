@@ -1644,9 +1644,9 @@ impl StandardApplet for GroupApplet {
         let tree = &self.holder.tree;
         let screen = tree.active_screen();
         let active = match self.zoom_view(screen, container_size) {
-            // zooming into a node: the zoom-out view grows into its view
-            Some(zoom) if !self.at_root() && tree.zoom_progress(screen).is_some() => zoom,
-            _ => tree.get_window_with(Some(&|| self.get_overview(screen, container_size))),
+            // zooming into a node from the overview: its zoom-out view grows into the node's view
+            Some(zoom) if !self.at_root() && tree.zoom_springs_at_root(screen) => zoom,
+            _ => tree.get_window(Some(&|| self.get_overview(screen, container_size))),
         };
         if !self.screen_windows() {
             return active;

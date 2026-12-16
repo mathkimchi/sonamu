@@ -66,7 +66,7 @@ Children side by side, full or half width (`Super+F`, `ToggleHalf`, saved `Saved
 
 ## Zoom-out view (#145, `NodeTree::zoom_window`)
 
-- Drawn while focus ends at a node without a main. One row per depth down the center's chain (`zoom_rows`, `Strips::whole`), all in one `Scaled` (fits 4 × 3 views × pinch scale `ZOOM_PINCH`, ¼–4×). Center = `last_focus` if below focus, else remembered child.
+- Drawn while focus ends at a node without a main (`NodeTree::get_window`), on inactive screens too (their pointer ignored); a group's root shows it below its overview's rows (`ZoomAnim::at_root`: springs there grow from below them). One row per depth down the center's chain (`zoom_rows`, `Strips::whole`), all in one `Scaled` (fits 4 × 3 views × pinch scale `ZOOM_PINCH`, ¼–4×). Center = `last_focus` if below focus, else remembered child.
 - Each screen has its own view state (`Zoom`: center, pan, scale, animations; swapped with the screen, #169); a press, its drag and the menu show on the active one only.
 - Arrows/scroll move the center, not focus; click centers then focuses; drag to a pane edge moves the node (`zoom_drop`, `move_node`); right press opens the treeview menu. Shift+C resets view.
 - `zoom_out.view: free`: scrolls move the view (`zoom_free`, bounded, momentum `zoom_glide`); pinch/Ctrl+scroll scale around the pointer. Arrows slide the center back to the middle (`center_zoom_free`), keeping the scale.
