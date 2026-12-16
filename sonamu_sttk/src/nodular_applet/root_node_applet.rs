@@ -3446,6 +3446,36 @@ mod tests {
         assert_eq!(depth(&[Step::Inner(0), Step::Child(0)]), Some(1));
     }
 
+    /// Once the zoom-out spring settles, its titles (hidden while it springs) are drawn without anything else
+    /// damaging it
+    #[test]
+    fn zoom_out_titles_show_once_settled() {
+        let (mut event_loop, mut root, kept) =
+            start(vec![container(None, vec![tab("zoomed", Vec::new())])]);
+        send(
+            &mut event_loop,
+            &mut root,
+            StandardEvent::Screens(named(&[("A", [0, 0, 800, 600])])),
+        );
+        pump(&mut event_loop, &mut root, 200);
+        send(
+            &mut event_loop,
+            &mut root,
+            StandardEvent::Focus(WorldTreePath(vec![Step::Inner(0)])),
+        );
+        // reads and acks each frame, as the runner does
+        let end = Instant::now() + Duration::from_secs(2);
+        while Instant::now() < end {
+            pump(&mut event_loop, &mut root, 1);
+            if kept.surface.take_unread() {
+                root.handle_event(StandardEvent::DamageAck(StateKind::Surface));
+            }
+        }
+        // its window, its treeview row and its title
+        let shown = format!("{:?}", kept.surface.get());
+        assert_eq!(shown.matches("zoomed").count(), 3);
+    }
+
     /// A world saved without its root group (dissolved before it couldn't be) gets one back around its contents
     #[test]
     fn rootless_world_is_regrouped() {
