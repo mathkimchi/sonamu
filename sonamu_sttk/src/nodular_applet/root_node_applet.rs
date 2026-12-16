@@ -133,8 +133,6 @@ pub struct RootNodeApplet {
     settle: Option<Settle>,
     /// Whether `tick_settle`'s timer is running
     settling: bool,
-    /// How far a 4 finger swipe moved, until it acts (once a swipe)
-    select_swipe: Option<[f64; 2]>,
     /// The child row each row last had focus under, for swipes into children (#142); not saved
     remembered: HashMap<WorldTreePath, WorldTreePath>,
     /// When Ctrl+Shift+Q was pressed, while it asks to press it again (#139)
@@ -188,8 +186,6 @@ impl RootNodeApplet {
     const SAVE_INTERVAL: Duration = Duration::from_secs(2);
     /// Between frames of a swipe settling
     const SETTLE_FRAME: Duration = Duration::from_millis(8);
-    /// How far (px) a 4 finger swipe moves to act
-    const SELECT_DISTANCE: f64 = 50.0;
     /// How long Ctrl+Shift+Q waits to be pressed again
     const QUIT_CONFIRM: Duration = Duration::from_secs(3);
     const QUIT_NOTICE: &str = "Press Ctrl+Shift+Q again to quit";
@@ -756,7 +752,6 @@ impl RootNodeApplet {
             swipe: None,
             settle: None,
             settling: false,
-            select_swipe: None,
             remembered: HashMap::new(),
             quit_asked: None,
             last_focus: None,
@@ -1236,11 +1231,11 @@ impl RootNodeApplet {
             self.lend_pointer_screen();
         }
         match fingers {
-            3 => self.handle_swipe(phase),
-            4 => self.handle_select_swipe(phase),
+            3 => self.handle_swipe(phase, false),
+            4 => self.handle_swipe(phase, true),
             _ => {}
         }
-        // a 3 finger one ends once it settles
+        // one ends once it settles
         if matches!(phase, SwipePhase::End { .. }) && self.settle.is_none() {
             self.return_lent_screen();
         }
@@ -1486,14 +1481,7 @@ impl RootNodeApplet {
     fn traverse(&mut self, traversal: Traversal) {
         let focus = self.holder.tree.get_focus_path();
         let target = match traversal {
-            // out of its world, to the node holding it (`[[2], [1, 2]]` to `[[2]]`), or to the root
-            Traversal::Select => {
-                let world = focus
-                    .0
-                    .iter()
-                    .rposition(|step| matches!(step, Step::Inner(_)));
-                (!focus.0.is_empty()).then(|| WorldTreePath(focus.0[..world.unwrap_or(0)].to_vec()))
-            }
+            Traversal::Select => select_target(&focus),
             // to the zoom-out view's center; nothing without one
             Traversal::Enter => self.holder.tree.zoom_target(),
             _ => self.target(&focus, traversal),
@@ -1518,16 +1506,21 @@ impl RootNodeApplet {
         traversal::target(&rows, from, traversal, &self.remembered)
     }
 
-    /// 3 fingers: the view follows them between nodes, and settles on one when they lift (`swipe`, #141)
-    fn handle_swipe(&mut self, phase: SwipePhase) {
+    /// 3 fingers: the view follows them between nodes, and settles on one when they lift (`swipe`, #141);
+    /// 4 (`zoom`): the tree zooms out of focus's world or into the zoom-out view's center with them (#145)
+    fn handle_swipe(&mut self, phase: SwipePhase, zoom: bool) {
         let settings = settings::get().swipe.clone();
         match phase {
             SwipePhase::Begin => {
-                // it carries on from where a settle it interrupts was
-                let carried = self
-                    .settle
-                    .take()
-                    .map(|settle| settle.carried(Instant::now()));
+                // a 3 finger one carries on from where a 3 finger settle it interrupts was
+                let carried = match self.settle.take() {
+                    Some(settle) if settle.strip.zoom => {
+                        self.holder.tree.set_swipe(None);
+                        None
+                    }
+                    Some(settle) if !zoom => Some(settle.carried(Instant::now())),
+                    _ => None,
+                };
                 self.swipe = Some(Swipe::new(carried));
             }
             SwipePhase::Update(delta) => {
@@ -1542,7 +1535,11 @@ impl RootNodeApplet {
                     return;
                 };
                 let view = swipe.update(delta, &settings, |vertical| {
-                    swipe_strip(&holder.tree, view_path.as_ref(), remembered, vertical)
+                    if zoom {
+                        vertical.then(|| zoom_strip(&holder.tree)).flatten()
+                    } else {
+                        swipe_strip(&holder.tree, view_path.as_ref(), remembered, vertical)
+                    }
                 });
                 if let Some(view) = view {
                     self.holder.tree.set_swipe(Some(view));
@@ -1622,33 +1619,6 @@ impl RootNodeApplet {
             return TimeoutAction::Drop;
         }
         TimeoutAction::ToDuration(Self::SETTLE_FRAME)
-    }
-
-    /// 4 fingers up select the focused row (out of its applet), down are Enter; once a swipe
-    fn handle_select_swipe(&mut self, phase: SwipePhase) {
-        match phase {
-            SwipePhase::Begin => self.select_swipe = Some([0.0; 2]),
-            SwipePhase::Update([x, y]) => {
-                let Some(moved) = &mut self.select_swipe else {
-                    return;
-                };
-                *moved = [moved[0] + x, moved[1] + y];
-                let [x, y] = *moved;
-                if x.hypot(y) < Self::SELECT_DISTANCE {
-                    return;
-                }
-                self.select_swipe = None;
-                if x.abs() > y.abs() {
-                    return;
-                }
-                self.traverse(if y < 0.0 {
-                    Traversal::Select
-                } else {
-                    Traversal::Enter
-                });
-            }
-            SwipePhase::End { .. } => self.select_swipe = None,
-        }
     }
 
     /// Remembers the child each row on the focus path has focus under (#142)
@@ -2081,6 +2051,21 @@ fn view_rows(
 
 /// The rows a 3 finger swipe (or Ctrl+Super+arrow) moves along from focus: parent and child (`vertical`), else
 /// siblings; `None` if focus isn't shown
+/// Out of `focus`'s world, to the node holding it (`[[2], [1, 2]]` to `[[2]]`), or to the root (4 fingers up)
+fn select_target(focus: &WorldTreePath) -> Option<WorldTreePath> {
+    let world = focus
+        .0
+        .iter()
+        .rposition(|step| matches!(step, Step::Inner(_)));
+    (!focus.0.is_empty()).then(|| WorldTreePath(focus.0[..world.unwrap_or(0)].to_vec()))
+}
+
+/// 4 fingers: from focus down into the zoom-out view's center, up out of its world
+fn zoom_strip(tree: &NodeTree) -> Option<Strip> {
+    let focus = tree.get_focus_path();
+    Strip::zoom(tree.zoom_target(), focus.clone(), select_target(&focus))
+}
+
 fn swipe_strip(
     tree: &NodeTree,
     view_path: Option<&WorldTreePath>,
@@ -3580,14 +3565,29 @@ mod tests {
         );
     }
 
-    /// 4 fingers lifting before halfway spring back: focus stays, the zoom-out view goes
+    /// 4 fingers lifting before halfway, still, spring back: focus stays, the zoom-out view goes
     #[test]
     fn four_fingers_spring_back() {
         let (mut event_loop, mut root, kept) =
             start_in_group(vec![tab("zoomed", Vec::new())], &[Step::Inner(0)]);
         let tab = WorldTreePath(vec![Step::Inner(0), Step::Inner(0)]);
         let step = f64::from(settings::get().swipe.distance_y) / 10.0;
-        swipe_through(&mut event_loop, &mut root, 4, [[0.0, -step]; 3], false);
+        send(&mut event_loop, &mut root, swipe(4, SwipePhase::Begin));
+        for _ in 0..3 {
+            send(
+                &mut event_loop,
+                &mut root,
+                swipe(4, SwipePhase::Update([0.0, -step])),
+            );
+            pump(&mut event_loop, &mut root, 50);
+        }
+        // past the speed's window: no fling
+        pump(&mut event_loop, &mut root, 200);
+        send(
+            &mut event_loop,
+            &mut root,
+            swipe(4, SwipePhase::End { cancelled: false }),
+        );
         let shown = shown_after(&mut event_loop, &mut root, &kept, 2000);
         assert_eq!(root.holder.tree.get_focus_path(), tab);
         assert!(!shown.contains("Scaled"), "still zoomed out");
