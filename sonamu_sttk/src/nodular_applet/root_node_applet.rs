@@ -885,9 +885,10 @@ impl RootNodeApplet {
         self.remember_focus();
         self.damage_if_tree_changed();
         self.update_treeview_visibility();
+        let animating = self.holder.tree.zoom_animating();
         self.holder.tree.update_layout();
-        // a frame each time the runner reads the last one, or a tick later
-        if self.holder.tree.zoom_animating() {
+        // a frame each time the runner reads the last one, or a tick later; and one once it settles
+        if animating || self.holder.tree.zoom_animating() {
             self.surface.damage();
             self.tick();
         }
@@ -3451,19 +3452,25 @@ mod tests {
     #[test]
     fn zoom_out_titles_show_once_settled() {
         let (mut event_loop, mut root, kept) =
-            start(vec![container(None, vec![tab("zoomed", Vec::new())])]);
+            start(vec![group("g", vec![tab("zoomed", Vec::new())])]);
         send(
             &mut event_loop,
             &mut root,
             StandardEvent::Screens(named(&[("A", [0, 0, 800, 600])])),
         );
-        pump(&mut event_loop, &mut root, 200);
+        // in `g` at its tab, then out to its overview
+        send(
+            &mut event_loop,
+            &mut root,
+            StandardEvent::Focus(WorldTreePath(vec![Step::Inner(0), Step::Inner(0)])),
+        );
+        pump(&mut event_loop, &mut root, 1000);
         send(
             &mut event_loop,
             &mut root,
             StandardEvent::Focus(WorldTreePath(vec![Step::Inner(0)])),
         );
-        // reads and acks each frame, as the runner does
+        // `g`'s overview, its zoom-out view below; reads and acks each frame, as the runner does
         let end = Instant::now() + Duration::from_secs(2);
         while Instant::now() < end {
             pump(&mut event_loop, &mut root, 1);
