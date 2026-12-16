@@ -347,6 +347,8 @@ pub struct SwipeView {
     /// `None`: past the first / last element, `from` alone is pulled `progress` away (negative toward the first)
     pub to: Option<WorldTreePath>,
     pub progress: f32,
+    /// 4 fingers (#145): the tree zooms between them (one holds the other) instead; `to` is always there
+    pub zoom: bool,
 }
 
 /// The applet registered under `applet`, made with `args`

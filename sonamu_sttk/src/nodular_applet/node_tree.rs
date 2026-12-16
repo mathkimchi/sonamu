@@ -238,6 +238,15 @@ struct ZoomAnim {
     at_root: bool,
 }
 
+/// The zoom-out view following 4 fingers (`SwipeView::zoom`) between `center`'s view and the view zoomed out at
+/// `at` (`center` or a node holding it), `progress` (0 to 1) of the way out
+#[derive(Clone, Copy)]
+struct ZoomPreview {
+    center: NodeId,
+    at: NodeId,
+    progress: f32,
+}
+
 /// A swipe between two nodes of the tree (`StandardEvent::Swipe`), drawn on the active screen
 struct TreeSwipe {
     vertical: bool,
@@ -275,6 +284,8 @@ struct Zoom {
     rescale: Option<(Instant, f32)>,
     /// The zoom-out view growing out of, or back into, a node's view
     anim: Option<ZoomAnim>,
+    /// 4 fingers moving it instead; focus moves on its own when they lift, with no `anim`
+    preview: Option<ZoomPreview>,
     /// Whether focus was at a node without a main (zoomed out) at the last `update_layout`, and at the root;
     /// `None` before it
     was_zoomed: Option<(bool, bool)>,
@@ -301,6 +312,7 @@ impl Default for Zoom {
             fling: None,
             glide: None,
             anim: None,
+            preview: None,
             was_zoomed: None,
             pan: None,
             moves: None,
@@ -2565,7 +2577,11 @@ impl NodeTree {
     /// Draws the swipe if both its ends are nodes of this world, else passes it into the node whose inner world
     /// has both (a node and its inner root are one), or stops it (`None`, or ends in different worlds)
     pub fn set_swipe(&mut self, view: Option<SwipeView>) {
-        if view.is_none() && self.swipe.is_none() && self.swipe_sent_to.is_none() {
+        if view.is_none()
+            && self.swipe.is_none()
+            && self.zoom.preview.is_none()
+            && self.swipe_sent_to.is_none()
+        {
             return;
         }
         /// Where the swipe's `to` is: a node of this world, or (with `from`) inside `from`'s node
@@ -2575,9 +2591,14 @@ impl NodeTree {
         }
         let mut draw = None;
         let mut pass = None;
+        let zoom = view.as_ref().is_some_and(|view| view.zoom);
         if let Some(view) = view {
             let (from, from_inner) = view.from.split_world();
             let to = match view.to.as_ref().map(WorldTreePath::split_world) {
+                // a zoom is drawn where its ends part, deeper ends shown by theirs
+                Some((to, _)) if zoom && to != from => {
+                    self.node_at(&to).map(|to| To::Here(Some(to)))
+                }
                 None if from_inner.is_none() => Some(To::Here(None)),
                 None => Some(To::Inside(None)),
                 Some((to, None)) if from_inner.is_none() => {
@@ -2613,18 +2634,45 @@ impl NodeTree {
             self.send_event(node, StandardEvent::Swipe(Some(view)));
             self.swipe_sent_to = Some(node);
         }
-        self.swipe = draw.map(|(from, to, vertical, progress)| TreeSwipe {
-            vertical,
-            from,
-            to,
-            progress,
-            panes: Default::default(),
-            strip: None,
-        });
+        self.zoom.preview = draw
+            .filter(|_| zoom)
+            .and_then(|(from, to, _, progress)| self.zoom_preview(from, to?, progress));
+        self.swipe = draw
+            .filter(|_| !zoom)
+            .map(|(from, to, vertical, progress)| TreeSwipe {
+                vertical,
+                from,
+                to,
+                progress,
+                panes: Default::default(),
+                strip: None,
+            });
         if let Some(size) = self.latest_size {
             self.layout_swipe(size);
         }
         self.damaged = true;
+    }
+
+    /// A zoom `progress` of the way from `from` to `to`, one holding the other without a main
+    fn zoom_preview(&self, from: NodeId, to: NodeId, progress: f32) -> Option<ZoomPreview> {
+        let holds = |outer, inner| {
+            outer != inner && self.nodes[outer].main.is_none() && self.contains(outer, inner)
+        };
+        if holds(to, from) {
+            Some(ZoomPreview {
+                center: from,
+                at: to,
+                progress,
+            })
+        } else if holds(from, to) {
+            Some(ZoomPreview {
+                center: to,
+                at: from,
+                progress: 1.0 - progress,
+            })
+        } else {
+            None
+        }
     }
 
     /// What the swipe's ends show (each as if focused), resizing their applets
@@ -2720,12 +2768,15 @@ impl NodeTree {
             } else {
                 Some(self.focused_node())
             };
-            self.zoom.anim = center.map(|center| ZoomAnim {
-                started: Instant::now(),
-                out: zoomed,
-                center,
-                at_root: if zoomed { at_root } else { was_at_root },
-            });
+            // 4 fingers already moved it
+            self.zoom.anim = center
+                .filter(|_| self.zoom.preview.is_none())
+                .map(|center| ZoomAnim {
+                    started: Instant::now(),
+                    out: zoomed,
+                    center,
+                    at_root: if zoomed { at_root } else { was_at_root },
+                });
         }
         self.zoom.was_zoomed = Some((zoomed, at_root));
         if self
@@ -2916,7 +2967,11 @@ impl NodeTree {
 
     /// While the zoom-out view springs: how zoomed out it is, 0 (its center's view) to 1; holders redraw meanwhile
     pub fn zoom_progress(&self, screen: usize) -> Option<f32> {
-        let anim = self.zoom_of(screen).anim?;
+        let zoom = self.zoom_of(screen);
+        if let Some(preview) = zoom.preview {
+            return Some(preview.progress);
+        }
+        let anim = zoom.anim?;
         let progress = swipe::spring_progress(anim.started).unwrap_or(1.0);
         Some(if anim.out { progress } else { 1.0 - progress })
     }
@@ -2924,6 +2979,11 @@ impl NodeTree {
     /// Whether the screen's zoom-out view springs from or to the tree's root (a group's overview)
     pub fn zoom_springs_at_root(&self, screen: usize) -> bool {
         self.zoom_of(screen).anim.is_some_and(|anim| anim.at_root)
+    }
+
+    /// Whether 4 fingers move the screen's zoom-out view at the tree's root (a group's overview)
+    pub fn zoom_previews_root(&self, screen: usize) -> bool {
+        (self.zoom_of(screen).preview).is_some_and(|preview| preview.at == self.root)
     }
 
     /// The child focus was last under, else (it left, or focus never was under one) the first
@@ -3326,8 +3386,11 @@ impl NodeTree {
         );
         let unclipped = [i32::MIN / 2, i32::MIN / 2, i32::MAX, i32::MAX];
         // zooming in, on the node going in
-        let center = match self.zoom_of(screen).anim {
-            Some(anim) if !anim.out && self.nodes.contains_key(anim.center) => anim.center,
+        let zoom = self.zoom_of(screen);
+        let center = match (zoom.preview, zoom.anim) {
+            // following 4 fingers, from or to its center's view
+            (Some(preview), _) if self.nodes.contains_key(preview.center) => preview.center,
+            (_, Some(anim)) if !anim.out && self.nodes.contains_key(anim.center) => anim.center,
             _ => self
                 .zoom_center(screen)
                 .unwrap_or_else(|| self.screen_focused_node(screen)),
@@ -5006,6 +5069,7 @@ mod tests {
                     from: path(),
                     to: Some(path()),
                     progress: 0.25,
+                    zoom: rng.below(2) == 0,
                 };
                 tree.set_swipe((rng.below(3) != 0).then_some(view));
             }

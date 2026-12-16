@@ -2,6 +2,7 @@
 //! (siblings left / right, parent and child up / down, #144) and settles on one when they lift.
 //! Natural direction: the content moves with the fingers, so fingers left bring in the next sibling; where the rows are
 //! all shown at once, the focus moves with the fingers instead.
+//! 4 fingers zoom out of focus's world and into the zoom-out view's center the same way (`Strip::zoom`).
 //! `slide` and `ring` draw a swipe for holders (`StandardEvent::Swipe`).
 
 use super::treeview::TreeviewRow;
@@ -38,6 +39,8 @@ pub struct Strip {
     pub start: usize,
     /// Its rows are all shown at once (`Treeview::shown_at_once`): the focus follows the fingers, not the content
     pub reversed: bool,
+    /// 4 fingers: the tree zooms between its rows (`SwipeView::zoom`)
+    pub zoom: bool,
 }
 impl Strip {
     /// The siblings of row `from` (rows under the same parent row: inner children, then the node's own), or the
@@ -57,6 +60,7 @@ impl Strip {
             paths,
             start,
             reversed: false,
+            zoom: false,
         }
     }
 
@@ -91,7 +95,25 @@ impl Strip {
             paths,
             start,
             reversed: false,
+            zoom: false,
         }
+    }
+
+    /// 4 fingers from `focus`: down zooms into `enter`, up out to `select`; `None` with neither
+    pub fn zoom(
+        enter: Option<WorldTreePath>,
+        focus: WorldTreePath,
+        select: Option<WorldTreePath>,
+    ) -> Option<Self> {
+        let start = usize::from(enter.is_some());
+        let paths: Vec<_> = enter.into_iter().chain([focus]).chain(select).collect();
+        (paths.len() > 1).then_some(Self {
+            vertical: true,
+            paths,
+            start,
+            reversed: false,
+            zoom: true,
+        })
     }
 
     fn last(&self) -> f64 {
@@ -112,6 +134,18 @@ impl Strip {
 
     /// What holders draw with the view at `position` (rubber-banded)
     pub fn view(&self, position: f64) -> SwipeView {
+        if self.zoom {
+            // between two rows, not past the ends
+            let position = position.clamp(0.0, self.last());
+            let index = (position.floor().to_px() as usize).min(self.paths.len() - 2);
+            return SwipeView {
+                vertical: true,
+                from: self.paths[index].clone(),
+                to: Some(self.paths[index + 1].clone()),
+                progress: (position - index as f64) as f32,
+                zoom: true,
+            };
+        }
         let index = (position.floor().to_px() as usize).min(self.paths.len() - 1);
         let progress = position - index as f64;
         SwipeView {
@@ -121,6 +155,7 @@ impl Strip {
                 .then(|| self.paths.get(index + 1).cloned())
                 .flatten(),
             progress: progress as f32,
+            zoom: false,
         }
     }
 }
