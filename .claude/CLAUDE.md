@@ -34,6 +34,8 @@ Component docs are `CLAUDE.md` beside their code; keep each component's instruct
 # Rules
 
 - Change only what's asked; keep it small, simple, idiomatic Rust, self-documenting.
+- A vague reply does not mean anything; clarify.
+- Challenge prompts that might contain a mistake, misconception, or oversight.
 - Report issues we missed.
 - Terse everywhere, incl. Claude docs; keep them current.
 - Never edit `docs/`, `README.md` or `DEVLOG.md`.
