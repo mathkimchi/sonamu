@@ -112,7 +112,7 @@ pub struct BrowserApplet {
     /// Its page's back/forward list, saved
     history: History,
     title: String,
-    /// Its window's icon: the page's favicon (#184)
+    /// Its page's favicon (#184)
     favicon: Option<AppIcon>,
     /// Since when its page is loading
     loading: Option<Instant>,
@@ -421,11 +421,8 @@ impl StandardApplet for BrowserApplet {
                 self.title = title;
                 self.hook.damage_treeview();
             }
-            // an app window's icon is its page's favicon
-            WlSurfaceEvent::Icon(icon) => {
-                self.favicon = icon;
-                self.hook.damage_treeview();
-            }
+            // not its favicon when Chromium has that cached (#189): fetched instead (`PageEvent::Favicon`)
+            WlSurfaceEvent::Icon(_) => {}
         }
     }
 
@@ -476,6 +473,10 @@ impl StandardApplet for BrowserApplet {
                 }
                 PageEvent::Loading(loading) => {
                     self.loading = loading.then(|| self.loading.unwrap_or_else(Instant::now));
+                }
+                PageEvent::Favicon(icon) => {
+                    self.favicon = icon.map(AppIcon::Image);
+                    self.hook.damage_treeview();
                 }
                 // a new tab is a new page under this one
                 PageEvent::OpenPage(url) => self.hook.request(NodeRequest::Open(OpenApplet {

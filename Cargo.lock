@@ -3454,6 +3454,7 @@ dependencies = [
 name = "sonamu_standard_tabs"
 version = "0.1.0"
 dependencies = [
+ "base64",
  "calloop",
  "hayro",
  "image",

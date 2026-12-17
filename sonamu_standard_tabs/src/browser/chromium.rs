@@ -3,8 +3,10 @@
 //! tab strip or toolbar), opened at a marker url (`data:,sonamu-<pid>-<n>`) so its app id names it for good
 //! (`app_id`), then sent to its url, or its history rebuilt (`Restore`).
 
+use base64::Engine;
 use serde_json::{Value, json};
-use sonamu_sttk::{nodular_applet::AppletWaker, session, standard_keybinds};
+use sonamu_sttk::{icons, nodular_applet::AppletWaker, session, standard_keybinds};
+use sonamu_ui::ui_element::Image;
 use std::{
     collections::{HashMap, VecDeque},
     io::{self, BufRead, BufReader, PipeWriter, Write},
@@ -19,13 +21,15 @@ use std::{
 };
 
 /// What a page tells its applet
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum PageEvent {
     /// Its url changed (its title comes as its window's, which Chromium keeps current; the protocol doesn't)
     Url(String),
     /// Its back/forward list, after its url changed
     History(History),
     Loading(bool),
+    /// Its favicon, fetched after each load (`FAVICON_URL`); `None`: it has none
+    Favicon(Option<Image>),
     /// It opened a new window (eg a `target=_blank` link, `window.open`): that window is closed, and this url should
     /// open in a new page, its child (a window that kept a way back, eg a sign-in popup, loses it)
     OpenPage(String),
@@ -85,6 +89,7 @@ impl Page {
             session: None,
             restore: Restore::new(history),
             fresh: true,
+            loads: 0,
         };
         let mut running = lock(&BROWSER);
         let browser = if let Some(browser) = running.as_ref().filter(|browser| browser.alive()) {
@@ -222,6 +227,16 @@ enum Waiting {
     Go(i64),
     /// `Page.getNavigationHistory`: told to its page (by session)
     History,
+    /// `Runtime.evaluate` of `FAVICON_URL` after its page's load `Entry::loads` was this
+    FaviconUrl(u64),
+    /// `Network.loadNetworkResource` of its favicon
+    FaviconLoad(u64),
+    /// `IO.read` of its favicon's `stream`, with what was read before
+    FaviconRead {
+        load: u64,
+        stream: String,
+        data: Vec<u8>,
+    },
 }
 
 struct Entry {
@@ -233,6 +248,8 @@ struct Entry {
     restore: Option<Restore>,
     /// Its history still holds the marker url, cleared once its first url commits
     fresh: bool,
+    /// Loads started or stopped: a favicon fetched for an earlier one is dropped
+    loads: u64,
 }
 
 impl Browser {
@@ -436,15 +453,8 @@ impl Browser {
                 }
             }
             Some(method @ ("Page.frameStartedLoading" | "Page.frameStoppedLoading")) => {
-                // its main frame's id is its target's
-                if let Some((_, entry)) = by_target(
-                    &mut state.pages,
-                    params["frameId"].as_str().unwrap_or_default(),
-                ) {
-                    entry
-                        .listener
-                        .send(PageEvent::Loading(method == "Page.frameStartedLoading"));
-                }
+                let frame = params["frameId"].as_str().unwrap_or_default();
+                self.loading(state, frame, method == "Page.frameStartedLoading");
             }
             None => self.answered(state, message),
             Some(_) => {}
@@ -517,10 +527,120 @@ impl Browser {
                         .send(PageEvent::History(History { urls, current }));
                 }
             }
+            Some(waiting) => self.favicon_step(state, waiting, message),
             None => {}
         }
     }
+
+    /// A page's main frame (its id is its target's) started or stopped loading: once stopped, its favicon is
+    /// fetched, as Chromium's window icon isn't it when cached (#189)
+    fn loading(&self, state: &mut State, frame: &str, started: bool) {
+        let Some((_, entry)) = by_target(&mut state.pages, frame) else {
+            return;
+        };
+        entry.listener.send(PageEvent::Loading(started));
+        entry.loads += 1;
+        if !started && let Some(session) = &entry.session {
+            let expression = json!({ "expression": FAVICON_URL, "returnByValue": true });
+            let id = self.send("Runtime.evaluate", &expression, Some(session));
+            state.waiting.insert(id, Waiting::FaviconUrl(entry.loads));
+        }
+    }
+
+    /// The answer to a favicon fetch's step: its next step, else the favicon told
+    fn favicon_step(&self, state: &mut State, waiting: Waiting, message: &Value) {
+        let result = &message["result"];
+        match waiting {
+            Waiting::FaviconUrl(load) => {
+                let session = message["sessionId"].as_str().unwrap_or_default();
+                let Some(entry) = loaded(state, session, load) else {
+                    return;
+                };
+                match (result["result"]["value"].as_str(), &entry.target) {
+                    (Some(url), Some(frame)) if !url.is_empty() => {
+                        let options = json!({ "disableCache": false, "includeCredentials": false });
+                        let params = json!({ "frameId": frame, "url": url, "options": options });
+                        let id = self.send("Network.loadNetworkResource", &params, Some(session));
+                        state.waiting.insert(id, Waiting::FaviconLoad(load));
+                    }
+                    _ => entry.listener.send(PageEvent::Favicon(None)),
+                }
+            }
+            Waiting::FaviconLoad(load) => {
+                let session = message["sessionId"].as_str().unwrap_or_default();
+                let Some(entry) = loaded(state, session, load) else {
+                    return;
+                };
+                let resource = &result["resource"];
+                match resource["stream"]
+                    .as_str()
+                    .filter(|_| resource["success"] == true)
+                {
+                    Some(stream) => {
+                        let id = self.send("IO.read", &json!({ "handle": stream }), Some(session));
+                        let data = Vec::new();
+                        let stream = stream.to_owned();
+                        state
+                            .waiting
+                            .insert(id, Waiting::FaviconRead { load, stream, data });
+                    }
+                    None => entry.listener.send(PageEvent::Favicon(None)),
+                }
+            }
+            Waiting::FaviconRead {
+                load,
+                stream,
+                mut data,
+            } => {
+                let session = message["sessionId"].as_str().unwrap_or_default();
+                let chunk = result["data"].as_str().and_then(|chunk| {
+                    if result["base64Encoded"] == true {
+                        base64::engine::general_purpose::STANDARD.decode(chunk).ok()
+                    } else {
+                        Some(chunk.as_bytes().to_vec())
+                    }
+                });
+                let entry = loaded(state, session, load);
+                if let (Some(entry), Some(chunk)) = (&entry, chunk) {
+                    data.extend(chunk);
+                    if result["eof"] != true && data.len() <= MAX_FAVICON_BYTES {
+                        let id = self.send("IO.read", &json!({ "handle": stream }), Some(session));
+                        state
+                            .waiting
+                            .insert(id, Waiting::FaviconRead { load, stream, data });
+                        return;
+                    }
+                    entry
+                        .listener
+                        .send(PageEvent::Favicon(icons::decode(&data)));
+                }
+                self.send("IO.close", &json!({ "handle": stream }), Some(session));
+            }
+            _ => {}
+        }
+    }
 }
+
+/// The page attached as `session`, if `load` is still its last (`Entry::loads`)
+fn loaded<'a>(state: &'a mut State, session: &str, load: u64) -> Option<&'a mut Entry> {
+    by_session(&mut state.pages, session).filter(|entry| entry.loads == load)
+}
+
+/// A page's favicon's url: its smallest icon of at least 32 px, else its last (browsers take the last of equals),
+/// else `/favicon.ico` on http(s); empty for none
+const FAVICON_URL: &str = r#"(() => {
+    const links = [...document.querySelectorAll('link[rel~="icon" i][href]')];
+    const size = (link) => link.sizes.contains("any")
+        ? Infinity
+        : Math.max(0, ...[...link.sizes].map((size) => parseInt(size) || 0));
+    const big = links.filter((link) => size(link) >= 32).sort((a, b) => size(a) - size(b));
+    const icon = big[0] ?? links.at(-1);
+    if (icon) return icon.href;
+    return /^https?:$/.test(location.protocol) ? location.origin + "/favicon.ico" : "";
+})()"#;
+
+/// Past this, a favicon isn't read further (and won't decode)
+const MAX_FAVICON_BYTES: usize = 1 << 20;
 
 /// A page's history rebuilt (Chromium's protocol can't set it): each url gone to in turn, faked (`Fetch` answers
 /// with an empty page: `FAKE_PAGE`, which nothing keeps), then the current one loaded for real. Just one url: it's

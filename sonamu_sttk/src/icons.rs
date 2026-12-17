@@ -321,9 +321,23 @@ fn gtk_theme() -> Option<String> {
 }
 
 fn load(path: &Path) -> Option<Image> {
-    let data = fs::read(path).ok()?;
-    if path.extension().is_some_and(|e| e == "svg") {
-        let tree = resvg::usvg::Tree::from_data(&data, &resvg::usvg::Options::default()).ok()?;
+    decode(&fs::read(path).ok()?)
+}
+
+/// An image file's bytes (PNG, ICO, JPEG..., or SVG rasterized), at most twice `SIZE` (eg a page's favicon)
+#[must_use]
+pub fn decode(data: &[u8]) -> Option<Image> {
+    if let Ok(image) = image::load_from_memory(data) {
+        // drawn small, and kept: not a whole photo (eg a notification's `image-path`)
+        let image = if image.width().max(image.height()) > 2 * SIZE {
+            image.thumbnail(2 * SIZE, 2 * SIZE)
+        } else {
+            image
+        };
+        let image = image.into_rgba8();
+        Image::new(image.width(), image.height(), image.into_raw())
+    } else {
+        let tree = resvg::usvg::Tree::from_data(data, &resvg::usvg::Options::default()).ok()?;
         let mut pixmap = resvg::tiny_skia::Pixmap::new(SIZE, SIZE)?;
         let size = tree.size();
         let scale = SIZE as f32 / size.width().max(size.height());
@@ -341,16 +355,6 @@ fn load(path: &Path) -> Option<Image> {
             })
             .collect();
         Image::new(SIZE, SIZE, rgba)
-    } else {
-        let image = image::load_from_memory(&data).ok()?;
-        // drawn small, and kept: not a whole photo (eg a notification's `image-path`)
-        let image = if image.width().max(image.height()) > 2 * SIZE {
-            image.thumbnail(2 * SIZE, 2 * SIZE)
-        } else {
-            image
-        };
-        let image = image.into_rgba8();
-        Image::new(image.width(), image.height(), image.into_raw())
     }
 }
 
