@@ -430,14 +430,16 @@ mod tests {
         assert_eq!(kind_of(&image, "wallpaper.image"), Some(FieldKind::Path));
     }
 
-    /// The spinner picks a preset or custom; custom's frames are typed as `"a", "b", "c"`
+    /// The spinner's frames are a preset or custom (a variant inside an object setting); custom's are typed as
+    /// `"a", "b", "c"`
     #[test]
     fn a_custom_spinner_is_typed_chars() {
-        let fields: Vec<Field> = sections(&settings::schema(), &|path: &[String]| match path {
-            [spinner] if spinner == "spinner" => serde_json::json!({"custom": ["a", "\""]}),
-            [spinner, custom] if spinner == "spinner" && custom == "custom" => {
-                serde_json::json!(["a", "\""])
-            }
+        let fields: Vec<Field> = sections(&settings::schema(), &|path: &[String]| match path
+            .join(".")
+            .as_str()
+        {
+            "spinner.frames" => serde_json::json!({"custom": ["a", "\""]}),
+            "spinner.frames.custom" => serde_json::json!(["a", "\""]),
             _ => defaults(path),
         })
         .into_iter()
@@ -448,7 +450,7 @@ mod tests {
                 .find(|field| field.path.join(".") == path)
                 .map(|field| field.kind.clone())
         };
-        let Some(FieldKind::Variant(variants)) = kind("spinner") else {
+        let Some(FieldKind::Variant(variants)) = kind("spinner.frames") else {
             panic!("not a variant");
         };
         let names: Vec<&str> = variants.iter().map(|(name, _)| name.as_str()).collect();
@@ -458,7 +460,12 @@ mod tests {
         );
         // switched to custom: no frames yet
         assert_eq!(variants[6].1, serde_json::json!({"custom": []}));
-        assert_eq!(kind("spinner.custom"), Some(FieldKind::Chars));
+        assert_eq!(kind("spinner.frames.custom"), Some(FieldKind::Chars));
+        assert!(matches!(
+            kind("spinner.speed"),
+            Some(FieldKind::Number { .. })
+        ));
+        assert_eq!(kind("spinner.reverse"), Some(FieldKind::Toggle));
         let frames = serde_json::json!(["a", "\""]);
         assert_eq!(chars_text(&frames), r#""a", "\"""#);
         assert_eq!(parse_chars(&chars_text(&frames)), Some(frames));
