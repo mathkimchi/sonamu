@@ -427,6 +427,42 @@ mod tests {
         assert_eq!(kind_of(&image, "wallpaper.image"), Some(FieldKind::Path));
     }
 
+    /// The spinner picks a preset or custom; custom's frames are typed as `"a", "b", "c"`
+    #[test]
+    fn a_custom_spinner_is_typed_chars() {
+        let fields: Vec<Field> = sections(&settings::schema(), &|path: &[String]| match path {
+            [spinner] if spinner == "spinner" => serde_json::json!({"custom": ["a", "\""]}),
+            [spinner, custom] if spinner == "spinner" && custom == "custom" => {
+                serde_json::json!(["a", "\""])
+            }
+            _ => defaults(path),
+        })
+        .into_iter()
+        .flat_map(|section| section.fields)
+        .collect();
+        let kind = |path: &str| {
+            (fields.iter())
+                .find(|field| field.path.join(".") == path)
+                .map(|field| field.kind.clone())
+        };
+        let Some(FieldKind::Variant(variants)) = kind("spinner") else {
+            panic!("not a variant");
+        };
+        let names: Vec<&str> = variants.iter().map(|(name, _)| name.as_str()).collect();
+        assert_eq!(
+            names,
+            ["arc", "braille", "clock", "world", "moon", "line", "custom"]
+        );
+        // switched to custom: no frames yet
+        assert_eq!(variants[6].1, serde_json::json!({"custom": []}));
+        assert_eq!(kind("spinner.custom"), Some(FieldKind::Chars));
+        let frames = serde_json::json!(["a", "\""]);
+        assert_eq!(chars_text(&frames), r#""a", "\"""#);
+        assert_eq!(parse_chars(&chars_text(&frames)), Some(frames));
+        assert_eq!(parse_chars(r#""ab""#), None);
+        assert_eq!(parse_chars("a, b"), None);
+    }
+
     #[test]
     fn variant_defaults() {
         let schema = settings::schema();
