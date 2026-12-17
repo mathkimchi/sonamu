@@ -362,6 +362,21 @@ pub fn decode(data: &[u8]) -> Option<Image> {
 mod tests {
     use super::*;
 
+    /// A favicon may be any image format, or SVG
+    #[test]
+    fn decode_reads_images_and_svg() {
+        let mut png = Vec::new();
+        image::RgbaImage::from_pixel(32, 32, image::Rgba([255, 0, 0, 255]))
+            .write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png)
+            .unwrap();
+        let image = decode(&png).unwrap();
+        assert_eq!(image.size(), [32, 32]);
+        let svg = br#"<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16"><rect width="16" height="16"/></svg>"#;
+        let image = decode(svg).unwrap();
+        assert_eq!(image.size(), [SIZE, SIZE]);
+        assert!(decode(b"<html>not found</html>").is_none());
+    }
+
     #[test]
     fn a_desktop_files_icon_and_class_are_its_entrys() {
         let text = "[Desktop Entry]\nName=Gimp\nIcon = gimp \nStartupWMClass=Gimp-2.10\n\
