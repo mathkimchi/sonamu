@@ -570,3 +570,37 @@ impl StandardApplet for RestoringApplet {
         Some(self.saved.clone())
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use sonamu_ui::ui_element::{PrimitiveScene, UIPrimitiveElement};
+
+    /// The moon's glyph (a symbol font's, not the monospace one) is wider than its cell: its text element is cut
+    /// to its area, so the area must reach past the cell
+    #[test]
+    fn inactive_moon_is_not_cut_off() {
+        let saved = SavedApplet::Spawner {
+            name: "file_manager".to_owned(),
+            args: Vec::new(),
+            inner: None,
+        };
+        let size = DisplayContainerSize::new(800, 600);
+        let scene = PrimitiveScene::from_ui_tree(
+            &hibernated_window(&saved, size, Color([255; 4])),
+            size,
+            |_| UITree::leaf(UIElement::Nothing),
+        );
+        let moon = INACTIVE_MARK.trim_end();
+        let area = scene
+            .elements
+            .iter()
+            .find_map(|(element, area, _)| match element {
+                UIPrimitiveElement::Text(spans, _) if spans[0].text.contains(moon) => Some(area),
+                _ => None,
+            })
+            .expect("the moon is drawn");
+        let cell = ui::text_width(moon) * MOON_SCALE;
+        assert!(area.size().width as f32 >= 2.0 * cell, "{area:?}");
+    }
+}
