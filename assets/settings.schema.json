@@ -731,7 +731,27 @@
       }
     },
     "Spinner": {
-      "description": "A spinner: one char per frame, cycled. Presets are like yaspin's (cli-spinners), each with its own interval",
+      "description": "A spinner: one char per frame, cycled",
+      "type": "object",
+      "properties": {
+        "frames": {
+          "$ref": "#/$defs/SpinnerFrames"
+        },
+        "speed": {
+          "description": "Full cycles per second",
+          "type": "number",
+          "format": "float",
+          "minimum": 0.1,
+          "maximum": 10
+        },
+        "reverse": {
+          "description": "Its frames backwards",
+          "type": "boolean"
+        }
+      }
+    },
+    "SpinnerFrames": {
+      "description": "A spinner's frames: a preset (like yaspin's, from cli-spinners) or custom",
       "oneOf": [
         {
           "description": "Nerd Font arcs (U+EE06–EE0B)",
@@ -764,7 +784,7 @@
           "const": "line"
         },
         {
-          "description": "Its frames, one char each, 100 ms apart (`CUSTOM_SPINNER_INTERVAL`); empty: none",
+          "description": "One char each; empty: none",
           "type": "object",
           "properties": {
             "custom": {

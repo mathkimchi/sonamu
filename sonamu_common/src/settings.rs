@@ -603,10 +603,45 @@ pub struct ChromiumSettings {
     pub args: Vec<String>,
 }
 
-/// A spinner: one char per frame, cycled. Presets are like yaspin's (cli-spinners), each with its own interval
+/// A spinner: one char per frame, cycled
+#[derive(Debug, Clone, PartialEq, Deserialize, JsonSchema)]
+#[schemars(transform = optional_fields)]
+pub struct Spinner {
+    pub frames: SpinnerFrames,
+    /// Full cycles per second
+    #[schemars(range(min = 0.1, max = 10))]
+    pub speed: f32,
+    /// Its frames backwards
+    pub reverse: bool,
+}
+impl Spinner {
+    /// The frame `elapsed` after it started; `None` if it has none
+    #[must_use]
+    pub fn frame(&self, elapsed: Duration) -> Option<char> {
+        let frames = self.frames.chars();
+        let index = usize::try_from(elapsed.as_millis() / self.interval().as_millis().max(1))
+            .ok()?
+            % frames.len().max(1);
+        let index = if self.reverse {
+            (frames.len() - index) % frames.len().max(1)
+        } else {
+            index
+        };
+        frames.get(index).copied()
+    }
+
+    /// How long a frame shows: a cycle (`speed`, clamped to its range, as loading doesn't) over its frames
+    #[must_use]
+    pub fn interval(&self) -> Duration {
+        let cycle = Duration::from_secs_f32(1.0 / self.speed.clamp(0.1, 10.0));
+        cycle / u32::try_from(self.frames.chars().len().max(1)).unwrap_or(u32::MAX)
+    }
+}
+
+/// A spinner's frames: a preset (like yaspin's, from cli-spinners) or custom
 #[derive(Debug, Clone, PartialEq, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
-pub enum Spinner {
+pub enum SpinnerFrames {
     /// Nerd Font arcs (U+EE06–EE0B)
     Arc,
     /// ⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏
@@ -619,50 +654,26 @@ pub enum Spinner {
     Moon,
     /// -\|/
     Line,
-    /// Its frames, one char each, 100 ms apart (`CUSTOM_SPINNER_INTERVAL`); empty: none
+    /// One char each; empty: none
     Custom(Vec<char>),
 }
-impl Spinner {
-    /// The frame `elapsed` after it started; `None` if it has none
-    pub fn frame(&self, elapsed: Duration) -> Option<char> {
-        let (frames, interval) = self.frames();
-        let index = elapsed.as_millis() / interval.as_millis();
-        frames
-            .get(usize::try_from(index).ok()? % frames.len().max(1))
-            .copied()
-    }
-
-    /// How long a frame shows
-    pub fn interval(&self) -> Duration {
-        self.frames().1
-    }
-
-    /// Its frames and how long each shows
-    fn frames(&self) -> (&[char], Duration) {
-        let (frames, millis): (&[char], _) = match self {
-            Self::Arc => (
-                &[
-                    '\u{ee06}', '\u{ee07}', '\u{ee08}', '\u{ee09}', '\u{ee0a}', '\u{ee0b}',
-                ],
-                100,
-            ),
-            Self::Braille => (&['⠋', '⠙', '⠹', '⠸', '⠼', '⠴', '⠦', '⠧', '⠇', '⠏'], 80),
-            Self::Clock => (
-                &[
-                    '🕛', '🕐', '🕑', '🕒', '🕓', '🕔', '🕕', '🕖', '🕗', '🕘', '🕙', '🕚',
-                ],
-                100,
-            ),
-            Self::World => (&['🌍', '🌎', '🌏'], 180),
-            Self::Moon => (&['🌑', '🌒', '🌓', '🌔', '🌕', '🌖', '🌗', '🌘'], 80),
-            Self::Line => (&['-', '\\', '|', '/'], 130),
-            Self::Custom(frames) => return (frames, CUSTOM_SPINNER_INTERVAL),
-        };
-        (frames, Duration::from_millis(millis))
+impl SpinnerFrames {
+    fn chars(&self) -> &[char] {
+        match self {
+            Self::Arc => &[
+                '\u{ee06}', '\u{ee07}', '\u{ee08}', '\u{ee09}', '\u{ee0a}', '\u{ee0b}',
+            ],
+            Self::Braille => &['⠋', '⠙', '⠹', '⠸', '⠼', '⠴', '⠦', '⠧', '⠇', '⠏'],
+            Self::Clock => &[
+                '🕛', '🕐', '🕑', '🕒', '🕓', '🕔', '🕕', '🕖', '🕗', '🕘', '🕙', '🕚',
+            ],
+            Self::World => &['🌍', '🌎', '🌏'],
+            Self::Moon => &['🌑', '🌒', '🌓', '🌔', '🌕', '🌖', '🌗', '🌘'],
+            Self::Line => &['-', '\\', '|', '/'],
+            Self::Custom(frames) => frames,
+        }
     }
 }
-
-pub const CUSTOM_SPINNER_INTERVAL: Duration = Duration::from_millis(100);
 
 /// Desktop notifications (#150)
 #[derive(Debug, Clone, PartialEq, Deserialize, JsonSchema)]
@@ -1204,27 +1215,36 @@ mod tests {
 
     #[test]
     fn a_spinner_cycles_its_frames() {
-        let arc = Spinner::Arc;
+        let spinner = |frames, reverse| Spinner {
+            frames,
+            speed: 0.5,
+            reverse,
+        };
+        // a cycle of 2 s: six frames, 333 ms each
+        let arc = spinner(SpinnerFrames::Arc, false);
         assert_eq!(arc.frame(Duration::ZERO), Some('\u{ee06}'));
-        assert_eq!(arc.frame(Duration::from_millis(150)), Some('\u{ee07}'));
-        // six frames, 100 ms each
-        assert_eq!(arc.frame(Duration::from_millis(650)), Some('\u{ee06}'));
-        let custom = Spinner::Custom(vec!['a', 'b']);
-        assert_eq!(custom.frame(CUSTOM_SPINNER_INTERVAL * 3), Some('b'));
-        assert_eq!(Spinner::Custom(Vec::new()).frame(Duration::ZERO), None);
+        assert_eq!(arc.frame(Duration::from_millis(400)), Some('\u{ee07}'));
+        assert_eq!(arc.frame(Duration::from_millis(2100)), Some('\u{ee06}'));
+        // backwards from the first
+        let custom = spinner(SpinnerFrames::Custom(vec!['a', 'b', 'c']), true);
+        assert_eq!(custom.frame(Duration::ZERO), Some('a'));
+        assert_eq!(custom.frame(Duration::from_millis(700)), Some('c'));
+        assert_eq!(custom.frame(Duration::from_millis(1400)), Some('b'));
+        let none = spinner(SpinnerFrames::Custom(Vec::new()), true);
+        assert_eq!(none.frame(Duration::ZERO), None);
     }
 
-    /// A preset by name, or a custom list of one char per frame
+    /// Frames are a preset by name, or a custom list of one char per frame
     #[test]
-    fn a_spinner_is_a_preset_or_single_chars() {
-        let spinner = |json| serde_json::from_str::<Spinner>(json).ok();
-        assert_eq!(spinner(r#""moon""#), Some(Spinner::Moon));
+    fn spinner_frames_are_a_preset_or_single_chars() {
+        let frames = |json| serde_json::from_str::<SpinnerFrames>(json).ok();
+        assert_eq!(frames(r#""moon""#), Some(SpinnerFrames::Moon));
         assert_eq!(
-            spinner(r#"{"custom": ["◐", "◓"]}"#),
-            Some(Spinner::Custom(vec!['◐', '◓']))
+            frames(r#"{"custom": ["◐", "◓"]}"#),
+            Some(SpinnerFrames::Custom(vec!['◐', '◓']))
         );
-        assert_eq!(spinner(r#"{"custom": ["[= ]", "[ =]"]}"#), None);
-        assert_eq!(spinner(r#""dots""#), None);
+        assert_eq!(frames(r#"{"custom": ["[= ]", "[ =]"]}"#), None);
+        assert_eq!(frames(r#""dots""#), None);
     }
 
     #[test]

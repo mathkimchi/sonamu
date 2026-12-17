@@ -69,28 +69,31 @@ pub fn sections(schema: &Value, value: &dyn Fn(&[String]) -> Value) -> Vec<Secti
             continue;
         }
         let resolved = resolve(property, defs);
-        let (title, fields) = match resolved["properties"].as_object() {
-            Some(inner) => (
-                label(key),
-                inner
-                    .iter()
-                    .map(|(inner_key, inner_property)| {
-                        field(vec![key.clone(), inner_key.clone()], inner_property, defs)
-                    })
-                    .collect(),
-            ),
-            None => (
-                "General".to_owned(),
-                vec![field(vec![key.clone()], property, defs)],
-            ),
-        };
-        let (color_fields, fields): (Vec<Field>, Vec<Field>) = fields
+        // each field with its own schema, which a variant's fields come from
+        let (title, fields): (String, Vec<(Field, &Value)>) =
+            match resolved["properties"].as_object() {
+                Some(inner) => (
+                    label(key),
+                    inner
+                        .iter()
+                        .map(|(inner_key, inner_property)| {
+                            let path = vec![key.clone(), inner_key.clone()];
+                            (field(path, inner_property, defs), inner_property)
+                        })
+                        .collect(),
+                ),
+                None => (
+                    "General".to_owned(),
+                    vec![(field(vec![key.clone()], property, defs), property)],
+                ),
+            };
+        let (color_fields, fields): (Vec<_>, Vec<_>) = fields
             .into_iter()
-            .partition(|field| field.kind == FieldKind::Color);
-        colors.extend(color_fields);
+            .partition(|(field, _)| field.kind == FieldKind::Color);
+        colors.extend(color_fields.into_iter().map(|(field, _)| field));
         let fields: Vec<Field> = fields
             .into_iter()
-            .flat_map(|field| {
+            .flat_map(|(field, property)| {
                 let current = with_variant_fields(&field, property, defs, value);
                 std::iter::once(field).chain(current)
             })

@@ -115,5 +115,8 @@
   "history": {
     "mode": "session"
   },
-  "spinner": "arc"
+  "spinner": {
+    "frames": "moon",
+    "reverse": true
+  }
 }

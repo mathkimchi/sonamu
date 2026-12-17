@@ -109,5 +109,5 @@
   "browser": null,
   "pdf_viewer": null,
   "chromium": { "path": null, "args": [] },
-  "spinner": "arc"
+  "spinner": { "frames": "arc", "speed": 0.5, "reverse": false }
 }
