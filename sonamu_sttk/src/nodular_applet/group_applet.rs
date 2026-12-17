@@ -1457,12 +1457,23 @@ impl GroupApplet {
             .chain(self.make_project_cell())
             .chain(self.sub_project_list(list))
             .chain(self.color_controls(width))
-            .chain(self.zoom_view(screen, size))
             .collect();
-        UITree::new_styled(
-            UIElement::Backgrounded(ui::bg(&settings::get().palette)),
-            Style::full_size(),
+        // zooming into a node, the rows slide up with the zoom-out view's top and the background fades, so the node's
+        // view is reached without a jump
+        let progress = self.holder.tree.zoom_progress(screen).unwrap_or(1.0);
+        let shift = self.zoom_top().unwrap_or(0.0) * (1.0 - progress);
+        let rows = UITree::new_container_styled(
+            Style::absolute([0.0, -shift], [width, size.height as f32]),
             rows,
+        );
+        let Color([r, g, b, a]) = ui::bg(&settings::get().palette);
+        let bg = Color([r, g, b, (f32::from(a) * progress).to_px() as u8]);
+        UITree::new_styled(
+            UIElement::Backgrounded(bg),
+            Style::full_size(),
+            std::iter::once(rows)
+                .chain(self.zoom_view(screen, size))
+                .collect(),
         )
     }
 
@@ -1643,12 +1654,14 @@ impl StandardApplet for GroupApplet {
         }
         let tree = &self.holder.tree;
         let screen = tree.active_screen();
-        let active = match self.zoom_view(screen, container_size) {
-            // 4 fingers zoom out to it, or in from it, wherever focus is
-            _ if tree.zoom_previews_root(screen) => self.get_overview(screen, container_size),
-            // zooming into a node from the overview: its zoom-out view grows into the node's view
-            Some(zoom) if !self.at_root() && tree.zoom_springs_at_root(screen) => zoom,
-            _ => tree.get_window(Some(&|| self.get_overview(screen, container_size))),
+        // 4 fingers zoom out to it, or in from it, wherever focus is; or it springs into a node from the overview:
+        // its zoom-out view grows into the node's view
+        let active = if tree.zoom_previews_root(screen)
+            || (!self.at_root() && tree.zoom_springs_at_root(screen) && self.zoom_top().is_some())
+        {
+            self.get_overview(screen, container_size)
+        } else {
+            tree.get_window(Some(&|| self.get_overview(screen, container_size)))
         };
         if !self.screen_windows() {
             return active;
