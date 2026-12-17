@@ -163,8 +163,6 @@ pub struct SmithayState {
     _fractional_scale_state: FractionalScaleManagerState,
     xdg_activation_state: XdgActivationState,
     _toplevel_icon_state: XdgToplevelIconManager,
-    /// Surfaces whose icon was set, applied on their next commit (`icon_committed`)
-    pending_icons: Vec<WlSurface>,
     _text_input_state: TextInputManagerState,
     _pointer_constraints_state: PointerConstraintsState,
     _relative_pointer_state: RelativePointerManagerState,
@@ -865,7 +863,6 @@ impl SmithayState {
             _fractional_scale_state: fractional_scale_state,
             xdg_activation_state,
             _toplevel_icon_state: toplevel_icon_state,
-            pending_icons: Vec::new(),
             _text_input_state: text_input_state,
             _pointer_constraints_state: pointer_constraints_state,
             _relative_pointer_state: relative_pointer_state,
@@ -1826,8 +1823,6 @@ impl CompositorHandler for AppletRunner {
     fn commit(&mut self, surface: &WlSurface) {
         on_commit_buffer_handler::<Self>(surface);
         self.smithay_state.configure_remapped(surface);
-        // before registering, which sends the icon itself
-        self.icon_committed(surface);
         self.register_toplevel(surface);
         self.layer_surface_committed(surface);
 

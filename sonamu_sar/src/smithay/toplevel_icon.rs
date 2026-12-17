@@ -4,7 +4,7 @@ use super::{AppletRunner, shm_rgba};
 use smithay::{
     reexports::{
         wayland_protocols::xdg::shell::server::xdg_toplevel::XdgToplevel,
-        wayland_server::{Resource, protocol::wl_surface::WlSurface},
+        wayland_server::protocol::wl_surface::WlSurface,
     },
     wayland::{
         compositor::with_states,
@@ -15,51 +15,46 @@ use sonamu_common::sap::packets::{AppIcon, WlSurfaceEvent};
 use sonamu_ui::ui_element::Image;
 
 impl XdgToplevelIconHandler for AppletRunner {
+    /// Sent now, not on the next commit as the protocol says: Chromium often doesn't commit after setting a
+    /// page's favicon, which then never showed (#189). An unregistered toplevel's is sent as it registers
+    /// (`register_toplevel`).
     fn set_icon(&mut self, _toplevel: XdgToplevel, wl_surface: WlSurface) {
-        self.smithay_state.pending_icons.push(wl_surface);
-    }
-}
-
-impl AppletRunner {
-    /// Sends a registered toplevel's icon if it was set since its last commit
-    /// (an unregistered one's is sent as it registers, `register_toplevel`)
-    pub(super) fn icon_committed(&mut self, surface: &WlSurface) {
-        let state = &mut self.smithay_state;
-        state.pending_icons.retain(Resource::is_alive);
-        let Some(index) = state
-            .pending_icons
-            .iter()
-            .position(|pending| pending == surface)
-        else {
-            return;
-        };
-        state.pending_icons.swap_remove(index);
+        let state = &self.smithay_state;
         if let Some(surface_id) = state
-            .surface_id_of(surface)
+            .surface_id_of(&wl_surface)
             .filter(|&id| state.wl_event_queues.contains_key(id))
         {
-            state.send_wl_event(surface_id, WlSurfaceEvent::Icon(icon(surface)));
+            let icon = with_states(&wl_surface, |states| {
+                icon_of(
+                    states
+                        .cached_state
+                        .get::<ToplevelIconCachedState>()
+                        .pending(),
+                )
+            });
+            state.send_wl_event(surface_id, WlSurfaceEvent::Icon(icon));
         }
     }
 }
 
-/// The toplevel's icon: its largest image, else its name
+/// The toplevel's committed icon
 pub(super) fn icon(surface: &WlSurface) -> Option<AppIcon> {
-    let (name, buffers) = with_states(surface, |states| {
-        let mut cached = states.cached_state.get::<ToplevelIconCachedState>();
-        let icon = cached.current();
-        let buffers: Vec<_> = icon
-            .buffers()
-            .iter()
-            .map(|(buffer, _)| buffer.clone())
-            .collect();
-        (icon.icon_name().map(str::to_string), buffers)
-    });
-    buffers
-        .iter()
-        .filter_map(shm_rgba)
+    with_states(surface, |states| {
+        icon_of(
+            states
+                .cached_state
+                .get::<ToplevelIconCachedState>()
+                .current(),
+        )
+    })
+}
+
+/// Its largest image, else its name
+fn icon_of(icon: &ToplevelIconCachedState) -> Option<AppIcon> {
+    (icon.buffers().iter())
+        .filter_map(|(buffer, _)| shm_rgba(buffer))
         .max_by_key(|&(width, _, _)| width)
         .and_then(|(width, height, rgba)| Image::new(width.into(), height.into(), rgba))
         .map(AppIcon::Image)
-        .or(name.map(AppIcon::Name))
+        .or(icon.icon_name().map(|name| AppIcon::Name(name.to_string())))
 }
