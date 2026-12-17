@@ -439,6 +439,13 @@
           "minimum": 100,
           "maximum": 5000
         },
+        "distance_zoom": {
+          "description": "How far 4 fingers move up / down to zoom out / in one step, in px",
+          "type": "number",
+          "format": "float",
+          "minimum": 100,
+          "maximum": 5000
+        },
         "rubber_band": {
           "description": "How far past the first / last node it stretches at most, in nodes",
           "type": "number",

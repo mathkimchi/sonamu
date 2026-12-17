@@ -554,6 +554,9 @@ pub struct SwipeSettings {
     /// How far the fingers move up / down to go one node, in px
     #[schemars(range(min = 100, max = 5000))]
     pub distance_y: f32,
+    /// How far 4 fingers move up / down to zoom out / in one step, in px
+    #[schemars(range(min = 100, max = 5000))]
+    pub distance_zoom: f32,
     /// How far past the first / last node it stretches at most, in nodes
     #[schemars(range(min = 0, max = 1))]
     pub rubber_band: f32,

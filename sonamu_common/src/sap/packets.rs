@@ -347,7 +347,7 @@ pub struct SwipeView {
     /// `None`: past the first / last element, `from` alone is pulled `progress` away (negative toward the first)
     pub to: Option<WorldTreePath>,
     pub progress: f32,
-    /// 4 fingers (#145): the tree zooms between them (one holds the other) instead; `to` is always there
+    /// 4 fingers (#145): the tree zooms between them (one holds the other) instead; `to` is there unless it is at focus
     pub zoom: bool,
 }
 

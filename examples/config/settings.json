@@ -21,6 +21,7 @@
   "swipe": {
     "distance_x": 600.0,
     "distance_y": 1200.0,
+    "distance_zoom": 600.0,
     "damping_ratio": 1.0
   },
   "keybinds": {

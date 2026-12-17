@@ -3539,7 +3539,7 @@ mod tests {
         let (mut event_loop, mut root, kept) =
             start_in_group(vec![tab("zoomed", Vec::new())], &[Step::Inner(0)]);
         let tab = WorldTreePath(vec![Step::Inner(0), Step::Inner(0)]);
-        let step = f64::from(settings::get().swipe.distance_y) / 10.0;
+        let step = f64::from(settings::get().swipe.distance_zoom) / 10.0;
         send(&mut event_loop, &mut root, swipe(4, SwipePhase::Begin));
         for _ in 0..7 {
             send(
@@ -3571,7 +3571,7 @@ mod tests {
         let (mut event_loop, mut root, kept) =
             start_in_group(vec![tab("zoomed", Vec::new())], &[Step::Inner(0)]);
         let tab = WorldTreePath(vec![Step::Inner(0), Step::Inner(0)]);
-        let step = f64::from(settings::get().swipe.distance_y) / 10.0;
+        let step = f64::from(settings::get().swipe.distance_zoom) / 10.0;
         send(&mut event_loop, &mut root, swipe(4, SwipePhase::Begin));
         for _ in 0..3 {
             send(
@@ -3598,7 +3598,7 @@ mod tests {
     fn four_fingers_down_on_a_leaf_do_nothing() {
         let (mut event_loop, mut root, kept) =
             start_in_group(vec![tab("zoomed", Vec::new())], &[Step::Inner(0)]);
-        let step = f64::from(settings::get().swipe.distance_y) / 10.0;
+        let step = f64::from(settings::get().swipe.distance_zoom) / 10.0;
         send(&mut event_loop, &mut root, swipe(4, SwipePhase::Begin));
         for _ in 0..3 {
             send(

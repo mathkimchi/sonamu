@@ -135,13 +135,14 @@ impl Strip {
     /// What holders draw with the view at `position` (rubber-banded)
     pub fn view(&self, position: f64) -> SwipeView {
         if self.zoom {
-            // between two rows, not past the ends
+            // between two rows, not past the ends; at focus, nothing to draw
             let position = position.clamp(0.0, self.last());
             let index = (position.floor().to_px() as usize).min(self.paths.len() - 2);
             return SwipeView {
                 vertical: true,
                 from: self.paths[index].clone(),
-                to: Some(self.paths[index + 1].clone()),
+                to: ((position - self.start as f64).abs() > f64::EPSILON)
+                    .then(|| self.paths[index + 1].clone()),
                 progress: (position - index as f64) as f32,
                 zoom: true,
             };
@@ -234,7 +235,9 @@ impl Swipe {
         };
         let (strip, position) = self.lane.as_mut()?;
         // the content follows the fingers, so moving them up (or left) goes on; a focus ring follows them itself
-        let (moved, distance) = if strip.vertical {
+        let (moved, distance) = if strip.zoom {
+            (delta[1], settings.distance_zoom)
+        } else if strip.vertical {
             (delta[1], settings.distance_y)
         } else {
             (delta[0], settings.distance_x)
