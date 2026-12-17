@@ -3593,6 +3593,24 @@ mod tests {
         assert!(!shown.contains("Scaled"), "still zoomed out");
     }
 
+    /// 4 fingers down on a node with no inner tree (nothing to zoom into) draw nothing
+    #[test]
+    fn four_fingers_down_on_a_leaf_do_nothing() {
+        let (mut event_loop, mut root, kept) =
+            start_in_group(vec![tab("zoomed", Vec::new())], &[Step::Inner(0)]);
+        let step = f64::from(settings::get().swipe.distance_y) / 10.0;
+        send(&mut event_loop, &mut root, swipe(4, SwipePhase::Begin));
+        for _ in 0..3 {
+            send(
+                &mut event_loop,
+                &mut root,
+                swipe(4, SwipePhase::Update([0.0, step])),
+            );
+        }
+        let shown = shown_after(&mut event_loop, &mut root, &kept, 100);
+        assert!(!shown.contains("Scaled"), "zoomed out: {shown}");
+    }
+
     /// A world saved without its root group (dissolved before it couldn't be) gets one back around its contents
     #[test]
     fn rootless_world_is_regrouped() {
