@@ -1216,6 +1216,34 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_spinner_cycles_its_frames() {
+        let arc = Spinner::Preset(SpinnerPreset::Arc);
+        assert_eq!(arc.frame(Duration::ZERO), Some('\u{ee06}'));
+        assert_eq!(arc.frame(Duration::from_millis(150)), Some('\u{ee07}'));
+        // six frames, 100 ms each
+        assert_eq!(arc.frame(Duration::from_millis(650)), Some('\u{ee06}'));
+        let custom = Spinner::Custom(vec!['a', 'b']);
+        assert_eq!(custom.frame(CUSTOM_SPINNER_INTERVAL * 3), Some('b'));
+        assert_eq!(Spinner::Custom(Vec::new()).frame(Duration::ZERO), None);
+    }
+
+    /// A preset by name, or a custom list of one char per frame
+    #[test]
+    fn a_spinner_is_a_preset_or_single_chars() {
+        let spinner = |json| serde_json::from_str::<Spinner>(json).ok();
+        assert_eq!(
+            spinner(r#""moon""#),
+            Some(Spinner::Preset(SpinnerPreset::Moon))
+        );
+        assert_eq!(
+            spinner(r#"["◐", "◓"]"#),
+            Some(Spinner::Custom(vec!['◐', '◓']))
+        );
+        assert_eq!(spinner(r#"["[= ]", "[ =]"]"#), None);
+        assert_eq!(spinner(r#""dots""#), None);
+    }
+
+    #[test]
     fn partial_json_uses_defaults() {
         let loaded = parse(r##"{"border": {"focused": "#a0cafd"}, "watch": ["/a"]}"##).unwrap();
         assert_eq!(
