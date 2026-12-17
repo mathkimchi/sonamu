@@ -393,6 +393,9 @@ impl SettingsEditorApplet {
                     FieldKind::Number { .. } | FieldKind::Text { .. } => {
                         self.editing = Some(TextInput::new(plain(&value)));
                     }
+                    FieldKind::Chars => {
+                        self.editing = Some(TextInput::new(form::chars_text(&value)))
+                    }
                     FieldKind::TextList | FieldKind::ReadOnly => {}
                 }
             }
@@ -1250,6 +1253,10 @@ impl SettingsEditorApplet {
                 parts.push(rows.text(ui::text(text, palette.fg), left, width - ui::PAD));
             }
             (FieldKind::TextList, None) => {}
+            (FieldKind::Chars, None) => parts.push(value(ui::text(
+                ui::one_line(&form::chars_text(&current)),
+                palette.fg,
+            ))),
             (FieldKind::ReadOnly, None) => parts.push(value(ui::text(
                 format!("{current} (edit in settings.json)"),
                 palette.inactive,

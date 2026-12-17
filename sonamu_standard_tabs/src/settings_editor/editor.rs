@@ -1,7 +1,7 @@
 //! The editor's state: the user's settings JSON and its writes, apart from drawing
 
 use super::{
-    form::{Field, FieldKind, Section, sections},
+    form::{self, Field, FieldKind, Section, sections},
     pastel::pastel,
 };
 use serde_json::Value;
@@ -133,6 +133,9 @@ impl Editor {
             }
             FieldKind::Text { nullable: true } if text.is_empty() => Value::Null,
             FieldKind::Text { .. } | FieldKind::Path => Value::from(text),
+            FieldKind::Chars => form::parse_chars(text).ok_or_else(|| {
+                format!("{text:?} isn't single characters like \"a\", \"b\", \"c\"")
+            })?,
             _ => return Err(format!("{} can't be typed", field.label)),
         };
         self.commit(std::slice::from_ref(&field.path), &[value])

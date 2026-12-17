@@ -731,25 +731,7 @@
       }
     },
     "Spinner": {
-      "description": "A spinner: one char per frame, cycled",
-      "anyOf": [
-        {
-          "$ref": "#/$defs/SpinnerPreset"
-        },
-        {
-          "description": "Its frames, one char each, 100 ms apart (`CUSTOM_SPINNER_INTERVAL`)",
-          "type": "array",
-          "items": {
-            "type": "string",
-            "minLength": 1,
-            "maxLength": 1
-          },
-          "minItems": 1
-        }
-      ]
-    },
-    "SpinnerPreset": {
-      "description": "Spinners like yaspin's (cli-spinners)",
+      "description": "A spinner: one char per frame, cycled. Presets are like yaspin's (cli-spinners), each with its own interval",
       "oneOf": [
         {
           "description": "Nerd Font arcs (U+EE06–EE0B)",
@@ -777,9 +759,27 @@
           "const": "moon"
         },
         {
-          "description": "-\\|/",
+          "description": "-\\\\|/",
           "type": "string",
           "const": "line"
+        },
+        {
+          "description": "Its frames, one char each, 100 ms apart (`CUSTOM_SPINNER_INTERVAL`); empty: none",
+          "type": "object",
+          "properties": {
+            "custom": {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 1
+              }
+            }
+          },
+          "required": [
+            "custom"
+          ],
+          "additionalProperties": false
         }
       ]
     }

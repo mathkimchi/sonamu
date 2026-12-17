@@ -44,6 +44,8 @@ pub enum FieldKind {
     Path,
     /// A list of strings, one per line
     TextList,
+    /// A list of single chars (eg a custom spinner's frames), typed as `"a", "b", "c"` (`chars_text`)
+    Chars,
     /// Shown as JSON, edited in `settings.json`
     ReadOnly,
     /// One of several kinds (eg `wallpaper`: none, color, image, shader), each maybe with its own fields; those of
@@ -204,6 +206,7 @@ fn simplest(schema: &Value, defs: &Value) -> Value {
         }
         Some("number" | "integer") => schema["minimum"].clone(),
         Some("boolean") => Value::Bool(false),
+        Some("array") => Value::Array(Vec::new()),
         _ => Value::from(""),
     }
 }
@@ -265,6 +268,7 @@ fn kind(schema: &Value, defs: &Value) -> FieldKind {
             },
             "string" if schema["format"] == "path" => FieldKind::Path,
             "string" => FieldKind::Text { nullable: false },
+            "array" if resolve(&schema["items"], defs)["maxLength"] == 1 => FieldKind::Chars,
             "array" if resolve(&schema["items"], defs)["type"] == "string" => FieldKind::TextList,
             _ => FieldKind::ReadOnly,
         },
@@ -296,6 +300,22 @@ fn choices(schema: &Value) -> Option<Vec<String>> {
         .map(|option| option.get("const").cloned())
         .collect::<Option<_>>()?;
     strings(&consts)
+}
+
+/// A `Chars` field's value as typed: `"a", "b", "c"`
+#[must_use]
+pub fn chars_text(value: &Value) -> String {
+    (value.as_array().into_iter().flatten())
+        .map(Value::to_string)
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
+/// What's typed in a `Chars` field (`chars_text`) as its value: `None` unless JSON strings of one char each
+#[must_use]
+pub fn parse_chars(text: &str) -> Option<Value> {
+    let chars: Vec<String> = serde_json::from_str(&format!("[{text}]")).ok()?;
+    (chars.iter().all(|char| char.chars().count() == 1)).then(|| Value::from(chars))
 }
 
 /// `schema`'s definition if it's a `$ref`
