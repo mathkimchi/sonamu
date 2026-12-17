@@ -759,7 +759,7 @@
           "const": "moon"
         },
         {
-          "description": "-\\\\|/",
+          "description": "-\\|/",
           "type": "string",
           "const": "line"
         },
