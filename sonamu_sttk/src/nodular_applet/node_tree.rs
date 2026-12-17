@@ -4337,7 +4337,7 @@ pub(crate) const GROUP_ICON: char = '\u{f0b1}';
 
 /// A Nerd Font icon for the applet, by how it is saved (`None`: no icon, eg the help).
 /// A group's is the one it picked, if any.
-fn icon(saved: Option<&SavedApplet>) -> Option<String> {
+pub(crate) fn icon(saved: Option<&SavedApplet>) -> Option<String> {
     let icon = match saved? {
         SavedApplet::Spawner {
             name,

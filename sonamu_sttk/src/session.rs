@@ -4,7 +4,9 @@ use crate::{
     command_hub::program_command,
     nodular_applet::{
         AppletContext, NodeRequest, NodularAppletInitializer, StandardApplet,
-        group_applet::GroupApplet, project_link,
+        group_applet::GroupApplet,
+        node_tree::{INACTIVE_MARK, icon},
+        project_link,
     },
     standard_keybinds::standard_keybind_request,
     ui,
@@ -19,8 +21,9 @@ use sonamu_common::{
     utils::tree::world_tree::WorldTree,
 };
 use sonamu_ui::{
+    color::Color,
     display_units::DisplayContainerSize,
-    ui_element::UITree,
+    ui_element::{Style, UIElement, UITree, font_size},
     ui_event::{KeySymbol, UIEvent},
 };
 use std::{
@@ -125,6 +128,7 @@ pub fn restore(saved: SavedApplet) -> NodularAppletInitializer {
                     None => Box::new(RestoringApplet {
                         label: format!("Couldn't restore {name} {}", args.join(" ")),
                         saved,
+                        hibernated: false,
                         hook,
                     }),
                 }
@@ -144,7 +148,7 @@ fn holds_children(saved: &SavedApplet) -> bool {
 
 /// Shows `label` in place of the saved applet, which it saves (eg a link to a project open elsewhere)
 pub fn placeholder(saved: SavedApplet, label: String) -> NodularAppletInitializer {
-    let mut initializer = RestoringApplet::initializer(saved, label);
+    let mut initializer = RestoringApplet::initializer(saved, label, false);
     initializer.holds_children = false;
     initializer
 }
@@ -153,7 +157,7 @@ pub fn placeholder(saved: SavedApplet, label: String) -> NodularAppletInitialize
 /// labeled `saved_label`
 pub fn hibernate(saved: SavedApplet) -> NodularAppletInitializer {
     let label = format!("{} (inactive)", saved_label(&saved));
-    RestoringApplet::initializer(saved, label)
+    RestoringApplet::initializer(saved, label, true)
 }
 
 /// A saved applet's name: a group's name, else the file it shows (its last arg), else its spawner's name
@@ -207,7 +211,7 @@ pub fn start(wl: &SavedWl) -> (NodularAppletInitializer, Option<AwaitedWl>) {
         None => (format!("Couldn't restore {name}: no command"), None),
     };
     let saved = SavedApplet::Wl(wl.clone());
-    (RestoringApplet::initializer(saved, label), awaiting)
+    (RestoringApplet::initializer(saved, label, false), awaiting)
 }
 
 fn wl_label(wl: &SavedWl) -> String {
@@ -477,18 +481,66 @@ impl StandardApplet for RestorePrompt {
     }
 }
 
+/// How big the moon is drawn over an inactive node
+const MOON_SCALE: f32 = 4.0;
+
+/// An inactive node: a moon in the center, its icon and name below
+fn hibernated_window(saved: &SavedApplet, size: DisplayContainerSize, color: Color) -> UITree {
+    let [width, height] = [size.width, size.height].map(|length| length as f32);
+    let moon = INACTIVE_MARK.trim_end();
+    let moon_size = [ui::text_width(moon), font_size()];
+    let moon_box = moon_size.map(|length| length * MOON_SCALE);
+    let name = match icon(Some(saved)) {
+        Some(icon) => format!("{icon} {}", ui::one_line(&saved_label(saved))),
+        None => ui::one_line(&saved_label(saved)),
+    };
+    let name_size = [ui::text_width(&name), font_size()];
+    let top = (height - moon_box[1] - ui::PAD - name_size[1]) / 2.0;
+    let left = |item_width: f32| ((width - item_width) / 2.0).max(ui::PAD);
+    UITree::new_styled(
+        UIElement::Nothing,
+        Style::full_size(),
+        vec![
+            UITree::new_styled(
+                UIElement::Scaled(MOON_SCALE),
+                Style::absolute([left(moon_box[0]), top], moon_box),
+                vec![UITree::leaf_styled(
+                    ui::text(moon, color),
+                    Style::absolute([0.0, 0.0], moon_size),
+                )],
+            ),
+            UITree::leaf_styled(
+                ui::text(name, color),
+                Style::absolute([left(name_size[0]), top + moon_box[1] + ui::PAD], name_size),
+            ),
+        ],
+    )
+}
+
 /// Stands in for an applet being restored: a wl client starting, or one that couldn't be made.
 /// Stays saved as it was, until it is closed (Ctrl+W).
 struct RestoringApplet {
     saved: SavedApplet,
     label: String,
+    /// Inactive (`hibernate`): drawn as the moon and its name, centered
+    hibernated: bool,
     hook: AppletContext,
 }
 impl RestoringApplet {
-    fn initializer(saved: SavedApplet, label: String) -> NodularAppletInitializer {
+    fn initializer(
+        saved: SavedApplet,
+        label: String,
+        hibernated: bool,
+    ) -> NodularAppletInitializer {
         let holds_children = holds_children(&saved);
-        let mut initializer =
-            NodularAppletInitializer::new(move |hook| Box::new(Self { saved, label, hook }));
+        let mut initializer = NodularAppletInitializer::new(move |hook| {
+            Box::new(Self {
+                saved,
+                label,
+                hibernated,
+                hook,
+            })
+        });
         initializer.holds_children = holds_children;
         initializer
     }
@@ -503,11 +555,11 @@ impl StandardApplet for RestoringApplet {
     }
 
     fn get_window_standard_applet(&self, container_size: DisplayContainerSize) -> UITree {
-        ui::inset(
-            ui::text(self.label.clone(), settings::get().palette.inactive),
-            container_size,
-            ui::PAD,
-        )
+        let color = settings::get().palette.inactive;
+        if self.hibernated {
+            return hibernated_window(&self.saved, container_size, color);
+        }
+        ui::inset(ui::text(self.label.clone(), color), container_size, ui::PAD)
     }
 
     fn get_treeview(&self) -> WorldTree<String> {
