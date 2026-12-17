@@ -487,8 +487,9 @@ const MOON_SCALE: f32 = 4.0;
 /// An inactive node: a moon in the center, its icon and name below
 fn hibernated_window(saved: &SavedApplet, size: DisplayContainerSize, color: Color) -> UITree {
     let [width, height] = [size.width, size.height].map(|length| length as f32);
-    let moon = INACTIVE_MARK.trim_end();
-    let moon_size = [ui::text_width(moon), font_size()];
+    // a space each side: its glyph (a symbol font's) is wider than its cell, and text is cut to its area
+    let moon = format!(" {} ", INACTIVE_MARK.trim_end());
+    let moon_size = [ui::text_width(&moon), font_size()];
     let moon_box = moon_size.map(|length| length * MOON_SCALE);
     let name = match icon(Some(saved)) {
         Some(icon) => format!("{icon} {}", ui::one_line(&saved_label(saved))),
