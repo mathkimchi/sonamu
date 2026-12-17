@@ -102,6 +102,9 @@ pub struct Treeview {
     /// Paths of `tree` drawn with an icon in place of their Nerd Font one once it's loaded: wl clients with no
     /// icon of their own, with their app ids (#181); pages, with their favicons (#184)
     pub app_icons: Vec<(WorldTreePath, AppIcon)>,
+    /// Its own icon in place of the Nerd Font one from `saved`, as wide (2 columns, padded) (eg a loading page's
+    /// spinner)
+    pub icon: Option<String>,
 }
 
 /// An icon drawn in place of a Nerd Font one (`Treeview::app_icons`)
@@ -133,6 +136,7 @@ impl Treeview {
             colors: Vec::new(),
             links: Vec::new(),
             app_icons: Vec::new(),
+            icon: None,
         }
     }
 }

@@ -13,7 +13,7 @@ use sonamu_common::{
         },
         session::SavedApplet,
     },
-    settings::{Palette, Settings},
+    settings::{Palette, Settings, Spinner},
     utils::tree::world_tree::{WorldTree, WorldTreePath},
 };
 use sonamu_sttk::{
@@ -26,10 +26,14 @@ use sonamu_sttk::{
 };
 use sonamu_ui::{
     display_units::{DisplayContainerSize, ToPx},
+    text::char_columns,
     ui_element::{Style, UIElement, UITree},
     ui_event::{MouseEvent, MouseEventKind, UIEvent},
 };
-use std::sync::mpsc::{Receiver, Sender, channel};
+use std::{
+    sync::mpsc::{Receiver, Sender, channel},
+    time::{Duration, Instant},
+};
 
 const COMMANDS: [Signature; 6] = [
     Signature {
@@ -110,7 +114,14 @@ pub struct BrowserApplet {
     title: String,
     /// Its window's icon: the page's favicon (#184)
     favicon: Option<AppIcon>,
-    loading: bool,
+    /// Since when its page is loading
+    loading: Option<Instant>,
+    /// Setting `spinner`
+    spinner: Spinner,
+    /// Its icon while loading (`treeview_icon`): the spinner's frame shown, padded to an icon's columns
+    spinner_frame: Option<String>,
+    /// When the spinner's next frame is due, woken then (`update`)
+    next_frame: Option<Instant>,
     /// Typing in the url bar: the keys come here, not to the page
     editing: Option<TextInput>,
     /// Why there's no page
@@ -134,7 +145,10 @@ impl BrowserApplet {
             history: History::of(String::new()),
             title: String::new(),
             favicon: None,
-            loading: false,
+            loading: None,
+            spinner: Settings::default().spinner,
+            spinner_frame: None,
+            next_frame: None,
             editing: None,
             error: None,
             hovered: None,
@@ -337,7 +351,7 @@ impl BrowserApplet {
             .enumerate()
             .map(|(index, &(icon, button))| {
                 let left = button_width() * index as f32;
-                let color = if button == Button::Reload && self.loading {
+                let color = if button == Button::Reload && self.loading.is_some() {
                     self.palette.accent
                 } else {
                     self.palette.fg
@@ -460,7 +474,9 @@ impl StandardApplet for BrowserApplet {
                     self.history = history;
                     self.hook.damage_treeview();
                 }
-                PageEvent::Loading(loading) => self.loading = loading,
+                PageEvent::Loading(loading) => {
+                    self.loading = loading.then(|| self.loading.unwrap_or_else(Instant::now));
+                }
                 // a new tab is a new page under this one
                 PageEvent::OpenPage(url) => self.hook.request(NodeRequest::Open(OpenApplet {
                     applet: BROWSER_SPAWNER.to_owned(),
@@ -471,8 +487,33 @@ impl StandardApplet for BrowserApplet {
         }
     }
 
+    /// Steps a loading page's spinner, waking for its next frame
+    fn update(&mut self) {
+        let now = Instant::now();
+        let frame = (self.loading)
+            .and_then(|since| self.spinner.frame(now - since))
+            .map(|frame| {
+                let padding = (ui::ICON_COLUMNS - 1).saturating_sub(char_columns(frame));
+                format!("{frame}{}", " ".repeat(padding))
+            });
+        if frame != self.spinner_frame {
+            self.spinner_frame = frame;
+            self.hook.damage_treeview();
+        }
+        if let Some(since) = self.loading
+            && self.next_frame.is_none_or(|next| next <= now)
+        {
+            let interval = self.spinner.interval().as_millis().max(1);
+            let into_frame = (now - since).as_millis() % interval;
+            let delay = Duration::from_millis((interval - into_frame) as u64);
+            self.next_frame = Some(now + delay);
+            self.hook.wake_after(delay);
+        }
+    }
+
     fn settings_changed(&mut self, settings: &Settings) {
         self.palette = settings.palette.clone();
+        self.spinner = settings.spinner.clone();
         // the bar is a row tall, which the font size sets
         self.to_surface(WlSurfaceRequest::Resize(self.page_size()));
     }
@@ -520,8 +561,13 @@ impl StandardApplet for BrowserApplet {
         WorldTree::Base(label)
     }
 
+    /// A loading page's spinner, in place of its favicon too
+    fn treeview_icon(&self) -> Option<String> {
+        self.spinner_frame.clone()
+    }
+
     fn treeview_app_icons(&self) -> Vec<(WorldTreePath, AppIcon)> {
-        (self.favicon.iter())
+        (self.favicon.iter().filter(|_| self.spinner_frame.is_none()))
             .map(|icon| (WorldTreePath::root(), icon.clone()))
             .collect()
     }

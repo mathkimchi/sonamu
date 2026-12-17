@@ -15,7 +15,7 @@ use crate::{
     wl_surface_applet::WlSurfaceApplet,
 };
 use slotmap::SlotMap;
-use sonamu_common::sap::packets::AppIcon;
+use sonamu_common::sap::packets::{AppIcon, Treeview};
 use sonamu_common::{
     command::{self, NodeUid, Value, World},
     sap::{
@@ -1701,8 +1701,9 @@ impl NodeTree {
             None => WorldTree::Base(EMPTY_LABEL.to_string()),
             Some(main) => {
                 let published = main.get_treeview();
+                let icon = node_icon(&published);
                 let mut treeview = published.tree;
-                if let Some(icon) = icon(published.saved.as_ref()) {
+                if let Some(icon) = icon {
                     root_label_mut(&mut treeview).insert_str(0, &format!("{icon} "));
                 }
                 if node.hibernated.is_some() {
@@ -1757,8 +1758,7 @@ impl NodeTree {
         };
         let published = main.get_treeview();
         let label = published.tree.get_root_value();
-        icon(published.saved.as_ref())
-            .map_or_else(|| label.clone(), |icon| format!("{icon} {label}"))
+        node_icon(&published).map_or_else(|| label.clone(), |icon| format!("{icon} {label}"))
     }
 
     /// Its icon drawn in place of its Nerd Font one, once loaded: its app's (`app_icon`), else its applet's own
@@ -4363,6 +4363,11 @@ pub(crate) fn icon(saved: Option<&SavedApplet>) -> Option<String> {
         SavedApplet::Wl(wl) => wl_icon(wl.app_id.as_deref().unwrap_or_default()),
     };
     Some(icon.to_string())
+}
+
+/// Its applet's own icon (`Treeview::icon`), else its Nerd Font one from `saved`
+fn node_icon(published: &Treeview) -> Option<String> {
+    (published.icon.clone()).or_else(|| icon(published.saved.as_ref()))
 }
 
 /// A wl client's icon in `WL_ICONS`, else `GENERIC_ICON`

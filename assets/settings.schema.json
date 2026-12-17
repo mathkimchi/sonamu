@@ -161,6 +161,10 @@
       "description": "Sonamu's own Chromium (#163): its pages are tiles (the `browser` applet, Super+N)",
       "$ref": "#/$defs/ChromiumSettings"
     },
+    "spinner": {
+      "description": "A loading page's icon, in place of its favicon",
+      "$ref": "#/$defs/Spinner"
+    },
     "watch": {
       "description": "Extra files to watch for changes, eg the ones the program reads.",
       "type": "array",
@@ -725,6 +729,59 @@
           }
         }
       }
+    },
+    "Spinner": {
+      "description": "A spinner: one char per frame, cycled",
+      "anyOf": [
+        {
+          "$ref": "#/$defs/SpinnerPreset"
+        },
+        {
+          "description": "Its frames, one char each, 100 ms apart (`CUSTOM_SPINNER_INTERVAL`)",
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 1
+          },
+          "minItems": 1
+        }
+      ]
+    },
+    "SpinnerPreset": {
+      "description": "Spinners like yaspin's (cli-spinners)",
+      "oneOf": [
+        {
+          "description": "Nerd Font arcs (U+EE06–EE0B)",
+          "type": "string",
+          "const": "arc"
+        },
+        {
+          "description": "⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏",
+          "type": "string",
+          "const": "braille"
+        },
+        {
+          "description": "🕛🕐🕑...",
+          "type": "string",
+          "const": "clock"
+        },
+        {
+          "description": "🌍🌎🌏",
+          "type": "string",
+          "const": "world"
+        },
+        {
+          "description": "🌑🌒🌓🌔🌕🌖🌗🌘",
+          "type": "string",
+          "const": "moon"
+        },
+        {
+          "description": "-\\|/",
+          "type": "string",
+          "const": "line"
+        }
+      ]
     }
   }
 }

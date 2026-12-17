@@ -100,6 +100,11 @@ pub trait StandardApplet {
         Vec::new()
     }
 
+    /// Its own icon in place of its Nerd Font one (`Treeview::icon`)
+    fn treeview_icon(&self) -> Option<String> {
+        None
+    }
+
     /// Where going in (4 fingers down) goes from its focus, in its inner tree (`Treeview::zoom_focus`, #145)
     fn zoom_focus(&self) -> Option<WorldTreePath> {
         None
@@ -461,6 +466,16 @@ impl AppletContext {
             .unwrap();
     }
 
+    /// Calls `StandardApplet::wake` after `delay` (eg the next frame of something animating slowly)
+    pub fn wake_after(&self, delay: Duration) {
+        self.event_loop
+            .insert_source(Timer::from_duration(delay), |_, &mut (), state| {
+                state.applet.wake();
+                TimeoutAction::Drop
+            })
+            .unwrap();
+    }
+
     /// For other threads, since the context stays on the applet's thread
     pub fn waker(&self) -> AppletWaker {
         AppletWaker(self.wake_sender.clone())
@@ -714,6 +729,7 @@ impl RawClientInitializer<NodeRequest> for AppletClient {
                         colors: state.applet.treeview_colors(),
                         links: state.applet.treeview_links(),
                         app_icons: state.applet.treeview_app_icons(),
+                        icon: state.applet.treeview_icon(),
                     },
                     &state.request_sender,
                 );

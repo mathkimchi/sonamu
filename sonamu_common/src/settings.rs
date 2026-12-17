@@ -119,6 +119,8 @@ pub struct Settings {
     pub pdf_viewer: Option<String>,
     /// Sonamu's own Chromium (#163): its pages are tiles (the `browser` applet, Super+N)
     pub chromium: ChromiumSettings,
+    /// A loading page's icon, in place of its favicon
+    pub spinner: Spinner,
 }
 impl Default for Settings {
     /// Parsed once: `Palette::default` is asked for often (eg the bar's every tick)
@@ -599,6 +601,80 @@ pub struct ChromiumSettings {
     pub path: Option<String>,
     /// More command line arguments (eg `--no-sandbox` in a container)
     pub args: Vec<String>,
+}
+
+/// A spinner: one char per frame, cycled
+#[derive(Debug, Clone, PartialEq, Deserialize, JsonSchema)]
+#[serde(untagged)]
+pub enum Spinner {
+    Preset(SpinnerPreset),
+    /// Its frames, one char each, 100 ms apart (`CUSTOM_SPINNER_INTERVAL`)
+    Custom(#[schemars(length(min = 1))] Vec<char>),
+}
+impl Spinner {
+    /// The frame `elapsed` after it started; `None` if it has none
+    pub fn frame(&self, elapsed: Duration) -> Option<char> {
+        let (frames, interval) = match self {
+            Self::Preset(preset) => preset.frames(),
+            Self::Custom(frames) => (frames.as_slice(), CUSTOM_SPINNER_INTERVAL),
+        };
+        let index = elapsed.as_millis() / interval.as_millis();
+        frames
+            .get(usize::try_from(index).ok()? % frames.len().max(1))
+            .copied()
+    }
+
+    /// How long a frame shows
+    pub fn interval(&self) -> Duration {
+        match self {
+            Self::Preset(preset) => preset.frames().1,
+            Self::Custom(_) => CUSTOM_SPINNER_INTERVAL,
+        }
+    }
+}
+
+pub const CUSTOM_SPINNER_INTERVAL: Duration = Duration::from_millis(100);
+
+/// Spinners like yaspin's (cli-spinners)
+#[derive(Debug, Clone, Copy, PartialEq, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum SpinnerPreset {
+    /// Nerd Font arcs (U+EE06–EE0B)
+    Arc,
+    /// ⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏
+    Braille,
+    /// 🕛🕐🕑...
+    Clock,
+    /// 🌍🌎🌏
+    World,
+    /// 🌑🌒🌓🌔🌕🌖🌗🌘
+    Moon,
+    /// -\|/
+    Line,
+}
+impl SpinnerPreset {
+    /// Its frames and how long each shows
+    fn frames(self) -> (&'static [char], Duration) {
+        let (frames, millis): (&[char], _) = match self {
+            Self::Arc => (
+                &[
+                    '\u{ee06}', '\u{ee07}', '\u{ee08}', '\u{ee09}', '\u{ee0a}', '\u{ee0b}',
+                ],
+                100,
+            ),
+            Self::Braille => (&['⠋', '⠙', '⠹', '⠸', '⠼', '⠴', '⠦', '⠧', '⠇', '⠏'], 80),
+            Self::Clock => (
+                &[
+                    '🕛', '🕐', '🕑', '🕒', '🕓', '🕔', '🕕', '🕖', '🕗', '🕘', '🕙', '🕚',
+                ],
+                100,
+            ),
+            Self::World => (&['🌍', '🌎', '🌏'], 180),
+            Self::Moon => (&['🌑', '🌒', '🌓', '🌔', '🌕', '🌖', '🌗', '🌘'], 80),
+            Self::Line => (&['-', '\\', '|', '/'], 130),
+        };
+        (frames, Duration::from_millis(millis))
+    }
 }
 
 /// Desktop notifications (#150)
