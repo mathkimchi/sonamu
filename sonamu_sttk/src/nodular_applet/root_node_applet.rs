@@ -3485,6 +3485,31 @@ mod tests {
         assert_eq!(shown.matches("zoomed").count(), 3);
     }
 
+    /// Zooming out to `g`'s overview, its background fades in with the spring instead of showing at once over the
+    /// node's view
+    #[test]
+    fn overview_background_fades_in_with_the_zoom() {
+        let (mut event_loop, mut root, kept) =
+            start_in_group(vec![tab("zoomed", Vec::new())], &[Step::Inner(0)]);
+        let full = format!(
+            "{:?}",
+            UIElement::Backgrounded(ui::bg(&settings::get().palette))
+        );
+        send(
+            &mut event_loop,
+            &mut root,
+            StandardEvent::Focus(WorldTreePath(vec![Step::Inner(0)])),
+        );
+        let springing = shown_after(&mut event_loop, &mut root, &kept, 30);
+        let settled = shown_after(&mut event_loop, &mut root, &kept, 2000);
+        // the root's own one too
+        assert_eq!(
+            springing.matches(&full).count() + 1,
+            settled.matches(&full).count(),
+            "full background while springing"
+        );
+    }
+
     /// A group zoomed out at a container (not its overview) keeps showing the zoom-out view once it settles, like
     /// the root's tree
     #[test]
