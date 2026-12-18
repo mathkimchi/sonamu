@@ -218,6 +218,8 @@ struct State {
     orphans: HashMap<String, String>,
     /// The page last clicked in (`Page::clicked`)
     clicked: Option<String>,
+    /// Downloads not finished yet: their suggested file name, by guid
+    downloads: HashMap<String, String>,
 }
 
 enum Waiting {
@@ -289,6 +291,12 @@ impl Browser {
         browser.send(
             "Target.setDiscoverTargets",
             &json!({ "discover": true }),
+            None,
+        );
+        // saved where Chromium saves them, and told: an app window has no toolbar to show them
+        browser.send(
+            "Browser.setDownloadBehavior",
+            &json!({ "behavior": "default", "eventsEnabled": true }),
             None,
         );
         Ok(browser)
@@ -455,6 +463,9 @@ impl Browser {
             Some(method @ ("Page.frameStartedLoading" | "Page.frameStoppedLoading")) => {
                 let frame = params["frameId"].as_str().unwrap_or_default();
                 self.loading(state, frame, method == "Page.frameStartedLoading");
+            }
+            Some(method @ ("Browser.downloadWillBegin" | "Browser.downloadProgress")) => {
+                download(&mut state.downloads, method, params);
             }
             None => self.answered(state, message),
             Some(_) => {}
@@ -699,6 +710,36 @@ fn opener(state: &mut State, opener: Option<&str>) -> Option<String> {
             .filter(|marker| state.pages.contains_key(marker))
             .or_else(|| state.pages.keys().next().cloned()),
     }
+}
+
+/// A download began, or progressed: once it completed, its file name is shown in a notification
+fn download(downloads: &mut HashMap<String, String>, method: &str, params: &Value) {
+    if method == "Browser.downloadWillBegin" {
+        if let (Some(guid), Some(name)) = (
+            params["guid"].as_str(),
+            params["suggestedFilename"].as_str(),
+        ) {
+            downloads.insert(guid.to_owned(), name.to_owned());
+        }
+    } else if let Some(name) = download_progress(downloads, params) {
+        sonamu_common::notification::send("Downloaded".to_owned(), name);
+    }
+}
+
+/// A download's progress (`Browser.downloadProgress`): once it ended, it's forgotten, and if it completed, the name
+/// of the file it was saved as
+fn download_progress(downloads: &mut HashMap<String, String>, params: &Value) -> Option<String> {
+    let guid = params["guid"].as_str()?;
+    if params["state"] == "inProgress" {
+        return None;
+    }
+    let suggested = downloads.remove(guid)?;
+    (params["state"] == "completed").then(|| {
+        params["filePath"]
+            .as_str()
+            .and_then(|path| std::path::Path::new(path).file_name())
+            .map_or(suggested, |name| name.to_string_lossy().into_owned())
+    })
 }
 
 /// The page attached as `session`

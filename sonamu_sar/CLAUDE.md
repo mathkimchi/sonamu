@@ -41,4 +41,4 @@ Native applets use `sonamu_common::clipboard` (not `arboard`: wrong compositor).
 
 ## Notifications
 
-`sonamu_common::notification::Replacing` via `busctl`, served by the status bar. Used by settings reloads and battery (`sonamu_sar::battery`: 20%, critical 10%, polled 5 s, also `on_battery`). Keep tests from sending them.
+`sonamu_common::notification::Replacing` via `busctl`, served by the status bar. Used by settings reloads and battery (`sonamu_sar::battery`: 20%, critical 10%, polled 5 s, also `on_battery`). `notification::send`: one that doesn't replace (finished downloads). Keep tests from sending them.

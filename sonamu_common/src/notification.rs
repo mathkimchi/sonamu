@@ -87,6 +87,15 @@ impl Default for Replacing {
     }
 }
 
+/// Shows `summary` and `body` on a thread, beside the others shown (eg each finished download)
+pub fn send(summary: String, body: String) {
+    thread::spawn(move || {
+        if let Err(err) = notify(&summary, &body, false, 0) {
+            log::warn!("Couldn't send the notification `{summary}`: {err}");
+        }
+    });
+}
+
 /// Sends a notification (replacing `replaces` unless it is 0); its id
 fn notify(summary: &str, body: &str, critical: bool, replaces: u32) -> Result<u32, String> {
     let output = Command::new("busctl")
