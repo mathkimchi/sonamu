@@ -842,6 +842,41 @@ mod tests {
         assert!(!single.faking);
     }
 
+    #[test]
+    fn a_finished_download_is_told_by_its_file_name() {
+        let mut downloads = HashMap::new();
+        downloads.insert("a".to_owned(), "essay.docx".to_owned());
+        assert_eq!(
+            download_progress(
+                &mut downloads,
+                &json!({ "guid": "a", "state": "inProgress" })
+            ),
+            None
+        );
+        // the file it was saved as, eg renamed to not overwrite one
+        let completed = json!({ "guid": "a", "state": "completed", "filePath": "/home/u/Downloads/essay (1).docx" });
+        assert_eq!(
+            download_progress(&mut downloads, &completed),
+            Some("essay (1).docx".to_owned())
+        );
+        assert!(downloads.is_empty());
+        // without a path: its suggested name
+        downloads.insert("b".to_owned(), "b.pdf".to_owned());
+        assert_eq!(
+            download_progress(
+                &mut downloads,
+                &json!({ "guid": "b", "state": "completed" })
+            ),
+            Some("b.pdf".to_owned())
+        );
+        downloads.insert("c".to_owned(), "c.pdf".to_owned());
+        assert_eq!(
+            download_progress(&mut downloads, &json!({ "guid": "c", "state": "canceled" })),
+            None
+        );
+        assert!(downloads.is_empty());
+    }
+
     /// As Chromium named the window opened at `data:,sonamu-11` (checked by hand)
     #[test]
     fn app_id_is_chromiums() {
