@@ -113,6 +113,8 @@ mod tests {
             max: crate::command::Effect::Read,
         };
         assert_eq!(Message::decode(&eval.encode()), Some(eval));
+        let open_file = Message::OpenFile("/a b".to_owned());
+        assert_eq!(Message::decode(&open_file.encode()), Some(open_file));
         assert_eq!(Message::decode(b"open"), None);
         assert_eq!(Message::decode(b"nope\0"), None);
     }

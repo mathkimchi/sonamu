@@ -222,3 +222,82 @@ pub fn looks_like_text(file: &Path) -> bool {
             .err()
             .is_none_or(|err| err.error_len().is_none())
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn mime(essence: &str) -> Mime {
+        essence.parse().unwrap()
+    }
+
+    fn opened_with(opener: Option<Opener>) -> Option<String> {
+        opener.map(|opener| match opener {
+            Opener::Applet(open) => open.applet,
+            Opener::Command(argv) => argv.join(" "),
+        })
+    }
+
+    #[test]
+    fn open_with_prefers_the_exact_type_then_its_kind_then_anything() {
+        let open_with = indexmap::IndexMap::from([
+            ("*".to_string(), "xdg-open".to_string()),
+            ("text/*".to_string(), "code_editor".to_string()),
+            ("text/markdown".to_string(), "glow -p".to_string()),
+        ]);
+        let file = Path::new("/a.md");
+        let opened = |essence| {
+            opened_with(configured(&open_with, &mime(essence), file, |name| {
+                name == "code_editor"
+            }))
+        };
+        assert_eq!(opened("text/markdown").as_deref(), Some("glow -p /a.md"));
+        assert_eq!(opened("text/x-rust").as_deref(), Some("code_editor"));
+        assert_eq!(opened("image/png").as_deref(), Some("xdg-open /a.md"));
+        assert_eq!(
+            opened_with(configured(
+                &indexmap::IndexMap::new(),
+                &mime("text/plain"),
+                file,
+                |_| true
+            )),
+            None
+        );
+    }
+
+    #[test]
+    fn sonamu_opens_web_pages_images_folders_and_text() {
+        let file = Path::new("/p/a");
+        let opened = |essence| opened_with(builtin(&mime(essence), file));
+        assert_eq!(opened("text/html").as_deref(), Some(BROWSER_SPAWNER));
+        assert_eq!(opened("image/svg+xml").as_deref(), Some(BROWSER_SPAWNER));
+        assert_eq!(opened("image/png").as_deref(), Some("image_viewer"));
+        assert_eq!(opened("inode/directory").as_deref(), Some("file_manager"));
+        assert_eq!(opened("text/x-rust").as_deref(), Some("code_editor"));
+        assert_eq!(opened("application/zip"), None);
+        let Some(Opener::Applet(page)) = builtin(&mime("text/html"), file) else {
+            panic!("a page");
+        };
+        assert_eq!(page.args, ["file:///p/a"]);
+    }
+
+    #[test]
+    fn a_desktop_entrys_exec_gets_the_file() {
+        let file = Path::new("/a b.txt");
+        let entry = "[Desktop Action new]\nExec=other\n[Desktop Entry]\nName=Ed\nExec=ed --x \"quoted arg\" %F %i\n";
+        assert_eq!(
+            exec_command(entry, file).unwrap(),
+            ["ed", "--x", "quoted arg", "/a b.txt"]
+        );
+        let without_code = "[Desktop Entry]\nExec=viewer\n";
+        assert_eq!(
+            exec_command(without_code, file).unwrap(),
+            ["viewer", "/a b.txt"]
+        );
+        assert_eq!(
+            exec_words(r#"a "b \"c\"" 100%%"#),
+            ["a", "b \"c\"", "100%%"]
+        );
+        assert_eq!(exec_command("[Desktop Entry]\nName=x\n", file), None);
+    }
+}
