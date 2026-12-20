@@ -108,6 +108,7 @@
   "terminal": null,
   "browser": null,
   "pdf_viewer": null,
+  "open_with": {},
   "chromium": { "path": null, "args": [] },
   "spinner": { "frames": "arc", "speed": 0.5, "reverse": false }
 }

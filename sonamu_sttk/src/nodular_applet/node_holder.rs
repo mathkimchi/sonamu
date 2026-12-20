@@ -323,6 +323,18 @@ impl NodeHolder {
         }
     }
 
+    /// With what opens it (`opener`), like `open`; relative to the tree's directory
+    pub fn open_file(&mut self, file: &std::path::Path) -> Result<(), String> {
+        let file = match &self.directory {
+            Some(directory) => directory.join(file),
+            None => file.to_path_buf(),
+        };
+        let opener = crate::opener::resolve(&file)
+            .ok_or_else(|| format!("nothing opens {}", file.display()))?;
+        let directory = self.directory.clone();
+        crate::opener::run(opener, directory.as_deref(), |open| self.open(open))
+    }
+
     /// As the node's last child, focused inside. It's in this tree's directory unless `args` say otherwise.
     fn open_under(&mut self, parent: NodeId, open: &OpenApplet) {
         self.open_at(parent, false, open);
@@ -537,6 +549,10 @@ impl NodeHolder {
                 let args = command::strings_arg(args, 1)?;
                 self.open(OpenApplet { applet, args });
                 Ok(Value::Nil)
+            }
+            "open_file" => {
+                let file = std::path::PathBuf::from(command::string_arg(args, 0)?);
+                self.open_file(&file).map(|()| Value::Nil)
             }
             "quit" => {
                 self.quit = true;

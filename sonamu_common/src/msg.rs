@@ -19,6 +19,8 @@ pub enum Message {
         /// Commands above it are refused (`sonamu_script::eval_limited`); an old sender's eval has none
         max: crate::command::Effect,
     },
+    /// Opens the file with what opens it (`sonamu_sttk::opener`) beside the focus; answered with an `EvalReply::Done`
+    OpenFile(String),
     /// Streams these `events.on` events (all if empty) back as `EventLine`s until the connection closes
     Subscribe(Vec<String>),
 }
@@ -48,6 +50,7 @@ impl Message {
                 .chain(args.iter().map(String::as_str))
                 .collect(),
             Self::Eval { code, max } => vec!["eval", code, max.name()],
+            Self::OpenFile(file) => vec!["open-file", file],
             Self::Subscribe(events) => std::iter::once("subscribe")
                 .chain(events.iter().map(String::as_str))
                 .collect(),
@@ -76,6 +79,7 @@ impl Message {
                     None => crate::command::Effect::Spawn,
                 },
             }),
+            "open-file" => Some(Self::OpenFile(fields.next()?)),
             "subscribe" => Some(Self::Subscribe(fields.collect())),
             _ => None,
         }

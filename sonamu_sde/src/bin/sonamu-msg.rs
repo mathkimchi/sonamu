@@ -1,5 +1,7 @@
 //! Talks to the running Sonamu (fails if it isn't running, so eg xdg-open can try another):
 //! - `sonamu-msg open file_manager ~/Documents` opens an applet (see `assets/sonamu-file-manager.desktop`)
+//! - `sonamu-msg open-file <path>` opens a file with what opens it (setting `open_with`, Sonamu's own applets, the
+//!   xdg default; see `assets/sonamu-open.desktop`)
 //! - `sonamu-msg eval '<luau>'` (`-`: from stdin) runs Luau like the buffer line: `print`s to stderr, the result as
 //!   JSON on stdout (one value as is, several as an array), an error to stderr with exit code 1;
 //!   `--max read|modify|destructive|spawn` refuses commands above that effect (eg for an agent)
@@ -17,7 +19,7 @@ use std::{
     process::ExitCode,
 };
 
-const USAGE: &str = "usage: sonamu-msg open <applet> [args...] | sonamu-msg eval [--max <read|modify|destructive|spawn>] <luau | -> | \
+const USAGE: &str = "usage: sonamu-msg open <applet> [args...] | sonamu-msg open-file <path> | sonamu-msg eval [--max <read|modify|destructive|spawn>] <luau | -> | \
                      sonamu-msg subscribe [event...]";
 
 fn main() -> ExitCode {
@@ -36,6 +38,9 @@ fn main() -> ExitCode {
             applet,
             args: args.map(absolute_if_path).collect(),
         },
+        (Some("open-file"), Some(file)) if args.len() == 0 => {
+            Message::OpenFile(absolute_if_path(file))
+        }
         (Some("subscribe"), first) => Message::Subscribe(first.into_iter().chain(args).collect()),
         (Some("eval"), Some(first)) => {
             let (max, code) = if first == "--max" {
@@ -70,7 +75,7 @@ fn main() -> ExitCode {
         }
     };
     let result = send(&message).and_then(|stream| match message {
-        Message::Eval { .. } => print_replies(stream),
+        Message::Eval { .. } | Message::OpenFile(_) => print_replies(stream),
         Message::Subscribe(_) => print_events(stream),
         Message::Open { .. } => Ok(true),
     });

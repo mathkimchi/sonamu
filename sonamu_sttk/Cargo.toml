@@ -23,4 +23,7 @@ chrono = { version = "0.4.45", default-features = false, features = ["clock"] }
 zbus = "6.2.1"
 image = { workspace = true, features = ["png"] }
 resvg = "0.50.0"
+xdg-mime = "0.4"
+mime = "0.3"
+indexmap = { workspace = true }
 ureq = { version = "3", default-features = false }

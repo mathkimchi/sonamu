@@ -8,8 +8,8 @@ use sonamu_common::{
         client_handle::ClientHandle,
         detached::DetachedTree,
         packets::{
-            AwaitedWl, NewWlSurface, NodeAction, SpawnPosition, StandardEvent, StandardRequest,
-            SwipeView, WlSurfaceId,
+            AwaitedWl, NewWlSurface, NodeAction, OpenApplet, SpawnPosition, StandardEvent,
+            StandardRequest, SwipeView, WlSurfaceId,
         },
         session::{SavedApplet, SavedTree},
     },
@@ -27,8 +27,9 @@ use sonamu_sttk::{
         Answer, AppletContext, AppletSpawner, AppletSpawnerTrait, EmbeddedId, NodeRequest,
         NodularAppletInitializer, StandardApplet, swipe,
     },
+    opener::{self, Opener},
     session,
-    standard_keybinds::{handle_standard_keybinds, pdf_viewer, standard_keybind_request},
+    standard_keybinds::{handle_standard_keybinds, standard_keybind_request},
     ui::{
         self, INDENT, PAD, Rows, row_height,
         tree_list::{TreeAction, TreeArea, TreeList, TreeRow},
@@ -121,19 +122,6 @@ struct Preview {
 fn is_pdf(file: &Path) -> bool {
     file.extension()
         .is_some_and(|extension| extension.eq_ignore_ascii_case("pdf"))
-}
-
-/// Whether `file` starts as UTF-8 text (a char cut at the end is fine): reading all of a big one on every hover
-/// was slow, and the editor shows the error if it isn't text further on
-fn looks_like_text(file: &Path) -> bool {
-    use std::io::Read as _;
-    let mut start = Vec::new();
-    std::fs::File::open(file)
-        .and_then(|file| file.take(64 * 1024).read_to_end(&mut start))
-        .is_ok()
-        && std::str::from_utf8(&start)
-            .err()
-            .is_none_or(|err| err.error_len().is_none())
 }
 
 pub struct FileManagerApplet {
@@ -415,18 +403,40 @@ impl FileManagerApplet {
             .position(|document| document.file.as_deref() == Some(file))
     }
 
-    /// Shows the file's document, making one if it isn't open: its preview's editor, a new editor,
-    /// or for a PDF, its viewer's window once it arrives
+    /// Shows the file's document, making one if it isn't open with what opens it (`opener`): for the code editor,
+    /// its preview's editor or a new one; another applet embedded; a program's window once it arrives
     fn open(&mut self, file: PathBuf) {
         if let Some(index) = self.document_index(&file) {
             self.set_active(Some(index));
             self.set_pane(Pane::Document);
             return;
         }
-        if is_pdf(&file) {
-            self.start_pdf_viewer(file);
-            return;
+        match opener::resolve(&file) {
+            Some(Opener::Applet(open)) if open.applet == "code_editor" => self.open_in_editor(file),
+            Some(Opener::Applet(OpenApplet { applet, args })) => {
+                let args: Vec<&str> = args.iter().map(String::as_str).collect();
+                let initializer = self
+                    .hook
+                    .find_applet_spawner(&applet)
+                    .and_then(|spawner| spawner.create_initializer(&args));
+                let Some(initializer) = initializer else {
+                    self.status = Some(format!("Can't open with {applet}"));
+                    return;
+                };
+                let (id, handle) = self.hook.embed(initializer);
+                self.add_document(Document {
+                    id,
+                    handle,
+                    file: Some(file),
+                    wl: None,
+                });
+            }
+            Some(Opener::Command(argv)) => self.start_program(&argv, file),
+            None => self.status = Some(format!("Nothing opens {}", file.display())),
         }
+    }
+
+    fn open_in_editor(&mut self, file: PathBuf) {
         let document = match self.preview.take() {
             Some(Preview {
                 file: previewed,
@@ -453,8 +463,8 @@ impl FileManagerApplet {
         self.add_document(document);
     }
 
-    /// Its window becomes a document (`take_wl_surface`)
-    fn start_pdf_viewer(&mut self, file: PathBuf) {
+    /// Its window becomes the file's document (`take_wl_surface`), unless it's starting already
+    fn start_program(&mut self, argv: &[String], file: PathBuf) {
         if self
             .starting
             .iter()
@@ -462,9 +472,11 @@ impl FileManagerApplet {
         {
             return;
         }
-        let mut command = program_command(&pdf_viewer(), &[]);
-        command.arg(&file);
-        self.start(command, Some(file));
+        let Some((program, args)) = argv.split_first() else {
+            return;
+        };
+        let args: Vec<&str> = args.iter().map(String::as_str).collect();
+        self.start(program_command(program, &args), Some(file));
     }
 
     /// Its window becomes a document (`take_wl_surface`)
@@ -555,7 +567,7 @@ impl FileManagerApplet {
         }
         self.preview = file.map(|file| {
             // the PDF preview shows its own errors
-            let readable = is_pdf(&file) || looks_like_text(&file);
+            let readable = is_pdf(&file) || opener::looks_like_text(&file);
             let document = readable.then(|| {
                 let initializer = if is_pdf(&file) {
                     PdfPreviewApplet::get_boxed_initiator(file.clone())

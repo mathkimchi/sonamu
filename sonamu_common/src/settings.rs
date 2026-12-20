@@ -115,8 +115,13 @@ pub struct Settings {
     pub terminal: Option<String>,
     /// Browser program, used if `standard_keybinds::browser` is `Browser::Program` (now Chromium pages are); `None`: `$BROWSER`, else the first installed of a list
     pub browser: Option<String>,
-    /// Program the file manager opens PDFs in; `None`: the first installed of zathura, okular, evince
+    /// Program PDFs open in (the file manager takes its window in); `None`: the first installed of zathura, okular,
+    /// evince
     pub pdf_viewer: Option<String>,
+    /// What opens files of a MIME type (#190): `"text/markdown"`, `"image/*"` or `"*"` (the exact type first) → an
+    /// applet's name (eg `code_editor`), else a command the file is appended to. Others: Sonamu's own applet for it,
+    /// else the xdg default
+    pub open_with: IndexMap<String, String>,
     /// Sonamu's own Chromium (#163): its pages are tiles (the `browser` applet, Super+N)
     pub chromium: ChromiumSettings,
     /// A loading page's icon, in place of its favicon

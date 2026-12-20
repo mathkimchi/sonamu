@@ -50,6 +50,9 @@ impl MsgSocket {
                             Ok(Message::Eval { code, max }) => {
                                 std::thread::spawn(move || answer_eval(stream, code, max));
                             }
+                            Ok(Message::OpenFile(file)) => {
+                                std::thread::spawn(move || answer_open_file(stream, file));
+                            }
                             Ok(Message::Subscribe(events)) => {
                                 std::thread::spawn(move || answer_subscribe(stream, &events));
                             }
@@ -103,6 +106,15 @@ fn answer_eval(mut stream: UnixStream, code: String, max: command::Effect) {
             return;
         }
     }
+}
+
+/// Opens it through the root's `open_file` and writes how that went as an `EvalReply::Done`
+fn answer_open_file(mut stream: UnixStream, file: String) {
+    let result = command::call(None, "open_file", vec![Value::String(file)], &|| false);
+    let reply = EvalReply::Done(result.map(|_| Vec::new()));
+    let mut line = serde_json::to_string(&reply).unwrap_or_default();
+    line.push('\n');
+    let _ = stream.write_all(line.as_bytes());
 }
 
 /// Writes each emitted event in `events` (all if empty) as an `EventLine` until the sender is gone

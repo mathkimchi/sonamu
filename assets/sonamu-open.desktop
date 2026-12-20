@@ -1,0 +1,10 @@
+# Opens files through Sonamu's opener (setting `open_with`, Sonamu's own applets, else the xdg default that isn't
+# Sonamu's own, so this can't call itself). Copy to ~/.local/share/applications/, then eg:
+# xdg-mime default sonamu-open.desktop text/plain text/html image/png
+[Desktop Entry]
+Type=Application
+Name=Open in Sonamu
+Exec=sonamu-msg open-file %f
+MimeType=text/plain;text/html;text/markdown;application/json;image/png;image/jpeg;image/svg+xml;application/pdf;
+Terminal=false
+NoDisplay=true

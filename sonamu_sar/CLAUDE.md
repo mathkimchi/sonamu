@@ -33,6 +33,7 @@ Runner-only unless noted; the tree doesn't know about these.
 ## Socket (`$SONAMU_SOCKET`, `sonamu_common::msg`, `msg_socket.rs`)
 
 - `$XDG_RUNTIME_DIR/sonamu-<wl socket>.sock`. `sonamu-msg open <applet> [args]` → `StandardEvent::Open` to the root, placed like a new wl surface: into the focused applet (`take_open`) or as the focused node's child (`NodeHolder::open`). Relative path args are made absolute. Exit 1 if unreachable (xdg-open falls back).
+- `sonamu-msg open-file <path>` → the root's `open_file` command (`opener`, `.claude/SETTINGS.md` `open_with`), answered like `eval`. `assets/sonamu-open.desktop` (opt-in xdg default).
 - `eval`, `subscribe`: `.claude/COMMANDS.md`. `assets/sonamu-file-manager.desktop`: default folder handler.
 
 ## Clipboard

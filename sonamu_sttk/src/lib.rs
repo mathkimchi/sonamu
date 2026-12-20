@@ -6,6 +6,7 @@ pub mod creatable_applet;
 pub mod icons;
 pub mod man_page;
 pub mod nodular_applet;
+pub mod opener;
 pub mod project_store;
 pub mod session;
 pub mod standard_keybinds;

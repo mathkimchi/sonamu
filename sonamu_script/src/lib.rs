@@ -540,7 +540,14 @@ fn new_lua() -> mlua::Result<Lua> {
     add_process(&lua, &globals)?;
 
     let sonamu = lua.create_table()?;
-    for name in ["open", "quit", "reload_settings", "bar_layout", "traverse"] {
+    for name in [
+        "open",
+        "open_file",
+        "quit",
+        "reload_settings",
+        "bar_layout",
+        "traverse",
+    ] {
         sonamu.set(name, tree_function(&lua, name)?)?;
     }
     sonamu.set(
@@ -901,6 +908,8 @@ events.on(event, fn)           `focus` (focus moved: the node), `open` (a new no
 clipboard.copy(text, {primary = true}?)   Sonamu's clipboard (or primary selection), for wl clients too
 clipboard.paste({primary = true}?): string?
 sonamu.open(applet, {args}?)   like `sonamu-msg open`
+sonamu.open_file(path)         with what opens it (setting `open_with`, Sonamu's applets, the xdg default), beside
+                               the focus, like `sonamu-msg open-file`
 sonamu.reload_settings()
 sonamu.config                  the settings (yours, else the default) as fields, eg sonamu.config.border.width = 5
                                writes settings.json (only if valid; the default removes it) and reloads; an object
@@ -990,6 +999,7 @@ declare keymap: {
 declare events: { on: (event: string, fn: (...any) -> ()) -> () }
 declare sonamu: {
     open: (applet: string, args: {string}?) -> (),
+    open_file: (path: string) -> (),
     quit: () -> (),
     reload_settings: () -> (),
     traverse: (kind: string, n: number?) -> (),

@@ -393,7 +393,7 @@ pub fn tree_effect(name: &str) -> Effect {
     match name {
         "focus" | "root" => Effect::Read,
         "open" | "reload_settings" | "bar_layout" | "traverse" => Effect::Modify,
-        "spawn" => Effect::Spawn,
+        "spawn" | "open_file" => Effect::Spawn,
         _ => Effect::Destructive,
     }
 }
