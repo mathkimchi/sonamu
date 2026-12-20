@@ -7,7 +7,11 @@ use super::{
 use sonamu_common::{sap::session::SideView, settings::Settings};
 use sonamu_ui::ui_element::UITree;
 
-const VIEWS: [(SideView, &str); 2] = [(SideView::Tree, "Tree"), (SideView::History, "History")];
+const VIEWS: [(SideView, &str); 3] = [
+    (SideView::Tree, "Tree"),
+    (SideView::History, "History"),
+    (SideView::Project, "Project"),
+];
 const COLUMNS: usize = 12;
 
 pub fn size() -> [f32; 2] {

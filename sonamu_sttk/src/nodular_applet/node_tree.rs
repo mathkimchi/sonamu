@@ -7,11 +7,12 @@ use crate::{
         history::{self, Closed},
         project_link, swipe,
         traversal::Traversal,
-        treeview::{Menu, MenuEvent, MenuItem, node_items},
+        treeview::{Menu, MenuItem, node_items},
     },
     session,
     standard_keybinds::standard_keybind_request,
     ui,
+    ui::menu::MenuEvent,
     wl_surface_applet::WlSurfaceApplet,
 };
 use slotmap::SlotMap;
@@ -4204,7 +4205,7 @@ impl NodeTree {
     fn window(&self, panes: &[Pane], focused: Option<NodeId>, screen: usize) -> UITree {
         let settings = settings::get();
         // the history view has the keys: no pane shows focus
-        let history_keys = sonamu_common::HISTORY_KEYS.load(Ordering::Relaxed);
+        let history_keys = sonamu_common::SIDE_VIEW_KEYS.load(Ordering::Relaxed);
         let panes = panes
             .iter()
             .filter(|pane| self.nodes.contains_key(pane.node))

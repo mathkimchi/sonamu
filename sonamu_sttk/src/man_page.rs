@@ -130,6 +130,7 @@ fn describe(action: &Action) -> String {
         ("close", _) => "close current tab".to_owned(),
         ("restore_closed", _) => "restore the last closed tab".to_owned(),
         ("history", _) => "toggle the history view".to_owned(),
+        ("project_view", _) => "toggle the project view".to_owned(),
         ("wrap_group", _) => "wrap current tab in a group".to_owned(),
         ("projects", _) => "open the project manager".to_owned(),
         ("projects_sibling", _) => "open the project manager as sibling".to_owned(),

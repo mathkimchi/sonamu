@@ -45,6 +45,8 @@ pub mod node_tree;
 pub mod project_host;
 pub mod project_link;
 pub mod project_manager;
+mod project_view;
+mod project_watch;
 pub mod root_node_applet;
 pub mod status_bar;
 pub mod swipe;

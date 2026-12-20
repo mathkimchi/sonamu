@@ -98,6 +98,8 @@ pub struct Settings {
     pub zoom_out: ZoomOutSettings,
     /// Restoring closed nodes (#162)
     pub history: HistorySettings,
+    /// The project side view (#190)
+    pub project_view: ProjectViewSettings,
     /// Desktop notifications, shown by the status bar (#150)
     pub notifications: NotificationSettings,
     /// Global shortcuts in named groups (shown as help sections): Sonamu commands or shell commands. Given, it
@@ -713,6 +715,46 @@ pub struct HistorySettings {
     pub mode: HistoryMode,
     /// How many closed nodes it keeps; the oldest go first
     pub limit: usize,
+}
+
+/// The project side view (#190)
+#[derive(Debug, Clone, PartialEq, Deserialize, JsonSchema)]
+#[schemars(transform = optional_fields)]
+pub struct ProjectViewSettings {
+    /// Its sections, top to bottom (its right-click menu toggles each)
+    pub sections: Vec<ProjectViewSection>,
+}
+
+/// A part of the project side view
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum ProjectViewSection {
+    /// The project's directory as a file tree
+    Folder,
+    SubProjects,
+    /// Claude Code's sessions in the project's directory
+    ClaudeSessions,
+    /// The git branches of the project's directory
+    Branches,
+}
+impl ProjectViewSection {
+    pub const ALL: [Self; 4] = [
+        Self::Folder,
+        Self::SubProjects,
+        Self::ClaudeSessions,
+        Self::Branches,
+    ];
+
+    /// Its name in the settings, eg `sub_projects`
+    #[must_use]
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Folder => "folder",
+            Self::SubProjects => "sub_projects",
+            Self::ClaudeSessions => "claude_sessions",
+            Self::Branches => "branches",
+        }
+    }
 }
 
 /// Whether closed nodes are remembered

@@ -41,6 +41,7 @@
   },
   "zoom_out": { "child_previews": true, "view": "free" },
   "history": { "mode": "full", "limit": 100 },
+  "project_view": { "sections": ["folder", "sub_projects", "claude_sessions", "branches"] },
   "notifications": { "timeout": 5.0 },
   "keybinds": {
     "Global": [
@@ -67,7 +68,8 @@
       {"mods": ["alt"], "key": "p", "command": "pluck_place"},
       {"mods": ["logo"], "key": "v", "command": "view_root"},
       {"mods": ["alt"], "key": "r", "command": "view_parent"},
-      {"mods": ["logo"], "key": "h", "command": "history"}
+      {"mods": ["logo"], "key": "h", "command": "history"},
+      {"mods": ["logo"], "key": "e", "command": "project_view"}
     ],
     "Traversal": [
       {"mods": ["alt"], "key": "tab", "command": "traverse", "args": ["next"]},

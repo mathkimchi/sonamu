@@ -31,13 +31,14 @@ use sonamu_sttk::{
     session,
     standard_keybinds::{handle_standard_keybinds, standard_keybind_request},
     ui::{
-        self, INDENT, PAD, Rows, row_height,
+        self, INDENT, PAD, Rows,
+        file_tree::{self, Entry, push_entries},
+        row_height,
         tree_list::{TreeAction, TreeArea, TreeList, TreeRow},
     },
     wl_surface_applet::WlSurfaceApplet,
 };
 use sonamu_ui::{
-    color::Color,
     display_units::{DisplayContainerSize, ToPx},
     ui_element::{Style, UIElement, UITree},
     ui_event::{KeyModifiers, KeySymbol, MouseEvent, MouseEventKind, UIEvent},
@@ -51,11 +52,6 @@ use std::{
 
 /// Of the width, for the file list
 const LIST_SPLIT: f32 = 0.3;
-/// Directory names: the focused border's color, so they differ from files (`fg`) and the open one (`accent`)
-fn dir_text() -> Color {
-    settings::get().border.focused
-}
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Pane {
     Files,
@@ -94,13 +90,6 @@ const COMMANDS: [Signature; 3] = [
         doc: "show a file's document (opening it)",
     },
 ];
-
-/// A visible row of the file tree
-struct Entry {
-    path: PathBuf,
-    depth: usize,
-    is_dir: bool,
-}
 
 /// An embedded applet, shown next to the file list
 struct Document {
@@ -197,7 +186,7 @@ impl CreatableNodularApplet<PathBuf> for FileManagerApplet {
     }
 }
 impl FileManagerApplet {
-    /// Args: the root directory (default: the directory of the tree it is in, eg a group's).
+    /// Args: the root directory (default: the directory of the tree it is in, eg a group's), then a file to open.
     /// Restored with its documents as its saved inner tree's children (`save`).
     #[must_use]
     pub fn get_applet_spawner() -> AppletSpawner {
@@ -213,6 +202,7 @@ impl FileManagerApplet {
                 inner: SavedTree,
             ) -> Option<NodularAppletInitializer> {
                 let root = args.first().map(PathBuf::from);
+                let file = args.get(1).map(PathBuf::from);
                 let follows_directory = root.is_none();
                 // until its node answers
                 let root = root.or_else(|| std::env::current_dir().ok())?;
@@ -223,6 +213,9 @@ impl FileManagerApplet {
                     let mut file_manager = FileManagerApplet::new(root, hook);
                     file_manager.follows_directory = follows_directory;
                     file_manager.restore_documents(inner.children);
+                    if let Some(file) = file {
+                        file_manager.open(file);
+                    }
                     Box::new(file_manager)
                 }))
             }
@@ -259,28 +252,16 @@ impl FileManagerApplet {
         self.entries
             .iter()
             .map(|entry| {
-                let name = entry
-                    .path
-                    .file_name()
-                    .map_or_default(|name| name.to_string_lossy().into_owned());
-                let is_open = || {
-                    self.documents
-                        .iter()
-                        .any(|document| document.file.as_ref() == Some(&entry.path))
-                };
-                let (text, color, expander) = if entry.is_dir {
-                    (name, dir_text(), Some(!self.expanded.contains(&entry.path)))
-                } else if is_open() {
-                    // under directories' names
-                    (format!("  {name}"), self.palette.accent, None)
+                let is_open = self
+                    .documents
+                    .iter()
+                    .any(|document| document.file.as_ref() == Some(&entry.path));
+                let color = if is_open {
+                    self.palette.accent
                 } else {
-                    (format!("  {name}"), self.palette.fg, None)
+                    self.palette.fg
                 };
-                TreeRow {
-                    color: Some(color),
-                    expander,
-                    ..TreeRow::new(entry.path.clone(), entry.depth, text)
-                }
+                file_tree::row(entry, entry.path.clone(), 0, &self.expanded, color)
             })
             .collect()
     }
@@ -1106,6 +1087,19 @@ impl StandardApplet for FileManagerApplet {
     }
 
     /// The PDF viewer's window for a PDF becomes its document
+    /// A file manager opened with a file while focus is in this one (eg the project view's "Open in file manager"):
+    /// the file opens here instead
+    fn take_open(&mut self, open: OpenApplet) -> Result<(), OpenApplet> {
+        match open.args.get(1) {
+            Some(file) if open.applet == "file_manager" => {
+                self.open(PathBuf::from(file));
+                self.hook.damage_window();
+                Ok(())
+            }
+            _ => Err(open),
+        }
+    }
+
     fn take_wl_surface(&mut self, surface: NewWlSurface) -> Result<(), Box<NewWlSurface>> {
         let Some(index) = self
             .starting
@@ -1415,30 +1409,6 @@ fn kept_selection(old: Option<&Path>, entries: &[Entry]) -> Option<PathBuf> {
 }
 
 /// Directories first, then files, each sorted by name; hidden files are skipped
-fn push_entries(dir: &Path, depth: usize, expanded: &HashSet<PathBuf>, entries: &mut Vec<Entry>) {
-    let Ok(read_dir) = std::fs::read_dir(dir) else {
-        return;
-    };
-    let mut children: Vec<(bool, PathBuf)> = read_dir
-        .filter_map(Result::ok)
-        .filter(|child| !child.file_name().to_string_lossy().starts_with('.'))
-        .map(|child| (child.path().is_dir(), child.path()))
-        .collect();
-    children.sort_by(|(a_dir, a), (b_dir, b)| b_dir.cmp(a_dir).then_with(|| a.cmp(b)));
-
-    for (is_dir, path) in children {
-        let expand = is_dir && expanded.contains(&path);
-        entries.push(Entry {
-            path: path.clone(),
-            depth,
-            is_dir,
-        });
-        if expand {
-            push_entries(&path, depth + 1, expanded, entries);
-        }
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::{Entry, after_removal, kept_selection};

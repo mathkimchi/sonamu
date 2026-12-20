@@ -5,6 +5,7 @@
 use super::node_tree::{INACTIVE_MARK, without_icon};
 use crate::{
     icons,
+    ui::menu::MenuEvent,
     ui::{
         self, BTN_LEFT, BTN_RIGHT, INDENT, PAD, Rows, rect, row_height,
         tree_list::{self, DropZone, TreeArea, TreeList, TreeRow},
@@ -167,19 +168,7 @@ pub struct TreeviewPointer {
 pub(super) struct Menu<T> {
     /// Where its actions go
     pub target: T,
-    /// Where it was opened; it is moved to fit (`rect`)
-    position: [f32; 2],
-    items: Vec<MenuItem>,
-    hovered: Option<usize>,
-}
-
-/// What a mouse event did to an open menu (`Menu::handle_mouse`)
-pub(super) enum MenuEvent {
-    Stay {
-        damaged: bool,
-    },
-    /// It closes, with the item chosen if any
-    Close(Option<MenuItem>),
+    pub list: ui::menu::Menu<MenuItem>,
 }
 
 /// The items of a node's menu; `view_root` adds "Set as view root"
@@ -209,87 +198,21 @@ impl<T> Menu<T> {
     pub(super) const fn new(target: T, items: Vec<MenuItem>, position: [f32; 2]) -> Self {
         Self {
             target,
-            position,
-            items,
-            hovered: None,
+            list: ui::menu::Menu::new(items, position),
         }
     }
 
     /// `event` is relative to where it is drawn, at `size`; `None` if the event isn't the menu's
-    pub(super) fn handle_mouse(&mut self, event: &MouseEvent, size: [f32; 2]) -> Option<MenuEvent> {
-        let item = self.item_at(event.position, size);
-        Some(match event.kind {
-            MouseEventKind::Motion => MenuEvent::Stay {
-                damaged: std::mem::replace(&mut self.hovered, item) != item,
-            },
-            MouseEventKind::Button {
-                button: BTN_LEFT,
-                pressed: true,
-            } => match item.map(|index| self.items[index]) {
-                Some(MenuItem::New { sibling }) => {
-                    self.items = new_items(sibling);
-                    self.hovered = None;
-                    MenuEvent::Stay { damaged: true }
-                }
-                // a click elsewhere closes it
-                item => MenuEvent::Close(item),
-            },
-            MouseEventKind::Button {
-                button: BTN_LEFT,
-                pressed: false,
-            } => MenuEvent::Stay { damaged: false },
-            MouseEventKind::Button { pressed: true, .. } => MenuEvent::Close(None),
-            MouseEventKind::Button { .. } | MouseEventKind::Scroll { .. } => return None,
-        })
-    }
-
-    /// `[x, y, width, height]` in a treeview of this size, moved left and up to fit
-    fn rect(&self, [width, height]: [f32; 2]) -> [f32; 4] {
-        let menu_width = (font_size() * 12.0).min(width);
-        let menu_height = self.items.len() as f32 * row_height();
-        let [x, y] = self.position;
-        [
-            x.min(width - menu_width).max(0.0),
-            y.min(height - menu_height).max(0.0),
-            menu_width,
-            menu_height,
-        ]
-    }
-
-    fn item_at(&self, [x, y]: [f64; 2], size: [f32; 2]) -> Option<usize> {
-        let [left, top, width, height] = self.rect(size).map(f64::from);
-        ((left..left + width).contains(&x) && (top..top + height).contains(&y))
-            .then(|| Rows::new(0.0).row_at(y - top))
-            .flatten()
+    pub(super) fn handle_mouse(
+        &mut self,
+        event: &MouseEvent,
+        size: [f32; 2],
+    ) -> Option<MenuEvent<MenuItem>> {
+        self.list.handle_mouse(event, size)
     }
 
     pub(super) fn render(&self, size: [f32; 2]) -> UITree {
-        let [x, y, width, height] = self.rect(size);
-        let text = with_opacity(settings::get().palette.fg);
-        let rows = Rows::new(0.0);
-        let items = self
-            .items
-            .iter()
-            .enumerate()
-            .map(|(index, item)| {
-                let background = (self.hovered == Some(index))
-                    .then_some(ui::raised_bg(&settings::get().palette));
-                let label = rows.text(ui::text(item.label(), text), ui::POPUP_PAD, width);
-                rows.row(index, width, background, vec![label])
-                    .with_pointer()
-            })
-            .collect();
-        UITree::new_styled(
-            UIElement::Backgrounded(ui::popup_bg(&settings::get().palette)),
-            Style::absolute([x, y], [width, height]),
-            vec![ui::frame(
-                ui::guide(&settings::get().palette),
-                0.0,
-                1.0,
-                Style::full_size(),
-                items,
-            )],
-        )
+        self.list.render(size)
     }
 }
 
@@ -303,9 +226,16 @@ pub(super) enum MenuItem {
     /// Shows the tree the row is in
     ViewRoot,
 }
-impl MenuItem {
-    fn label(self) -> String {
-        match self {
+impl ui::menu::MenuItem for MenuItem {
+    fn submenu(&self) -> Option<Vec<Self>> {
+        match *self {
+            Self::New { sibling } => Some(new_items(sibling)),
+            _ => None,
+        }
+    }
+
+    fn label(&self) -> String {
+        match *self {
             Self::New { sibling: false } => "New child ›",
             Self::New { sibling: true } => "New sibling below ›",
             Self::Action(NodeAction::Close) => "Close",
@@ -967,7 +897,7 @@ mod tests {
         );
         let menu = pointer.menu.as_ref().expect("a menu");
         assert_eq!(menu.target, general);
-        assert_eq!(menu.items.len(), NEW_APPLETS.len());
+        assert_eq!(menu.list.items.len(), NEW_APPLETS.len());
     }
 
     /// More rows than fit: the `+` row is pinned at the bottom, still adding, however far the rows are scrolled
@@ -1045,7 +975,7 @@ mod tests {
         pointer.handle_mouse(&mouse(on(1.0), right), true, &rows, &general, size);
         let menu = pointer.menu.take().expect("a menu");
         assert_eq!(menu.target, rows[1].path);
-        assert_eq!(menu.items.len(), node_items(true, true).len());
+        assert_eq!(menu.list.items.len(), node_items(true, true).len());
         pointer.handle_mouse(&mouse(on(0.0), right), true, &rows, &general, size);
         assert_eq!(pointer.menu.expect("a menu").target, general);
     }

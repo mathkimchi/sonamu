@@ -220,6 +220,10 @@ pub const KEYBIND_COMMANDS: &[CommandSpec] = &[
         args: ArgKind::None,
     },
     CommandSpec {
+        name: "project_view",
+        args: ArgKind::None,
+    },
+    CommandSpec {
         name: "wrap_group",
         args: ArgKind::None,
     },

@@ -184,6 +184,11 @@ pub fn is_alive(uid: NodeUid) -> bool {
     worlds().contains_key(&uid)
 }
 
+/// Every node registered in some world
+pub fn registered() -> Vec<NodeUid> {
+    worlds().keys().copied().collect()
+}
+
 pub fn unregister(uid: NodeUid) {
     worlds().remove(&uid);
 }
@@ -294,6 +299,10 @@ pub const INNER_FOCUS: &str = "__inner_focus";
 
 /// Applet command answered by applets holding a world (eg groups): their inner root
 pub const INNER_ROOT: &str = "__inner_root";
+
+/// Applet command answered by groups: focuses their overview, starting to set their directory (the project view's
+/// "no directory — click to set")
+pub const SET_DIRECTORY: &str = "__set_directory";
 
 /// The root of the world inside the node's applet (eg a group's), or nil if it has none
 pub fn inner(uid: NodeUid, cancelled: &dyn Fn() -> bool) -> CommandResult {

@@ -285,7 +285,7 @@ fn restore_program(running: &SavedRunning) -> Option<RestoreProgram> {
 
 /// The terminal's command line, running the program (with the setting's args, if it has them),
 /// then its shell once it exits
-fn running_in_terminal(mut argv: Vec<String>, running: &SavedRunning) -> Vec<String> {
+fn running_in_terminal(argv: Vec<String>, running: &SavedRunning) -> Vec<String> {
     // saved before restored terminals' wrappers were left out of their command line
     let saved = &running.argv[..wrapper_start(&running.argv).unwrap_or(running.argv.len())];
     let Some((program, args)) = saved.split_first() else {
@@ -295,22 +295,35 @@ fn running_in_terminal(mut argv: Vec<String>, running: &SavedRunning) -> Vec<Str
         Some(RestoreProgram::WithArgs { args, .. }) => args,
         _ => args.to_vec(),
     };
-    // foot and kitty take the command as their last args, most others after `-e`
-    if !argv
-        .first()
-        .is_some_and(|terminal| matches!(base_name(terminal).as_str(), "foot" | "kitty"))
-    {
-        argv.push("-e".to_string());
-    }
     let shell = running.shell.as_deref().map_or_else(
         || std::env::var("SHELL").unwrap_or_else(|_| "sh".to_string()),
         program_name,
     );
-    argv.extend(["sh", "-c", WRAPPER].map(String::from));
-    argv.push(shell);
-    argv.push(program_name(program));
-    argv.extend(args);
-    argv
+    in_terminal(
+        argv,
+        &shell,
+        std::iter::once(program_name(program)).chain(args),
+    )
+}
+
+/// The terminal's command line (`terminal`, eg `["foot"]`) running `program` (its name and args), then `shell` once
+/// it exits
+pub fn in_terminal(
+    mut terminal: Vec<String>,
+    shell: &str,
+    program: impl IntoIterator<Item = String>,
+) -> Vec<String> {
+    // foot and kitty take the command as their last args, most others after `-e`
+    if !terminal
+        .first()
+        .is_some_and(|terminal| matches!(base_name(terminal).as_str(), "foot" | "kitty"))
+    {
+        terminal.push("-e".to_string());
+    }
+    terminal.extend(["sh", "-c", WRAPPER].map(String::from));
+    terminal.push(shell.to_string());
+    terminal.extend(program);
+    terminal
 }
 
 /// A Nix store path by its name, since the store path may be gone (eg garbage collected after an update)

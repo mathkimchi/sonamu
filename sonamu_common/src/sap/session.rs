@@ -42,6 +42,8 @@ impl Session {
 pub enum SideView {
     Tree,
     History,
+    /// The project focus is in (#190)
+    Project,
 }
 
 fn path_or_root<'de, D: Deserializer<'de>>(deserializer: D) -> Result<WorldTreePath, D::Error> {

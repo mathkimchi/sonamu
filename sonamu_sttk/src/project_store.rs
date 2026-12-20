@@ -176,6 +176,14 @@ pub struct ProjectMeta {
     pub color: Option<sonamu_ui::color::Color>,
 }
 
+/// `<id>/view.json`: how the project view (#190) shows the project
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct ViewState {
+    /// Its folded sections
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub collapsed: Vec<sonamu_common::settings::ProjectViewSection>,
+}
+
 /// The projects folder (`projects_path`): `tree.json`, then `<id>/project.json` and `<id>/workspace.json` (its
 /// `SavedTree`). Writes are atomic; unparsable files are moved aside (`.json.bad`).
 pub struct ProjectStore {
@@ -225,6 +233,15 @@ impl ProjectStore {
 
     pub fn save_meta(&self, id: ProjectId, meta: &ProjectMeta) -> io::Result<()> {
         write_json(&self.folder(id).join("project.json"), meta)
+    }
+
+    /// Its project view's state (#190), apart from `project.json`, which its work space rewrites
+    pub fn load_view(&self, id: ProjectId) -> ViewState {
+        load_json(&self.folder(id).join("view.json")).unwrap_or_default()
+    }
+
+    pub fn save_view(&self, id: ProjectId, view: &ViewState) -> io::Result<()> {
+        write_json(&self.folder(id).join("view.json"), view)
     }
 
     pub fn load_workspace(&self, id: ProjectId) -> Option<SavedTree> {

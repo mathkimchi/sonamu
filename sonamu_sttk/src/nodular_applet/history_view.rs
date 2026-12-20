@@ -58,10 +58,8 @@ pub struct HistoryPointer {
     scrolled: ui::ScrollSteps,
     /// Clear was clicked once
     confirm: bool,
-    /// The view has the keyboard (the root's `HISTORY_KEYS`)
+    /// The view has the keyboard (the root's `SIDE_VIEW_KEYS`)
     pub keys: bool,
-    /// Raw keycodes whose presses it took, so their releases are too
-    pub taken: Vec<u32>,
     /// The entry Up/Down selected (its row among the entries), shown while `keys`
     selected: usize,
     /// `selected` moved: the next draw scrolls to it

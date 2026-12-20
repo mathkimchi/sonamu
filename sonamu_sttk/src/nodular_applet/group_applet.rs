@@ -276,7 +276,7 @@ impl Default for SubProjects {
 
 /// A sub-project list's row
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum SubRow {
+pub(super) enum SubRow {
     /// Makes a sub-project and opens it
     New,
     Project(ProjectId),
@@ -293,7 +293,7 @@ fn sub_projects_shown(expanded: bool, choosing: bool, count: usize, height: u32)
 
 /// `project`'s sub-projects, all of its subtree (its children at the top) after the row making one, each with its
 /// icon in its color; those under a `collapsed` one hidden
-fn sub_project_rows(
+pub(super) fn sub_project_rows(
     project: &ProjectTree,
     metas: &HashMap<ProjectId, ProjectMeta>,
     collapsed: &HashSet<ProjectId>,
@@ -1926,6 +1926,13 @@ impl StandardApplet for GroupApplet {
             }
             // for `n:inner()`
             command::INNER_ROOT => Ok(Value::Node(self.holder.tree.uid(self.holder.tree.root()))),
+            command::SET_DIRECTORY => {
+                let root = self.holder.tree.root();
+                self.holder.tree.focus(root, true);
+                self.start_setting_directory();
+                self.hook.damage_window();
+                Ok(Value::Nil)
+            }
             _ => Err(command::unknown(name)),
         }
     }

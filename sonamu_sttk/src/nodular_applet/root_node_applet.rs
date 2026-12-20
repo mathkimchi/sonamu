@@ -12,6 +12,8 @@ use crate::{
         project_host,
         project_link::{self, WorldParent},
         project_manager::{self, ProjectManagerApplet},
+        project_view::{ProjectAction, ProjectPointer, ProjectResponse},
+        project_watch,
         swipe::{Settle, Strip, Swipe},
         traversal::{self, Traversal},
         treeview::{
@@ -19,9 +21,10 @@ use crate::{
             treeview_rows,
         },
     },
+    opener,
     project_store::{ProjectId, ProjectStore},
     session,
-    standard_keybinds::standard_keybind,
+    standard_keybinds::{self, standard_keybind},
     ui,
 };
 use calloop::{
@@ -88,6 +91,10 @@ pub struct RootNodeApplet {
     treeview_pointer: TreeviewPointer,
     /// Mouse state over the history view, shared by the screens (it acts on the active one)
     history_pointer: HistoryPointer,
+    /// The project view's state (#190), shared like the history's
+    project_pointer: ProjectPointer,
+    /// Raw keycodes whose presses the side view took, so their releases are too
+    side_taken: Vec<u32>,
     /// The last treeview drop and the node it was on.
     /// A drop can come before its drag's pluck finishes, which can shift the paths.
     last_drop: Option<(WorldTreePath, NodeId)>,
@@ -275,7 +282,7 @@ impl RootNodeApplet {
             .min(max_buffer_scroll(lines.len(), last));
     }
 
-    /// Where the treeview and the history are drawn on the active screen (`side_areas`)
+    /// Where the treeview and the pinned view are drawn on the active screen (`side_areas`)
     fn side_areas(&self, settings: &Settings) -> SideAreas {
         side_areas(settings, self.latest_size, self.pinned, self.treeview_shown)
     }
@@ -295,6 +302,7 @@ impl RootNodeApplet {
     /// Shows the treeview if pinned or Alt is held after an Alt+traversal key, else hides it, resizing the applets if their area changed
     /// (also when the treeview settings or pinning did)
     fn update_treeview_visibility(&mut self) {
+        self.update_project_view();
         let settings = settings::get();
         let revision = history::revision();
         if revision != self.history_revision {
@@ -309,9 +317,9 @@ impl RootNodeApplet {
             self.treeview_shown = shown;
             self.surface.damage();
         }
-        // the temporary tree took the column: the history is hidden, so it gives the keys back
-        if self.history_pointer.keys && self.side_areas(&settings).history.is_none() {
-            self.set_history_keys(false);
+        // the temporary tree took the column: the pinned view is hidden, so it gives the keys back
+        if self.side_keys() && self.side_areas(&settings).view.is_none() {
+            self.set_side_keys(false);
         }
         // the buffer line's room may have changed with the settings
         let size = self
@@ -335,6 +343,19 @@ impl RootNodeApplet {
         self.resize_inactive_screens();
     }
 
+    /// The project view shows the project the active screen's focus is in (`None` while it isn't pinned)
+    fn update_project_view(&mut self) {
+        let project = (self.pinned == Some(SideView::Project)).then(|| {
+            let tree = &self.holder.tree;
+            let uids = tree.screen_focus_uids(tree.active_screen());
+            uids.first()
+                .map_or(ProjectId::ROOT, |&uid| project_link::project_of(uid))
+        });
+        if self.project_pointer.show(project) {
+            self.surface.damage();
+        }
+    }
+
     /// Publishes the window (every screen) if damaged and the runner read the last one
     fn flush_surface(&mut self) {
         let settings = settings::get();
@@ -348,6 +369,7 @@ impl RootNodeApplet {
             holder,
             treeview_pointer,
             history_pointer,
+            project_pointer,
             view_path,
             screens,
             repl,
@@ -378,8 +400,17 @@ impl RootNodeApplet {
                         Style::absolute([left, 0.0], [width, size.height as f32]),
                         vec![holder.tree.get_screen_window(index)],
                     )];
-                    if let Some(area) = areas.history {
-                        content.push(Self::get_history(&area, history_pointer));
+                    if let Some(area) = areas.view {
+                        content.push(match pinned {
+                            Some(SideView::Project) => {
+                                get_side(&area, project_pointer.keys, |size| {
+                                    project_pointer.view(&settings, size)
+                                })
+                            }
+                            _ => get_side(&area, history_pointer.keys, |size| {
+                                history_pointer.view(&settings, size)
+                            }),
+                        });
                     }
                     if let Some(area) = areas.tree {
                         content.push(Self::get_treeview(
@@ -721,6 +752,8 @@ impl RootNodeApplet {
             })
         };
 
+        let watcher = watch_projects(event_loop);
+
         let mut root = Self {
             holder: NodeHolder::new(tree, send, false, applet_spawners),
             surface: StatePublisher::new(surface),
@@ -729,6 +762,8 @@ impl RootNodeApplet {
             latest_size: DisplayContainerSize::new(800, 600),
             treeview_pointer: TreeviewPointer::default(),
             history_pointer: HistoryPointer::default(),
+            project_pointer: ProjectPointer::new(watcher),
+            side_taken: Vec::new(),
             last_drop: None,
             // the root node starts focused
             treeview_shown: true,
@@ -825,6 +860,7 @@ impl RootNodeApplet {
                     .handle()
                     .insert_source(settings_rx, |event, &mut (), root: &mut RootNodeApplet| {
                         if let calloop::channel::Event::Msg(()) = event {
+                            root.project_pointer.settings_changed();
                             root.surface.damage();
                         }
                     })
@@ -936,7 +972,12 @@ impl RootNodeApplet {
             RootKeybind::History => {
                 let unpin = self.pinned == Some(SideView::History) && self.history_pointer.keys;
                 self.pin((!unpin).then_some(SideView::History));
-                self.set_history_keys(!unpin);
+                self.set_side_keys(!unpin);
+            }
+            // keys stay where they are
+            RootKeybind::ProjectView => {
+                let pinned = self.pinned == Some(SideView::Project);
+                self.pin((!pinned).then_some(SideView::Project));
             }
         }
     }
@@ -1047,7 +1088,7 @@ impl RootNodeApplet {
             self.alt_traversal = modifiers.alt;
             self.traverse(traversal);
         } else {
-            return self.take_history_key(key);
+            return self.take_side_key(key);
         }
         self.damage_if_tree_changed();
         true
@@ -1154,23 +1195,12 @@ impl RootNodeApplet {
         if let Some(action) = response.action {
             self.apply_treeview_action(action);
         }
-        let history = history_mouse(
-            &settings,
-            areas.history,
-            &mut self.history_pointer,
-            &mouse_event,
-        );
-        if history.damaged {
-            self.surface.damage();
-        }
-        if let Some(action) = history.action {
-            self.apply_history_action(action);
-        }
-        // a click gives the history the keys, or takes them away
+        let side = self.side_mouse(areas.view, &mouse_event);
+        // a click gives the pinned view the keys, or takes them away
         if let MouseEventKind::Button { pressed: true, .. } = mouse_event.kind {
-            self.set_history_keys(history.consumed);
+            self.set_side_keys(side);
         }
-        if response.consumed || history.consumed {
+        if response.consumed || side {
             return;
         }
 
@@ -1209,16 +1239,8 @@ impl RootNodeApplet {
             self.surface.damage();
         }
         // its actions come from presses, which activate the screen first
-        let history = history_mouse(
-            &settings,
-            areas.history,
-            &mut self.history_pointer,
-            &mouse_event,
-        );
-        if history.damaged {
-            self.surface.damage();
-        }
-        if response.consumed || history.consumed {
+        let side = self.side_mouse(areas.view, &mouse_event);
+        if response.consumed || side {
             return;
         }
         mouse_event.position[0] -= f64::from(applet_area(&settings, size, self.pinned)[0]);
@@ -1299,22 +1321,118 @@ impl RootNodeApplet {
         if response.damaged {
             self.surface.damage();
         }
-        if history_mouse(&settings, None, &mut self.history_pointer, &outside).damaged {
+        self.side_mouse(None, &outside);
+    }
+
+    /// The pinned view's (history, project) take on a pointer event in the screen's coords (`area`: where it is, if
+    /// shown); whether it used it
+    fn side_mouse(
+        &mut self,
+        area: Option<([u32; 4], TreeviewPlace)>,
+        mouse_event: &MouseEvent,
+    ) -> bool {
+        let (event, inside, size) = side_local(&settings::get(), area, mouse_event);
+        let (consumed, damaged) = if self.pinned == Some(SideView::Project) {
+            let ProjectResponse {
+                action,
+                consumed,
+                damaged,
+            } = self.project_pointer.handle_mouse(&event, inside, size);
+            if let Some(action) = action {
+                self.apply_project_action(action);
+            }
+            (consumed, damaged)
+        } else {
+            let HistoryResponse {
+                action,
+                consumed,
+                damaged,
+            } = self.history_pointer.handle_mouse(&event, inside, size);
+            if let Some(action) = action {
+                self.apply_history_action(action);
+            }
+            (consumed, damaged)
+        };
+        if damaged {
+            self.surface.damage();
+        }
+        consumed
+    }
+
+    /// What the project view asked for
+    fn apply_project_action(&mut self, action: ProjectAction) {
+        let directory = self.project_pointer.directory().map(PathBuf::from);
+        let run = |root: &mut Self, opener: opener::Opener| {
+            if let Err(err) =
+                opener::run(opener, directory.as_deref(), |open| root.holder.open(open))
+            {
+                log::warn!("{err}");
+            }
+        };
+        match action {
+            ProjectAction::OpenFile(file) => match opener::resolve(&file) {
+                Some(opener) => run(self, opener),
+                None => log::warn!("Nothing opens {}", file.display()),
+            },
+            ProjectAction::OpenInFileManager(file) => {
+                let root = directory
+                    .clone()
+                    .or_else(|| file.parent().map(PathBuf::from));
+                let args = root.into_iter().chain([file]);
+                self.holder.open(OpenApplet {
+                    applet: "file_manager".to_string(),
+                    args: args
+                        .map(|path| path.to_string_lossy().into_owned())
+                        .collect(),
+                });
+            }
+            ProjectAction::OpenProject(id) => self.holder.open(OpenApplet {
+                applet: project_link::SPAWNER.to_string(),
+                args: vec![id.to_string()],
+            }),
+            ProjectAction::Claude(resume) => {
+                let mut claude = vec!["claude".to_string()];
+                claude.extend(
+                    resume
+                        .into_iter()
+                        .flat_map(|id| ["--resume".to_string(), id]),
+                );
+                let shell = std::env::var("SHELL").unwrap_or_else(|_| "sh".to_string());
+                let argv =
+                    session::in_terminal(vec![standard_keybinds::terminal()], &shell, claude);
+                run(self, opener::Opener::Command(argv));
+            }
+            ProjectAction::FocusProcess(pid) => {
+                std::thread::spawn(move || focus_process(pid));
+            }
+            ProjectAction::SetDirectory(project) => {
+                let root = self.holder.tree.uid(self.holder.tree.root());
+                std::thread::spawn(move || set_project_directory(project, root));
+            }
+        }
+        self.damage_if_tree_changed();
+    }
+
+    /// Whether the pinned view (history, project) has the keyboard
+    fn side_keys(&self) -> bool {
+        self.history_pointer.keys || self.project_pointer.keys
+    }
+
+    /// Gives the pinned view (history, project) the keyboard, or takes it away
+    fn set_side_keys(&mut self, on: bool) {
+        let history = on && self.pinned == Some(SideView::History);
+        let project = on && self.pinned == Some(SideView::Project);
+        let history_changed = std::mem::replace(&mut self.history_pointer.keys, history) != history;
+        let project_changed = std::mem::replace(&mut self.project_pointer.keys, project) != project;
+        if history_changed || project_changed {
+            sonamu_common::SIDE_VIEW_KEYS.store(history || project, Ordering::Relaxed);
             self.surface.damage();
         }
     }
 
-    /// Gives the history view the keyboard, or takes it away
-    fn set_history_keys(&mut self, on: bool) {
-        if std::mem::replace(&mut self.history_pointer.keys, on) != on {
-            sonamu_common::HISTORY_KEYS.store(on, Ordering::Relaxed);
-            self.surface.damage();
-        }
-    }
-
-    /// Whether the history view took the key: every press while it has the keyboard, and the release of each
-    /// press it took, so nothing else sees half a key (other releases go on as usual)
-    fn take_history_key(&mut self, key: &UIEvent) -> bool {
+    /// Whether the pinned view took the key: every press while it has the keyboard, and the release of each press
+    /// it took, so nothing else sees half a key (other releases go on as usual)
+    fn take_side_key(&mut self, key: &UIEvent) -> bool {
         let &UIEvent::Key {
             symbol,
             modifiers,
@@ -1326,30 +1444,40 @@ impl RootNodeApplet {
         };
         if !pressed {
             return self
-                .history_pointer
-                .taken
+                .side_taken
                 .iter()
                 .position(|&taken| taken == raw_keycode)
-                .map(|index| self.history_pointer.taken.swap_remove(index))
+                .map(|index| self.side_taken.swap_remove(index))
                 .is_some();
         }
-        if !self.history_pointer.keys {
+        if !self.side_keys() {
             return false;
         }
-        if !self.history_pointer.taken.contains(&raw_keycode) {
-            self.history_pointer.taken.push(raw_keycode);
+        if !self.side_taken.contains(&raw_keycode) {
+            self.side_taken.push(raw_keycode);
         }
         if modifiers == KeyModifiers::NONE {
-            self.history_key(symbol, raw_keycode);
+            self.side_key(symbol, raw_keycode);
         }
         true
     }
 
-    /// A key while the history view has the keyboard: Up/Down select, Enter restores, Delete removes, Esc gives it
-    /// back
-    fn history_key(&mut self, symbol: Option<KeySymbol>, raw_keycode: u32) {
+    /// A key while the pinned view has the keyboard: Esc gives it back; the history: Up/Down select, Enter
+    /// restores, Delete removes; the project view: its list's
+    fn side_key(&mut self, symbol: Option<KeySymbol>, raw_keycode: u32) {
         if matches!(symbol, Some(KeySymbol::Escape)) {
-            self.set_history_keys(false);
+            self.set_side_keys(false);
+            return;
+        }
+        if self.project_pointer.keys {
+            let (action, damaged) =
+                symbol.map_or((None, false), |symbol| self.project_pointer.key(symbol));
+            if damaged {
+                self.surface.damage();
+            }
+            if let Some(action) = action {
+                self.apply_project_action(action);
+            }
             return;
         }
         let action = self.history_pointer.key(symbol, raw_keycode == KEY_DELETE);
@@ -1361,10 +1489,9 @@ impl RootNodeApplet {
 
     /// Pins the view in the side column, or unpins (the status bar's arrow, Super+H)
     fn pin(&mut self, view: Option<SideView>) {
+        let keep_keys = self.side_keys() && view == self.pinned;
         self.pinned = view;
-        if view != Some(SideView::History) {
-            self.set_history_keys(false);
-        }
+        self.set_side_keys(keep_keys);
         self.surface.damage();
         self.update_treeview_visibility();
     }
@@ -1688,34 +1815,6 @@ impl RootNodeApplet {
         }
     }
 
-    /// The history view at `area`, framed like the treeview
-    fn get_history(
-        &(area, place): &([u32; 4], TreeviewPlace),
-        pointer: &mut HistoryPointer,
-    ) -> UITree {
-        let settings = settings::get();
-        let ([x, y, width, height], border) = history_frame(&settings, area, place);
-        let inner = [width, height].map(|length| length.saturating_sub(2 * border) as f32);
-        let framed = treeview_frame(&settings, area, place).1 > 0;
-        ui::frame(
-            if pointer.keys {
-                settings.border.focused
-            } else if framed {
-                settings.border.treeview
-            } else {
-                ui::panel_bg(&settings.palette)
-            },
-            if framed || pointer.keys {
-                settings.radius
-            } else {
-                0.0
-            },
-            border as f32,
-            Style::absolute([x as f32, y as f32], [width as f32, height as f32]),
-            vec![pointer.view(&settings, inner)],
-        )
-    }
-
     /// The treeview at `area` with its pin button, framed like a pane with `always_frame` (a floating one always is)
     fn get_treeview(
         tree: &NodeTree,
@@ -1744,18 +1843,104 @@ impl RootNodeApplet {
     }
 }
 
+/// The pinned view (history, project) at `area`, framed like the treeview, drawn by `view` into its inner size;
+/// `keys`: it has the keyboard
+fn get_side(
+    &(area, place): &([u32; 4], TreeviewPlace),
+    keys: bool,
+    view: impl FnOnce([f32; 2]) -> UITree,
+) -> UITree {
+    let settings = settings::get();
+    let ([x, y, width, height], border) = history_frame(&settings, area, place);
+    let inner = [width, height].map(|length| length.saturating_sub(2 * border) as f32);
+    let framed = treeview_frame(&settings, area, place).1 > 0;
+    ui::frame(
+        if keys {
+            settings.border.focused
+        } else if framed {
+            settings.border.treeview
+        } else {
+            ui::panel_bg(&settings.palette)
+        },
+        if framed || keys { settings.radius } else { 0.0 },
+        border as f32,
+        Style::absolute([x as f32, y as f32], [width as f32, height as f32]),
+        vec![view(inner)],
+    )
+}
+
+/// Focuses the wl tile the process runs in (eg `claude` in a terminal): the one whose client is it or an ancestor
+fn focus_process(pid: u32) {
+    let ancestors = process_ancestors(pid);
+    let no = || false;
+    for uid in command::registered() {
+        let is_tile = matches!(command::call(Some(uid), "type", Vec::new(), &no), Ok(Value::String(kind)) if kind == "wl_surface");
+        if !is_tile {
+            continue;
+        }
+        if let Ok(Value::Number(client)) = command::call(Some(uid), "pid", Vec::new(), &no)
+            && ancestors
+                .iter()
+                .any(|&pid| (f64::from(pid) - client).abs() < 0.5)
+        {
+            let _ = command::call(Some(uid), "focus", Vec::new(), &no);
+            return;
+        }
+    }
+    log::warn!("No tile runs process {pid}");
+}
+
+/// The process and its parents, up to init (`/proc/<pid>/stat`)
+fn process_ancestors(mut pid: u32) -> Vec<u32> {
+    let mut ancestors = Vec::new();
+    while pid > 1 && !ancestors.contains(&pid) {
+        ancestors.push(pid);
+        let Ok(stat) = std::fs::read_to_string(format!("/proc/{pid}/stat")) else {
+            break;
+        };
+        // after the name, which may hold spaces and parentheses: the state, then the parent
+        let parent = stat
+            .rsplit_once(')')
+            .and_then(|(_, rest)| rest.split_whitespace().nth(1))
+            .and_then(|parent| parent.parse().ok());
+        let Some(parent) = parent else {
+            break;
+        };
+        pid = parent;
+    }
+    ancestors
+}
+
+/// Focuses the project's overview (its open link's, or the root's group for the root project) and starts setting
+/// its directory there
+fn set_project_directory(project: ProjectId, root: NodeUid) {
+    let link = if project == ProjectId::ROOT {
+        Some(root)
+    } else {
+        project_link::open_link(project)
+    };
+    let Some(link) = link else {
+        return;
+    };
+    let no = || false;
+    let _ = command::call(Some(link), "focus", Vec::new(), &no);
+    if let Err(err) = command::call(Some(link), command::SET_DIRECTORY, Vec::new(), &no) {
+        log::warn!("Couldn't set the project's directory: {err}");
+    }
+}
+
 /// The side view pinned at start: the saved one, else (a clean session) the tree
 fn initial_pin(saved: Option<&Session>) -> Option<SideView> {
     saved.map_or(Some(SideView::Tree), Session::pinned)
 }
 
-/// The history view's take on a pointer event in the screen's coords (`area`: where it is, if shown)
-fn history_mouse(
+/// A pointer event in the screen's coords as the pinned view (history, project) at `area` (if shown) gets it: in its
+/// coords, whether it's over it, and its inner size
+fn side_local(
     settings: &Settings,
     area: Option<([u32; 4], TreeviewPlace)>,
-    pointer: &mut HistoryPointer,
     mouse_event: &MouseEvent,
-) -> HistoryResponse {
+) -> (MouseEvent, bool, [f32; 2]) {
     let ([x, y, width, height], border) = area.map_or(([0; 4], 0), |(area, place)| {
         history_frame(settings, area, place)
     });
@@ -1769,18 +1954,15 @@ fn history_mouse(
         pointer_x - x - f64::from(border),
         pointer_y - y - f64::from(border),
     ];
-    pointer.handle_mouse(
-        &event,
-        inside,
-        [width, height].map(|length| (length - f64::from(2 * border)).max(0.0) as f32),
-    )
+    let size = [width, height].map(|length| (length - f64::from(2 * border)).max(0.0) as f32);
+    (event, inside, size)
 }
 
-/// Where the treeview and the history are drawn (`[x, y, width, height]`, frame included, and how); `None`
-/// while hidden
+/// Where the treeview and the pinned view (history, project) are drawn (`[x, y, width, height]`, frame included,
+/// and how); `None` while hidden
 struct SideAreas {
     tree: Option<([u32; 4], TreeviewPlace)>,
-    history: Option<([u32; 4], TreeviewPlace)>,
+    view: Option<([u32; 4], TreeviewPlace)>,
 }
 
 /// The pinned column on a screen of `size` (`[x, y, width, height]`, frame included) and its side
@@ -1814,10 +1996,10 @@ fn side_areas(
             (floating_area(settings, size), TreeviewPlace::Floating)
         }
     });
-    let history = (pinned == Some(SideView::History)
+    let view = (matches!(pinned, Some(SideView::History | SideView::Project))
         && !matches!(tree, Some((_, TreeviewPlace::Column(_)))))
     .then_some(column);
-    SideAreas { tree, history }
+    SideAreas { tree, view }
 }
 
 /// The floating treeview's area, per `treeview.floating`
@@ -1923,6 +2105,22 @@ fn notice(settings: &Settings, text: &str, size: DisplayContainerSize) -> UITree
             )],
         )],
     )
+}
+
+/// Starts what the project view reads on its thread, its findings going to the root
+fn watch_projects(
+    event_loop: &LoopHandle<'static, RootNodeApplet>,
+) -> std::sync::mpsc::Sender<project_watch::ToWatcher> {
+    let (watched_send, watched) = calloop::channel::channel();
+    event_loop
+        .insert_source(watched, |event, &mut (), root: &mut RootNodeApplet| {
+            if let calloop::channel::Event::Msg(message) = event {
+                root.project_pointer.watched(message);
+                root.surface.damage();
+            }
+        })
+        .unwrap();
+    project_watch::start(move |message| watched_send.send(message).is_ok())
 }
 
 /// Redraws the root when an app icon loads (its treeview's)
@@ -2098,6 +2296,8 @@ enum RootKeybind {
     RestoreClosed,
     /// Toggles the history as the pinned side view (#162)
     History,
+    /// Toggles the project view as the pinned side view, keys staying where they are (#190)
+    ProjectView,
     /// The project manager at the top level, like the treeview's `+`
     ProjectsTop,
     /// Like a 3 finger swipe, by one row
@@ -2107,7 +2307,7 @@ enum RootKeybind {
     },
 }
 impl RootKeybind {
-    /// From the keybinds (setting `keybinds`): `help`, `view_root`, `view_parent`, `restore_closed`, `history`, `projects_top`, `swipe` and a
+    /// From the keybinds (setting `keybinds`): `help`, `view_root`, `view_parent`, `restore_closed`, `history`, `project_view`, `projects_top`, `swipe` and a
     /// direction
     fn of(ui_event: &UIEvent) -> Option<Self> {
         let &UIEvent::Key { modifiers, .. } = ui_event else {
@@ -2120,6 +2320,7 @@ impl RootKeybind {
             "view_parent" => Self::ViewParent,
             "restore_closed" => Self::RestoreClosed,
             "history" => Self::History,
+            "project_view" => Self::ProjectView,
             "projects_top" => Self::ProjectsTop,
             "swipe" => {
                 let (vertical, forward) = match args.first()?.as_str()? {
@@ -2160,7 +2361,7 @@ fn buffer_mode_key(ui_event: &UIEvent) -> Option<BufferModeKey> {
 pub fn is_keybind(ui_event: &UIEvent) -> bool {
     sonamu_common::capturing()
         || sonamu_common::BUFFER_MODE.load(Ordering::Relaxed)
-        || sonamu_common::HISTORY_KEYS.load(Ordering::Relaxed)
+        || sonamu_common::SIDE_VIEW_KEYS.load(Ordering::Relaxed)
         || buffer_mode_key(ui_event).is_some()
         || RootKeybind::of(ui_event).is_some()
         || standard_keybind(ui_event).is_some()
@@ -3766,7 +3967,7 @@ mod tests {
         let areas = side_areas(&settings, size, pinned, false);
         assert_eq!(areas.tree, None);
         assert_eq!(
-            areas.history,
+            areas.view,
             Some((column, TreeviewPlace::Column(TreeviewSide::Left)))
         );
         assert_eq!(applet_area(&settings, size, pinned), [200, 800]);
@@ -3777,13 +3978,13 @@ mod tests {
             areas.tree,
             Some((column, TreeviewPlace::Column(TreeviewSide::Left)))
         );
-        assert_eq!(areas.history, None);
+        assert_eq!(areas.view, None);
 
         settings.treeview.floating = TreeviewFloating::Center;
         let areas = side_areas(&settings, size, pinned, true);
         assert!(matches!(areas.tree, Some((_, TreeviewPlace::Floating))));
         assert_eq!(
-            areas.history,
+            areas.view,
             Some((column, TreeviewPlace::Column(TreeviewSide::Left)))
         );
 

@@ -1,0 +1,668 @@
+//! The project side view (#190): the project focus is in, in sections (setting `project_view.sections`): its
+//! folder, sub-projects, Claude Code sessions and git branches
+
+use super::{
+    group_applet::{SubRow, sub_project_rows},
+    project_link,
+    project_watch::{ClaudeSession, FromWatcher, Git, Loaded, ToWatcher},
+};
+use crate::{
+    project_store::{ProjectId, ViewState},
+    ui::{
+        self, BTN_RIGHT, Rows, file_tree,
+        menu::{Menu, MenuEvent, MenuItem},
+        tree_list::{TreeAction, TreeArea, TreeList, TreeRow},
+    },
+};
+use sonamu_common::settings::{self, Palette, ProjectViewSection as Section, Settings};
+use sonamu_ui::{
+    ui_element::{Style, UIElement, UITree},
+    ui_event::{KeySymbol, MouseEvent, MouseEventKind},
+};
+use std::{
+    collections::HashSet,
+    path::{Path, PathBuf},
+    sync::mpsc,
+    time::SystemTime,
+};
+
+const NO_DIRECTORY: &str = "no directory — click to set";
+
+/// A row of the view
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Row {
+    /// The project's name; also what a git refusal says, below it
+    Title,
+    Status,
+    Header(Section),
+    /// A line telling why a section is empty
+    Note(Section),
+    /// The project has no directory: sets one
+    SetDirectory(Section),
+    File(PathBuf),
+    NewSubProject,
+    SubProject(ProjectId),
+    NewSession,
+    Session(String),
+    Branch(String),
+    Remotes,
+    Remote(String),
+}
+
+/// What the view asks the root to do
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ProjectAction {
+    /// With what opens it, down the focus path, in the project's directory
+    OpenFile(PathBuf),
+    /// In the focused file manager, else a new one at the project's directory
+    OpenInFileManager(PathBuf),
+    /// A link to it, down the focus path
+    OpenProject(ProjectId),
+    /// `claude --resume` in a terminal; `None`: a new session
+    Claude(Option<String>),
+    /// Focuses the tile `claude` runs in
+    FocusProcess(u32),
+    /// The project's overview, setting its directory
+    SetDirectory(ProjectId),
+}
+
+#[derive(Debug, Clone)]
+enum Item {
+    /// Toggles the section in the setting
+    Section(Section, bool),
+    Open(PathBuf),
+    OpenInFileManager(PathBuf),
+}
+impl MenuItem for Item {
+    fn label(&self) -> String {
+        match self {
+            Self::Section(section, shown) => {
+                format!("{} {}", if *shown { "✓" } else { " " }, title(*section))
+            }
+            Self::Open(_) => "Open".to_string(),
+            Self::OpenInFileManager(_) => "Open in file manager".to_string(),
+        }
+    }
+}
+
+const fn title(section: Section) -> &'static str {
+    match section {
+        Section::Folder => "Folder",
+        Section::SubProjects => "Sub-projects",
+        Section::ClaudeSessions => "Claude sessions",
+        Section::Branches => "Branches",
+    }
+}
+
+pub struct ProjectResponse {
+    pub action: Option<ProjectAction>,
+    /// The view used the event, so the applets shouldn't get it
+    pub consumed: bool,
+    pub damaged: bool,
+}
+
+/// The view's state, shared by the screens (it acts on the active one)
+pub struct ProjectPointer {
+    /// The view has the keyboard (the root's `SIDE_VIEW_KEYS`)
+    pub keys: bool,
+    list: TreeList<Row>,
+    rows: Vec<TreeRow<Row>>,
+    menu: Option<Menu<Item>>,
+    /// The project shown, and what was read of it
+    project: Option<ProjectId>,
+    loaded: Option<Loaded>,
+    files: Vec<file_tree::Entry>,
+    expanded: HashSet<PathBuf>,
+    view: ViewState,
+    collapsed_projects: HashSet<ProjectId>,
+    remotes_open: bool,
+    /// Eg git's refusal to switch, until the next switch or project
+    status: Option<String>,
+    watcher: mpsc::Sender<ToWatcher>,
+    /// The size last drawn at, for keys (`TreeList` scrolls by it)
+    size: [f32; 2],
+}
+
+impl ProjectPointer {
+    pub fn new(watcher: mpsc::Sender<ToWatcher>) -> Self {
+        Self {
+            keys: false,
+            list: TreeList::new(false).draggable(),
+            rows: Vec::new(),
+            menu: None,
+            project: None,
+            loaded: None,
+            files: Vec::new(),
+            expanded: HashSet::new(),
+            view: ViewState::default(),
+            collapsed_projects: HashSet::new(),
+            remotes_open: false,
+            status: None,
+            watcher,
+            size: [0.0; 2],
+        }
+    }
+
+    /// Shows this project (`None`: the view is hidden, nothing is read); whether it changed
+    pub fn show(&mut self, project: Option<ProjectId>) -> bool {
+        if project == self.project {
+            return false;
+        }
+        self.project = project;
+        let _ = self.watcher.send(ToWatcher::Watch(project));
+        self.loaded = None;
+        self.expanded.clear();
+        self.collapsed_projects.clear();
+        self.remotes_open = false;
+        self.status = None;
+        self.view = project
+            .zip(project_link::store())
+            .map_or_default(|(project, store)| store.load_view(project));
+        self.rebuild();
+        true
+    }
+
+    /// What the watcher read or did
+    pub fn watched(&mut self, message: FromWatcher) {
+        match message {
+            FromWatcher::Loaded(loaded) if Some(loaded.project) == self.project => {
+                self.loaded = Some(*loaded);
+            }
+            FromWatcher::Loaded(_) => return,
+            FromWatcher::Switched(result) => self.status = result.err(),
+        }
+        self.rebuild();
+    }
+
+    /// The shown project's directory
+    pub fn directory(&self) -> Option<&Path> {
+        self.loaded.as_ref()?.meta.as_ref()?.directory.as_deref()
+    }
+
+    /// Reads its directory's files again and makes the rows
+    fn rebuild(&mut self) {
+        self.files.clear();
+        if let Some(directory) = self.directory().map(Path::to_path_buf) {
+            file_tree::push_entries(&directory, 0, &self.expanded, &mut self.files);
+        }
+        let settings = settings::get();
+        self.rows = self.loaded.as_ref().map_or_else(Vec::new, |loaded| {
+            rows(
+                loaded,
+                &Shown {
+                    sections: &settings.project_view.sections,
+                    collapsed: &self.view.collapsed,
+                    files: &self.files,
+                    expanded: &self.expanded,
+                    collapsed_projects: &self.collapsed_projects,
+                    remotes_open: self.remotes_open,
+                    status: self.status.as_deref(),
+                    now: SystemTime::now(),
+                },
+                &settings.palette,
+            )
+        });
+    }
+
+    /// The setting changed (eg the sections)
+    pub fn settings_changed(&mut self) {
+        self.rebuild();
+    }
+
+    fn toggle_section(&mut self, section: Section) {
+        let collapsed = &mut self.view.collapsed;
+        match collapsed.iter().position(|&folded| folded == section) {
+            Some(index) => {
+                collapsed.remove(index);
+            }
+            None => collapsed.push(section),
+        }
+        if let (Some(project), Some(store)) = (self.project, project_link::store())
+            && let Err(err) = store.save_view(project, &self.view)
+        {
+            log::warn!("Couldn't save the project view: {err}");
+        }
+        self.rebuild();
+    }
+
+    /// What opening (Enter, a click on the selected row) the row does
+    fn open(&mut self, row: Row) -> Option<ProjectAction> {
+        let project = self.project?;
+        match row {
+            Row::Header(section) => self.toggle_section(section),
+            Row::Remotes => {
+                self.remotes_open = !self.remotes_open;
+                self.rebuild();
+            }
+            Row::File(path) if path.is_dir() => self.toggle_file(path),
+            Row::File(path) => return Some(ProjectAction::OpenFile(path)),
+            Row::SetDirectory(_) => return Some(ProjectAction::SetDirectory(project)),
+            Row::SubProject(id) => return Some(ProjectAction::OpenProject(id)),
+            Row::NewSubProject => return new_sub_project(project).map(ProjectAction::OpenProject),
+            Row::NewSession => return Some(ProjectAction::Claude(None)),
+            Row::Session(id) => {
+                let session = self.session(&id)?;
+                return Some(match session.live {
+                    Some(live) => ProjectAction::FocusProcess(live.pid),
+                    None => ProjectAction::Claude(Some(id)),
+                });
+            }
+            Row::Branch(branch) => self.switch(branch),
+            // its local name: git makes a branch tracking it
+            Row::Remote(remote) => {
+                let local = remote
+                    .split_once('/')
+                    .map_or(remote.as_str(), |(_, local)| local);
+                self.switch(local.to_string());
+            }
+            Row::Title | Row::Status | Row::Note(_) => {}
+        }
+        None
+    }
+
+    fn session(&self, id: &str) -> Option<&ClaudeSession> {
+        self.loaded
+            .as_ref()?
+            .sessions
+            .iter()
+            .find(|session| session.id == id)
+    }
+
+    fn switch(&mut self, branch: String) {
+        if let Some(directory) = self.directory() {
+            let directory = directory.to_path_buf();
+            let _ = self.watcher.send(ToWatcher::Switch { directory, branch });
+        }
+    }
+
+    fn toggle_file(&mut self, path: PathBuf) {
+        if !self.expanded.remove(&path) {
+            self.expanded.insert(path);
+        }
+        self.rebuild();
+    }
+
+    /// Collapses or expands the row (`TreeAction::Toggle`, Left/Right)
+    fn toggle(&mut self, row: Row) {
+        match row {
+            Row::Header(section) => self.toggle_section(section),
+            Row::Remotes => {
+                self.remotes_open = !self.remotes_open;
+                self.rebuild();
+            }
+            Row::File(path) => self.toggle_file(path),
+            Row::SubProject(id) => {
+                if !self.collapsed_projects.remove(&id) {
+                    self.collapsed_projects.insert(id);
+                }
+                self.rebuild();
+            }
+            _ => {}
+        }
+    }
+
+    fn list_action(&mut self, action: TreeAction<Row>) -> Option<ProjectAction> {
+        match action {
+            TreeAction::Ignored | TreeAction::Moved => None,
+            TreeAction::Open(row) => self.open(row),
+            TreeAction::Toggle(row) => {
+                self.toggle(row);
+                None
+            }
+            // sub-projects move like in the overview's list
+            TreeAction::Drop {
+                dragged,
+                onto: Row::SubProject(to),
+                zone,
+            } => {
+                let dropped = match dragged {
+                    Row::SubProject(id) => project_link::move_project(id, to, zone),
+                    Row::NewSubProject => project_link::create_at(to, zone, "Project").map(drop),
+                    _ => return None,
+                };
+                if let Err(err) = dropped {
+                    log::warn!("{err}");
+                }
+                None
+            }
+            TreeAction::Drop { .. } => None,
+        }
+    }
+
+    /// A key while it has the keyboard: the list's (Up/Down, Left/Right, Enter)
+    pub fn key(&mut self, symbol: KeySymbol) -> (Option<ProjectAction>, bool) {
+        let area = area(self.size);
+        let action = self.list.handle_key(&self.rows, symbol, &area);
+        let damaged = action != TreeAction::Ignored;
+        (self.list_action(action), damaged)
+    }
+
+    /// `event` is in the view's coords; `inside`: it's over the view
+    pub fn handle_mouse(
+        &mut self,
+        event: &MouseEvent,
+        inside: bool,
+        size: [f32; 2],
+    ) -> ProjectResponse {
+        let response = |action, consumed, damaged| ProjectResponse {
+            action,
+            consumed,
+            damaged,
+        };
+        if let Some(menu) = &mut self.menu {
+            match menu.handle_mouse(event, size) {
+                None => {}
+                Some(MenuEvent::Stay { damaged }) => return response(None, inside, damaged),
+                Some(MenuEvent::Close(item)) => {
+                    self.menu = None;
+                    let action = item.and_then(Self::menu_item);
+                    return response(action, true, true);
+                }
+            }
+        }
+        let area = area(size);
+        if let MouseEventKind::Button {
+            button: BTN_RIGHT,
+            pressed: true,
+        } = event.kind
+            && inside
+        {
+            let row = (self
+                .list
+                .layout(self.rows.len(), &area)
+                .row_at(event.position[1]))
+            .and_then(|index| self.rows.get(index));
+            let items = match row.map(|row| &row.id) {
+                Some(Row::File(path)) if !path.is_dir() => {
+                    vec![
+                        Item::Open(path.clone()),
+                        Item::OpenInFileManager(path.clone()),
+                    ]
+                }
+                _ => {
+                    let shown = &settings::get().project_view.sections;
+                    Section::ALL
+                        .into_iter()
+                        .map(|section| Item::Section(section, shown.contains(&section)))
+                        .collect()
+                }
+            };
+            self.menu = Some(Menu::new(items, event.position.map(|coord| coord as f32)));
+            return response(None, true, true);
+        }
+        let mut event = *event;
+        if !inside {
+            // no hover outside
+            event.position = [-1.0; 2];
+            if !matches!(
+                event.kind,
+                MouseEventKind::Motion | MouseEventKind::Button { pressed: false, .. }
+            ) {
+                return response(None, false, false);
+            }
+        }
+        let action = self.list.handle_mouse(&self.rows, &event, &area);
+        let damaged = action != TreeAction::Ignored;
+        response(self.list_action(action), inside, damaged)
+    }
+
+    fn menu_item(item: Item) -> Option<ProjectAction> {
+        match item {
+            Item::Section(section, shown) => {
+                let sections: Vec<serde_json::Value> = settings::get()
+                    .project_view
+                    .sections
+                    .iter()
+                    .copied()
+                    .filter(|&other| other != section)
+                    .chain((!shown).then_some(section))
+                    .map(|section| section.name().into())
+                    .collect();
+                if let Err(err) =
+                    sonamu_script::set_setting("project_view.sections", sections.into())
+                {
+                    log::warn!("Couldn't set project_view.sections: {err}");
+                }
+                None
+            }
+            Item::Open(path) => Some(ProjectAction::OpenFile(path)),
+            Item::OpenInFileManager(path) => Some(ProjectAction::OpenInFileManager(path)),
+        }
+    }
+
+    /// The rows and its menu in a `[width, height]` box
+    pub fn view(&mut self, settings: &Settings, size: [f32; 2]) -> UITree {
+        self.size = size;
+        let mut children = self.list.draw(&self.rows, &area(size), self.keys);
+        if self.rows.is_empty() {
+            children.push(Rows::new(0.0).row(
+                0,
+                size[0],
+                None,
+                vec![Rows::new(0.0).text(
+                    ui::text("Loading…", settings.palette.inactive),
+                    ui::PAD,
+                    size[0],
+                )],
+            ));
+        }
+        children.extend(self.menu.as_ref().map(|menu| menu.render(size)));
+        UITree::new_styled(
+            UIElement::Backgrounded(ui::panel_bg(&settings.palette)),
+            Style::full_size(),
+            children,
+        )
+    }
+}
+
+const fn area([width, height]: [f32; 2]) -> TreeArea {
+    TreeArea {
+        left: 0.0,
+        top: 0.0,
+        width,
+        height,
+    }
+}
+
+/// A sub-project of `parent` named "Project", like the overview's `+ new sub-project`
+fn new_sub_project(parent: ProjectId) -> Option<ProjectId> {
+    let store = project_link::store()?;
+    let meta = crate::project_store::ProjectMeta {
+        name: "Project".to_string(),
+        ..Default::default()
+    };
+    store
+        .create(&mut store.load_tree(), parent, &meta)
+        .inspect_err(|err| log::warn!("Couldn't make a sub-project: {err}"))
+        .ok()
+}
+
+/// What the rows show besides what was read
+struct Shown<'a> {
+    sections: &'a [Section],
+    collapsed: &'a [Section],
+    files: &'a [file_tree::Entry],
+    expanded: &'a HashSet<PathBuf>,
+    collapsed_projects: &'a HashSet<ProjectId>,
+    remotes_open: bool,
+    status: Option<&'a str>,
+    now: SystemTime,
+}
+
+fn note(section: Section, text: &str, palette: &Palette) -> TreeRow<Row> {
+    TreeRow {
+        color: Some(palette.inactive),
+        ..TreeRow::new(Row::Note(section), 1, text)
+    }
+}
+
+/// The title, then each shown section's header and (unless collapsed) its rows, one level in
+fn rows(loaded: &Loaded, shown: &Shown, palette: &Palette) -> Vec<TreeRow<Row>> {
+    let meta = loaded.meta.as_ref();
+    let icon = meta
+        .and_then(|meta| meta.icon.clone())
+        .unwrap_or_else(|| super::node_tree::GROUP_ICON.to_string());
+    let name = meta.map_or_else(|| loaded.project.to_string(), |meta| meta.name.clone());
+    let mut rows = vec![TreeRow {
+        color: Some(meta.and_then(|meta| meta.color).unwrap_or(palette.accent)),
+        ..TreeRow::new(Row::Title, 0, format!("{icon}  {name}"))
+    }];
+    if let Some(status) = shown.status {
+        rows.push(TreeRow {
+            color: Some(settings::ERROR),
+            ..TreeRow::new(Row::Status, 0, status)
+        });
+    }
+    let directory = meta.and_then(|meta| meta.directory.as_ref());
+    for &section in shown.sections {
+        let collapsed = shown.collapsed.contains(&section);
+        rows.push(TreeRow {
+            expander: Some(collapsed),
+            color: Some(palette.inactive),
+            ..TreeRow::new(Row::Header(section), 0, title(section))
+        });
+        if collapsed {
+            continue;
+        }
+        if directory.is_none() && section != Section::SubProjects {
+            rows.push(TreeRow {
+                color: Some(palette.inactive),
+                ..TreeRow::new(Row::SetDirectory(section), 1, NO_DIRECTORY)
+            });
+            continue;
+        }
+        match section {
+            Section::Folder => {
+                if shown.files.is_empty() {
+                    rows.push(note(section, "empty", palette));
+                }
+                rows.extend(shown.files.iter().map(|entry| {
+                    file_tree::row(
+                        entry,
+                        Row::File(entry.path.clone()),
+                        1,
+                        shown.expanded,
+                        palette.fg,
+                    )
+                }));
+            }
+            Section::SubProjects => match &loaded.tree {
+                Some(tree) => rows.extend(
+                    sub_project_rows(tree, &loaded.metas, shown.collapsed_projects)
+                        .into_iter()
+                        .map(|row| TreeRow {
+                            id: match row.id {
+                                SubRow::New => Row::NewSubProject,
+                                SubRow::Project(id) => Row::SubProject(id),
+                            },
+                            depth: row.depth + 1,
+                            lead: row.lead,
+                            text: row.text,
+                            icon: row.icon,
+                            color: row.color,
+                            expander: row.expander,
+                            dim: row.dim,
+                            underline: row.underline,
+                            mark: row.mark,
+                            cut: row.cut,
+                            background: row.background,
+                        }),
+                ),
+                None => rows.push(note(section, "no project store", palette)),
+            },
+            Section::ClaudeSessions => {
+                rows.push(TreeRow {
+                    color: Some(palette.inactive),
+                    ..TreeRow::new(Row::NewSession, 1, "+ new session")
+                });
+                rows.extend(
+                    loaded
+                        .sessions
+                        .iter()
+                        .map(|session| session_row(session, shown.now, palette)),
+                );
+            }
+            Section::Branches => match &loaded.git {
+                Ok(git) => rows.extend(branch_rows(git, shown.remotes_open, palette)),
+                Err(err) => rows.push(note(section, err, palette)),
+            },
+        }
+    }
+    rows
+}
+
+fn session_row(session: &ClaudeSession, now: SystemTime, palette: &Palette) -> TreeRow<Row> {
+    let age = now
+        .duration_since(session.modified)
+        .map_or_else(|_| "now".to_string(), |age| short_age(age.as_secs()));
+    // before its title, which a narrow column cuts
+    let (lead, color) = match session.live {
+        Some(live) if live.busy => ("● ", palette.accent),
+        Some(_) => ("● ", palette.fg),
+        None => ("", palette.fg),
+    };
+    TreeRow {
+        lead: lead.to_string(),
+        color: Some(color),
+        ..TreeRow::new(
+            Row::Session(session.id.clone()),
+            1,
+            format!("{age} · {}", ui::one_line(&session.title)),
+        )
+    }
+}
+
+/// Eg `5m`, `3h`, `2d`
+fn short_age(seconds: u64) -> String {
+    match seconds {
+        0..60 => "now".to_string(),
+        60..3600 => format!("{}m", seconds / 60),
+        3600..86400 => format!("{}h", seconds / 3600),
+        _ => format!("{}d", seconds / 86400),
+    }
+}
+
+fn branch_rows(git: &Git, remotes_open: bool, palette: &Palette) -> Vec<TreeRow<Row>> {
+    let mut rows: Vec<TreeRow<Row>> = git
+        .branches
+        .iter()
+        .map(|branch| {
+            let count = |arrow: char, count: u32| {
+                if count > 0 {
+                    format!(" {arrow}{count}")
+                } else {
+                    String::new()
+                }
+            };
+            let tracking = count('↑', branch.ahead) + &count('↓', branch.behind);
+            TreeRow {
+                color: Some(if branch.current {
+                    palette.accent
+                } else {
+                    palette.fg
+                }),
+                mark: branch.current.then(|| ("●".to_string(), palette.accent)),
+                ..TreeRow::new(
+                    Row::Branch(branch.name.clone()),
+                    1,
+                    format!("{}{tracking}", branch.name),
+                )
+            }
+        })
+        .collect();
+    if !git.remotes.is_empty() {
+        rows.push(TreeRow {
+            color: Some(palette.inactive),
+            expander: Some(!remotes_open),
+            ..TreeRow::new(Row::Remotes, 1, "remotes")
+        });
+        if remotes_open {
+            rows.extend(
+                git.remotes
+                    .iter()
+                    .map(|remote| TreeRow::new(Row::Remote(remote.clone()), 2, remote.clone())),
+            );
+        }
+    }
+    rows
+}

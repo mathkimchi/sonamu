@@ -15,6 +15,8 @@ use sonamu_ui::{
 pub mod color_picker;
 pub mod fields;
 pub mod file_chooser;
+pub mod file_tree;
+pub mod menu;
 pub mod path_input;
 pub mod tree_list;
 

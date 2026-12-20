@@ -94,6 +94,10 @@
       "description": "Restoring closed nodes (#162)",
       "$ref": "#/$defs/HistorySettings"
     },
+    "project_view": {
+      "description": "The project side view (#190)",
+      "$ref": "#/$defs/ProjectViewSettings"
+    },
     "notifications": {
       "description": "Desktop notifications, shown by the status bar (#150)",
       "$ref": "#/$defs/NotificationSettings"
@@ -561,6 +565,45 @@
           "description": "Closed nodes are forgotten",
           "type": "string",
           "const": "none"
+        }
+      ]
+    },
+    "ProjectViewSettings": {
+      "description": "The project side view (#190)",
+      "type": "object",
+      "properties": {
+        "sections": {
+          "description": "Its sections, top to bottom (its right-click menu toggles each)",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/ProjectViewSection"
+          }
+        }
+      }
+    },
+    "ProjectViewSection": {
+      "description": "A part of the project side view",
+      "oneOf": [
+        {
+          "type": "string",
+          "enum": [
+            "sub_projects"
+          ]
+        },
+        {
+          "description": "The project's directory as a file tree",
+          "type": "string",
+          "const": "folder"
+        },
+        {
+          "description": "Claude Code's sessions in the project's directory",
+          "type": "string",
+          "const": "claude_sessions"
+        },
+        {
+          "description": "The git branches of the project's directory",
+          "type": "string",
+          "const": "branches"
         }
       ]
     },
