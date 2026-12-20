@@ -58,7 +58,8 @@ use smithay::{
         compositor::{
             BufferAssignment, CompositorClientState, CompositorHandler, CompositorState,
             SurfaceAttributes, SurfaceData, TraversalAction, add_blocker, add_pre_commit_hook,
-            send_surface_state, with_states, with_surface_tree_downward, with_surface_tree_upward,
+            get_parent, send_surface_state, with_states, with_surface_tree_downward,
+            with_surface_tree_upward,
         },
         cursor_shape::CursorShapeManagerState,
         fractional_scale::{
@@ -532,7 +533,7 @@ impl SmithayState {
         let location = Point::<f64, Physical>::from((pointer[0], pointer[1]))
             .to_logical(self.scale)
             .to_i32_round();
-        let layers = Self::surface_tree_layers(icon, location + *offset);
+        let layers = Self::surface_tree_layers(icon, location + *offset, None);
         Some(UITree::new_container_styled(
             Style::absolute([0.0, 0.0], self.screens_extent()),
             self.layers_to_textures(layers, None, device, queue),
@@ -974,8 +975,11 @@ impl SmithayState {
     /// that has a buffer, with its offset from the window geometry (the tile) and its size.
     fn window_layers(root: &WlSurface) -> Vec<Layer> {
         // like niri, the window geometry (not the surface, which may have CSD shadows) is the tile
-        let geometry_loc = window_geometry(root).unwrap_or_default().loc;
-        let mut layers = Self::surface_tree_layers(root, Point::default() - geometry_loc);
+        let geometry = window_geometry(root).unwrap_or_default();
+        // subsurfaces it'd clip, slid in instead (eg Chromium's bubbles, placed left of an app window: no toolbar)
+        let tile = Rectangle::from_size(geometry.size);
+        let mut layers =
+            Self::surface_tree_layers(root, Point::default() - geometry.loc, Some(tile));
         for layer in &mut layers {
             layer.in_root_tree = true;
         }
@@ -983,15 +987,20 @@ impl SmithayState {
         // popup positions are relative to the root's window geometry
         for (popup, offset) in PopupManager::popups_for_surface(root) {
             let origin = offset - popup.geometry().loc;
-            layers.extend(Self::surface_tree_layers(popup.wl_surface(), origin));
+            layers.extend(Self::surface_tree_layers(popup.wl_surface(), origin, None));
         }
 
         layers
     }
 
     /// Every surface in the tree (root and subsurfaces, in stacking order) that has a buffer,
-    /// with its offset from `origin` and its size.
-    fn surface_tree_layers(root: &WlSurface, origin: Point<i32, Logical>) -> Vec<Layer> {
+    /// with its offset from `origin` and its size. Each of the root's subsurfaces (with its own) is slid into
+    /// `keep_in` (same coordinates).
+    fn surface_tree_layers(
+        root: &WlSurface,
+        origin: Point<i32, Logical>,
+        keep_in: Option<Rectangle<i32, Logical>>,
+    ) -> Vec<Layer> {
         // `location` is the parent's; each surface's view offset is relative to its parent
         let view = |states: &SurfaceData| {
             states
@@ -1008,13 +1017,21 @@ impl SmithayState {
                 })
         };
 
+        // `location` is its parent's
+        let place = |surface: &WlSurface, location, view: &SurfaceView| {
+            let location = location + view.offset;
+            match keep_in.filter(|_| get_parent(surface).as_ref() == Some(root)) {
+                Some(keep_in) => slide_into(Rectangle::new(location, view.dst), keep_in),
+                None => location,
+            }
+        };
         let mut layers = Vec::new();
         // upward: bottom to top
         with_surface_tree_upward(
             root,
             origin,
-            |_, states, &location| match view(states) {
-                Some((view, ..)) => TraversalAction::DoChildren(location + view.offset),
+            |surface, states, &location| match view(states) {
+                Some((view, ..)) => TraversalAction::DoChildren(place(surface, location, &view)),
                 // not mapped, so neither are its children
                 None => TraversalAction::SkipChildren,
             },
@@ -1025,7 +1042,7 @@ impl SmithayState {
                         buffer,
                         buffer_scale,
                         commit,
-                        location: location + view.offset,
+                        location: place(surface, location, &view),
                         view,
                         in_root_tree: false,
                     });
@@ -2622,6 +2639,18 @@ impl TabletSeatHandler for AppletRunner {
 
 /// Needed by text input; the IME's state is sent through the display instead
 impl TextInputActivation for AppletRunner {}
+
+/// Where `rect` goes to be inside `bounds`, moved as little as possible; one bigger goes to their top-left
+fn slide_into(
+    rect: Rectangle<i32, Logical>,
+    bounds: Rectangle<i32, Logical>,
+) -> Point<i32, Logical> {
+    let slide = |at: i32, size, start, length| at.min(start + length - size).max(start);
+    Point::from((
+        slide(rect.loc.x, rect.size.w, bounds.loc.x, bounds.size.w),
+        slide(rect.loc.y, rect.size.h, bounds.loc.y, bounds.size.h),
+    ))
+}
 
 #[cfg(test)]
 mod tests {

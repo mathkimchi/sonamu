@@ -268,10 +268,10 @@ impl SmithayState {
     /// The surfaces of a layer surface (itself, subsurfaces, then popups), placed in the output
     fn layer_tree_layers(placement: &LayerPlacement) -> Vec<SurfaceLayer> {
         let root = placement.surface.wl_surface();
-        let mut layers = Self::surface_tree_layers(root, placement.rect.loc);
+        let mut layers = Self::surface_tree_layers(root, placement.rect.loc, None);
         for (popup, offset) in PopupManager::popups_for_surface(root) {
             let origin = placement.rect.loc + offset - popup.geometry().loc;
-            layers.extend(Self::surface_tree_layers(popup.wl_surface(), origin));
+            layers.extend(Self::surface_tree_layers(popup.wl_surface(), origin, None));
         }
         layers
     }
