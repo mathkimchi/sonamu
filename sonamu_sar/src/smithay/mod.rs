@@ -2667,6 +2667,18 @@ mod tests {
     }
 
     #[test]
+    fn a_subsurface_slides_into_the_tile() {
+        let tile = Rectangle::from_size((100, 80).into());
+        let at = |x, y, w, h| slide_into(Rectangle::new((x, y).into(), (w, h).into()), tile);
+        // eg Chromium's download bubble, left of the tile
+        assert_eq!(at(-30, 10, 40, 20), (0, 10).into());
+        assert_eq!(at(90, 70, 40, 20), (60, 60).into());
+        assert_eq!(at(5, 5, 10, 10), (5, 5).into());
+        // bigger than the tile: its top-left at the tile's
+        assert_eq!(at(-10, -10, 200, 200), (0, 0).into());
+    }
+
+    #[test]
     fn an_empty_or_outside_crop_is_none() {
         assert!(crop(src(0.0, 0.0, 0.0, 5.0), 10, 8).is_none());
         assert!(crop(src(10.0, 0.0, 5.0, 5.0), 10, 8).is_none());
