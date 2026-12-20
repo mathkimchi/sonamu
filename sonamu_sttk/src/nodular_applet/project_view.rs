@@ -666,3 +666,106 @@ fn branch_rows(git: &Git, remotes_open: bool, palette: &Palette) -> Vec<TreeRow<
     }
     rows
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{nodular_applet::project_watch::Branch, project_store::ProjectMeta};
+
+    fn loaded(directory: Option<&str>) -> Loaded {
+        Loaded {
+            project: ProjectId::ROOT,
+            meta: Some(ProjectMeta {
+                name: "P".into(),
+                directory: directory.map(PathBuf::from),
+                ..ProjectMeta::default()
+            }),
+            tree: Some(crate::project_store::ProjectTree::default()),
+            metas: std::collections::HashMap::default(),
+            sessions: Vec::new(),
+            git: Ok(Git {
+                branches: vec![Branch {
+                    name: "dev".into(),
+                    current: true,
+                    ahead: 1,
+                    behind: 0,
+                }],
+                remotes: vec!["origin/dev".into()],
+            }),
+        }
+    }
+
+    fn ids(
+        loaded: &Loaded,
+        sections: &[Section],
+        collapsed: &[Section],
+        remotes_open: bool,
+    ) -> Vec<Row> {
+        let shown = Shown {
+            sections,
+            collapsed,
+            files: &[],
+            expanded: &HashSet::new(),
+            collapsed_projects: &HashSet::new(),
+            remotes_open,
+            status: None,
+            now: SystemTime::now(),
+        };
+        rows(loaded, &shown, &Palette::default())
+            .into_iter()
+            .map(|row| row.id)
+            .collect()
+    }
+
+    #[test]
+    fn sections_show_in_the_settings_order_and_collapse() {
+        let loaded = loaded(Some("/p"));
+        assert_eq!(
+            ids(
+                &loaded,
+                &[Section::Branches, Section::SubProjects],
+                &[Section::SubProjects],
+                false
+            ),
+            [
+                Row::Title,
+                Row::Header(Section::Branches),
+                Row::Branch("dev".into()),
+                Row::Remotes,
+                Row::Header(Section::SubProjects),
+            ]
+        );
+        assert!(
+            ids(&loaded, &[Section::Branches], &[], true)
+                .contains(&Row::Remote("origin/dev".into()))
+        );
+    }
+
+    #[test]
+    fn without_a_directory_its_sections_ask_for_one() {
+        let loaded = loaded(None);
+        assert_eq!(
+            ids(
+                &loaded,
+                &[Section::Folder, Section::SubProjects],
+                &[],
+                false
+            ),
+            [
+                Row::Title,
+                Row::Header(Section::Folder),
+                Row::SetDirectory(Section::Folder),
+                Row::Header(Section::SubProjects),
+                Row::NewSubProject,
+            ]
+        );
+    }
+
+    #[test]
+    fn ages_are_short() {
+        assert_eq!(short_age(30), "now");
+        assert_eq!(short_age(5 * 60), "5m");
+        assert_eq!(short_age(3 * 3600 + 5), "3h");
+        assert_eq!(short_age(2 * 86400), "2d");
+    }
+}

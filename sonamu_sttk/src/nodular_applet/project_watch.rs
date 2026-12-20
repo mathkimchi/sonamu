@@ -385,3 +385,81 @@ fn live_sessions(claude: &Path) -> HashMap<String, Live> {
         })
         .collect()
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_branch_line_tells_head_and_tracking() {
+        assert_eq!(
+            parse_branch("*\0dev\0ahead 2, behind 1"),
+            Some(Branch {
+                name: "dev".into(),
+                current: true,
+                ahead: 2,
+                behind: 1
+            })
+        );
+        let plain = parse_branch(" \0feature/x\0").unwrap();
+        assert!(!plain.current);
+        assert_eq!(
+            (plain.name.as_str(), plain.ahead, plain.behind),
+            ("feature/x", 0, 0)
+        );
+    }
+
+    #[test]
+    fn sessions_are_kept_by_the_directory_with_symbols_dashed() {
+        assert_eq!(
+            sessions_folder(Path::new("/home/a/my_proj.v2")),
+            "-home-a-my-proj-v2"
+        );
+    }
+
+    #[test]
+    fn a_title_is_the_newest_given_and_a_custom_one_wins() {
+        let mut title = Title::default();
+        for line in [
+            r#"{"type":"user","message":{"content":[{"type":"tool_result"}]}}"#,
+            r#"{"type":"user","message":{"content":"<command-name>/clear</command-name>"}}"#,
+            r#"{"type":"user","message":{"content":"fix the bug\nmore"}}"#,
+            r#"{"type":"user","message":{"content":"later prompt"}}"#,
+        ] {
+            read_line(line, &mut title);
+        }
+        assert_eq!(title.first_prompt.as_deref(), Some("fix the bug"));
+        read_line(r#"{"type":"ai-title","aiTitle":"First"}"#, &mut title);
+        read_line(r#"{"type":"ai-title","aiTitle":"Second"}"#, &mut title);
+        assert_eq!(title.title.as_deref(), Some("Second"));
+        read_line(
+            r#"{"type":"custom-title","customTitle":"Mine"}"#,
+            &mut title,
+        );
+        read_line(r#"{"type":"ai-title","aiTitle":"Third"}"#, &mut title);
+        assert_eq!(title.title.as_deref(), Some("Mine"));
+    }
+
+    #[test]
+    fn titles_read_on_from_where_they_stopped() {
+        let dir = std::env::temp_dir().join(format!("sonamu-titles-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("a.jsonl");
+        std::fs::write(
+            &path,
+            "{\"type\":\"ai-title\",\"aiTitle\":\"One\"}\n{\"type\":\"ai-ti",
+        )
+        .unwrap();
+        let mut title = Title::default();
+        read_title(&path, &mut title);
+        assert_eq!(title.title.as_deref(), Some("One"));
+        let mut file = std::fs::OpenOptions::new()
+            .append(true)
+            .open(&path)
+            .unwrap();
+        std::io::Write::write_all(&mut file, b"tle\",\"aiTitle\":\"Two\"}\n").unwrap();
+        read_title(&path, &mut title);
+        assert_eq!(title.title.as_deref(), Some("Two"));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+}
