@@ -853,6 +853,46 @@ mod tests {
         );
     }
 
+    /// The tree's rows are nodes one level in, the focused one marked; they open (focus) on a click
+    #[test]
+    fn the_tree_section_shows_the_projects_nodes() {
+        let path = |index| {
+            WorldTreePath(vec![sonamu_common::utils::tree::world_tree::Step::Child(
+                index,
+            )])
+        };
+        let tree = vec![
+            TreeviewRow::for_test(path(0), 0, false),
+            TreeviewRow::for_test(path(1), 0, true),
+        ];
+        let focused = path(1);
+        let shown = Shown {
+            sections: &[Section::Tree],
+            collapsed: &[],
+            tree: &tree,
+            tree_focus: Some((&focused, Color::WHITE)),
+            files: &[],
+            expanded: &HashSet::new(),
+            collapsed_projects: &HashSet::new(),
+            remotes_open: false,
+            status: None,
+            now: SystemTime::now(),
+        };
+        let rows = rows(&loaded(None), &shown, &Palette::default());
+        let nodes: Vec<_> = rows
+            .iter()
+            .filter(|row| matches!(row.id, Row::Node(_)))
+            .collect();
+        assert_eq!(nodes.len(), 2);
+        assert!(
+            nodes
+                .iter()
+                .all(|row| row.depth == 1 && row.clicks && row.closable)
+        );
+        assert_eq!(nodes[1].marker, Some(Color::WHITE));
+        assert!(nodes[1].underline);
+    }
+
     #[test]
     fn ages_are_short() {
         assert_eq!(short_age(30), "now");

@@ -1064,6 +1064,115 @@ mod tests {
         }
     }
 
+    /// A `clicks` row opens on a click's release without being selected; with `double_clicks`, a second click
+    /// soon after double clicks it
+    #[test]
+    fn clicks_open_at_once() {
+        let rows: Vec<_> = rows(&[0, 0])
+            .into_iter()
+            .map(|row| TreeRow {
+                clicks: true,
+                ..row
+            })
+            .collect();
+        for double_clicks in [false, true] {
+            let mut list = TreeList::new(true).draggable();
+            if double_clicks {
+                list = list.double_clicks();
+            }
+            let click = |list: &mut TreeList<usize>| {
+                press(list, &rows, &area(10), [200.0, 1.0]);
+                pointer(list, &rows, release(), [200.0, 1.5])
+            };
+            assert_eq!(click(&mut list), TreeAction::Open(1));
+            assert_eq!(list.selected(), None);
+            let second = if double_clicks {
+                TreeAction::DoubleClick(1)
+            } else {
+                TreeAction::Open(1)
+            };
+            assert_eq!(click(&mut list), second);
+        }
+    }
+
+    /// A closable row's `×` closes it on a click there; pressed there and released elsewhere, nothing
+    #[test]
+    fn close_buttons() {
+        let rows: Vec<_> = rows(&[0, 0])
+            .into_iter()
+            .map(|row| TreeRow {
+                closable: true,
+                ..row
+            })
+            .collect();
+        let mut list = TreeList::new(true).draggable();
+        let on_close = 400.0 - close_width() / 2.0;
+        press(&mut list, &rows, &area(10), [on_close, 0.0]);
+        assert_eq!(
+            pointer(&mut list, &rows, release(), [on_close, 0.5]),
+            TreeAction::Close(0)
+        );
+        press(&mut list, &rows, &area(10), [on_close, 0.0]);
+        assert_eq!(
+            pointer(&mut list, &rows, release(), [200.0, 0.5]),
+            TreeAction::Moved
+        );
+    }
+
+    /// A drag starts once; dropped off the rows, onto none; on a row that drops only into it, in its middle
+    #[test]
+    fn drags_start_and_drop_anywhere() {
+        let mut rows = rows(&[0, 0, 0]);
+        rows[2].drops_beside = false;
+        let mut list = TreeList::new(true).draggable();
+        press(&mut list, &rows, &area(10), [200.0, 0.0]);
+        assert_eq!(
+            pointer(&mut list, &rows, MouseEventKind::Motion, [200.0, 1.1]),
+            TreeAction::DragStart(0)
+        );
+        assert_eq!(
+            pointer(&mut list, &rows, MouseEventKind::Motion, [200.0, 1.2]),
+            TreeAction::Ignored
+        );
+        assert_eq!(
+            pointer(&mut list, &rows, release(), [-1.0, -1.0]),
+            TreeAction::Drop {
+                dragged: 0,
+                onto: None,
+                zone: DropZone::Top
+            }
+        );
+        press(&mut list, &rows, &area(10), [200.0, 0.0]);
+        pointer(&mut list, &rows, MouseEventKind::Motion, [200.0, 2.1]);
+        assert_eq!(
+            pointer(&mut list, &rows, release(), [200.0, 2.1]),
+            TreeAction::Drop {
+                dragged: 0,
+                onto: Some(2),
+                zone: DropZone::Middle
+            }
+        );
+    }
+
+    /// A right press asks for a menu, on the row under it or on none
+    #[test]
+    fn right_presses_ask_for_a_menu() {
+        let rows = rows(&[0]);
+        let mut list = TreeList::new(true);
+        let right = MouseEventKind::Button {
+            button: BTN_RIGHT,
+            pressed: true,
+        };
+        assert!(matches!(
+            pointer(&mut list, &rows, right, [10.0, 0.5]),
+            TreeAction::Menu { row: Some(0), .. }
+        ));
+        assert!(matches!(
+            pointer(&mut list, &rows, right, [10.0, 5.5]),
+            TreeAction::Menu { row: None, .. }
+        ));
+    }
+
     /// A drag drops onto the row under the pointer, at its zone; a click on the selected row opens it on release
     #[test]
     fn drags() {

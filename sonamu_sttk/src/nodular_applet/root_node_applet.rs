@@ -2635,6 +2635,39 @@ fn restore_old_focus(tree: &mut NodeTree, saved: &Session) {
 mod tests {
     use super::*;
 
+    /// The project's rows: its innermost link holding focus and what's under it, else the world but its root
+    #[test]
+    fn a_projects_rows_are_its_links() {
+        let row = |path: &[usize], link| {
+            let path = WorldTreePath(path.iter().map(|&index| Step::Child(index)).collect());
+            let depth = path.0.len();
+            TreeviewRow::for_test(path, depth, link)
+        };
+        let world = || {
+            vec![
+                row(&[], false),
+                row(&[0], true),
+                row(&[0, 0], false),
+                row(&[0, 0, 0], true),
+                row(&[0, 0, 0, 0], false),
+                row(&[0, 1], false),
+                row(&[1], false),
+            ]
+        };
+        let paths = |rows: Vec<TreeviewRow>| {
+            rows.into_iter()
+                .map(|row| (row.path.0.len(), row.depth))
+                .collect::<Vec<_>>()
+        };
+        let inside = WorldTreePath(vec![Step::Child(0), Step::Child(1)]);
+        assert_eq!(
+            paths(project_tree_rows(world(), &inside)),
+            [(1, 0), (2, 1), (3, 2), (4, 3), (2, 1)]
+        );
+        let outside = WorldTreePath(vec![Step::Child(1)]);
+        assert_eq!(paths(project_tree_rows(world(), &outside)).len(), 6);
+        assert_eq!(paths(project_tree_rows(world(), &outside))[0], (1, 0));
+    }
     use crate::nodular_applet::{
         AppletContext, AppletSpawner, AppletSpawnerTrait, NodularAppletInitializer, StandardApplet,
     };

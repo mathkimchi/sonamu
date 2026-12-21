@@ -55,6 +55,20 @@ pub struct TreeviewRow {
 }
 
 impl TreeviewRow {
+    #[cfg(test)]
+    pub(crate) fn for_test(path: WorldTreePath, depth: usize, link: bool) -> Self {
+        Self {
+            path,
+            depth,
+            label: String::new(),
+            color: None,
+            link,
+            app_icon: None,
+            closable: true,
+            up: false,
+        }
+    }
+
     /// Has a close button: not a root, nor the `‹` row
     pub const fn closable(&self) -> bool {
         self.closable
