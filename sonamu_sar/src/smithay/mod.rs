@@ -58,8 +58,7 @@ use smithay::{
         compositor::{
             BufferAssignment, CompositorClientState, CompositorHandler, CompositorState,
             SurfaceAttributes, SurfaceData, TraversalAction, add_blocker, add_pre_commit_hook,
-            get_parent, send_surface_state, with_states, with_surface_tree_downward,
-            with_surface_tree_upward,
+            send_surface_state, with_states, with_surface_tree_downward, with_surface_tree_upward,
         },
         cursor_shape::CursorShapeManagerState,
         fractional_scale::{
@@ -1017,10 +1016,11 @@ impl SmithayState {
                 })
         };
 
-        // `location` is its parent's
-        let place = |surface: &WlSurface, location, view: &SurfaceView| {
+        // `location` is its parent's; `depth` its own (the root's 0). Only the root's own subsurfaces slide: asking a
+        // surface for its parent here would lock it again (the traversal holds its data), hanging the runner
+        let place = |location, depth: u32, view: &SurfaceView| {
             let location = location + view.offset;
-            match keep_in.filter(|_| get_parent(surface).as_ref() == Some(root)) {
+            match keep_in.filter(|_| depth == 1) {
                 Some(keep_in) => slide_into(Rectangle::new(location, view.dst), keep_in),
                 None => location,
             }
@@ -1029,20 +1029,22 @@ impl SmithayState {
         // upward: bottom to top
         with_surface_tree_upward(
             root,
-            origin,
-            |surface, states, &location| match view(states) {
-                Some((view, ..)) => TraversalAction::DoChildren(place(surface, location, &view)),
+            (origin, 0),
+            |_, states, &(location, depth)| match view(states) {
+                Some((view, ..)) => {
+                    TraversalAction::DoChildren((place(location, depth, &view), depth + 1))
+                }
                 // not mapped, so neither are its children
                 None => TraversalAction::SkipChildren,
             },
-            |surface, states, &location| {
+            |surface, states, &(location, depth)| {
                 if let Some((view, buffer, buffer_scale, commit)) = view(states) {
                     layers.push(Layer {
                         surface: surface.clone(),
                         buffer,
                         buffer_scale,
                         commit,
-                        location: place(surface, location, &view),
+                        location: place(location, depth, &view),
                         view,
                         in_root_tree: false,
                     });
