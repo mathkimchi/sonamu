@@ -49,7 +49,8 @@
       {"mods": ["alt"], "key": "p", "command": "pluck_place"},
       {"mods": ["logo"], "key": "v", "command": "view_root"},
       {"mods": ["alt"], "key": "r", "command": "view_parent"},
-      {"mods": ["logo"], "key": "h", "command": "history"}
+      {"mods": ["logo"], "key": "h", "command": "history"},
+      {"mods": ["logo"], "key": "e", "command": "project_view"}
     ],
     "Traversal": [
       {"mods": ["alt"], "key": "tab", "command": "traverse", "args": ["next"]},
@@ -118,5 +119,8 @@
   "spinner": {
     "frames": "moon",
     "reverse": true
+  },
+  "project_view": {
+    "sections": ["tree", "folder", "claude_sessions", "branches"]
   }
 }
