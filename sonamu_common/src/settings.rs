@@ -721,6 +721,9 @@ pub struct HistorySettings {
 #[derive(Debug, Clone, PartialEq, Deserialize, JsonSchema)]
 #[schemars(transform = optional_fields)]
 pub struct ProjectViewSettings {
+    /// The project's part of the tree view at the very top, its node's row as the title (besides any `tree`
+    /// section)
+    pub tree_on_top: bool,
     /// Its sections, top to bottom (its right-click menu toggles each)
     pub sections: Vec<ProjectViewSection>,
 }

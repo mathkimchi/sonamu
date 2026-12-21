@@ -77,6 +77,8 @@ pub enum ProjectAction {
 
 #[derive(Debug, Clone)]
 enum Item {
+    /// Toggles `project_view.tree_on_top` (on now?)
+    TreeOnTop(bool),
     /// Toggles the section in the setting
     Section(Section, bool),
     Open(PathBuf),
@@ -101,6 +103,7 @@ impl MenuItem for Item {
     fn label(&self) -> String {
         match self {
             Self::Tree(_, item) => item.label(),
+            Self::TreeOnTop(on) => format!("{} Tree on top", if *on { "✓" } else { " " }),
             Self::Section(section, shown) => {
                 format!("{} {}", if *shown { "✓" } else { " " }, title(*section))
             }
@@ -233,6 +236,7 @@ impl ProjectPointer {
             rows(
                 loaded,
                 &Shown {
+                    tree_on_top: settings.project_view.tree_on_top,
                     sections: &settings.project_view.sections,
                     collapsed: &self.view.collapsed,
                     tree: &self.tree,
@@ -471,10 +475,14 @@ impl ProjectPointer {
                     .collect()
             }
             _ => {
-                let shown = &settings::get().project_view.sections;
-                Section::ALL
-                    .into_iter()
-                    .map(|section| Item::Section(section, shown.contains(&section)))
+                let settings = settings::get();
+                let shown = &settings.project_view.sections;
+                std::iter::once(Item::TreeOnTop(settings.project_view.tree_on_top))
+                    .chain(
+                        Section::ALL
+                            .into_iter()
+                            .map(|section| Item::Section(section, shown.contains(&section))),
+                    )
                     .collect()
             }
         }
@@ -482,6 +490,14 @@ impl ProjectPointer {
 
     fn menu_item(item: Item) -> Option<ProjectAction> {
         match item {
+            Item::TreeOnTop(on) => {
+                if let Err(err) =
+                    sonamu_script::set_setting("project_view.tree_on_top", (!on).into())
+                {
+                    log::warn!("Couldn't set project_view.tree_on_top: {err}");
+                }
+                None
+            }
             Item::Section(section, shown) => {
                 let sections: Vec<serde_json::Value> = settings::get()
                     .project_view
@@ -560,6 +576,7 @@ fn new_sub_project(parent: ProjectId) -> Option<ProjectId> {
 
 /// What the rows show besides what was read
 struct Shown<'a> {
+    tree_on_top: bool,
     sections: &'a [Section],
     tree: &'a [TreeviewRow],
     tree_focus: Option<(&'a WorldTreePath, Color)>,
@@ -586,10 +603,15 @@ fn rows(loaded: &Loaded, shown: &Shown, palette: &Palette) -> Vec<TreeRow<Row>> 
         .and_then(|meta| meta.icon.clone())
         .unwrap_or_else(|| super::node_tree::GROUP_ICON.to_string());
     let name = meta.map_or_else(|| loaded.project.to_string(), |meta| meta.name.clone());
-    let mut rows = vec![TreeRow {
-        color: Some(meta.and_then(|meta| meta.color).unwrap_or(palette.accent)),
-        ..TreeRow::new(Row::Title, 0, format!("{icon}  {name}"))
-    }];
+    // the project node's own row is the title, its tree under it
+    let mut rows = if shown.tree_on_top && !shown.tree.is_empty() {
+        tree_rows(shown, 0)
+    } else {
+        vec![TreeRow {
+            color: Some(meta.and_then(|meta| meta.color).unwrap_or(palette.accent)),
+            ..TreeRow::new(Row::Title, 0, format!("{icon}  {name}"))
+        }]
+    };
     if let Some(status) = shown.status {
         rows.push(TreeRow {
             color: Some(settings::ERROR),
@@ -619,15 +641,7 @@ fn rows(loaded: &Loaded, shown: &Shown, palette: &Palette) -> Vec<TreeRow<Row>> 
                 if shown.tree.is_empty() {
                     rows.push(note(section, "empty", palette));
                 }
-                rows.extend(
-                    treeview::list_rows(shown.tree, shown.tree_focus)
-                        .into_iter()
-                        .zip(shown.tree)
-                        .map(|(row, node)| TreeRow {
-                            depth: row.depth + 1,
-                            ..row.with_id(Row::Node(node.path.clone()))
-                        }),
-                );
+                rows.extend(tree_rows(shown, 1));
             }
             Section::Folder => {
                 if shown.files.is_empty() {
@@ -679,6 +693,18 @@ fn rows(loaded: &Loaded, shown: &Shown, palette: &Palette) -> Vec<TreeRow<Row>> 
         }
     }
     rows
+}
+
+/// The project's tree rows (its node's, then what's under it), `indent` levels in
+fn tree_rows(shown: &Shown, indent: usize) -> Vec<TreeRow<Row>> {
+    treeview::list_rows(shown.tree, shown.tree_focus)
+        .into_iter()
+        .zip(shown.tree)
+        .map(|(row, node)| TreeRow {
+            depth: row.depth + indent,
+            ..row.with_id(Row::Node(node.path.clone()))
+        })
+        .collect()
 }
 
 fn session_row(session: &ClaudeSession, now: SystemTime, palette: &Palette) -> TreeRow<Row> {
@@ -792,6 +818,7 @@ mod tests {
         remotes_open: bool,
     ) -> Vec<Row> {
         let shown = Shown {
+            tree_on_top: false,
             sections,
             tree: &[],
             tree_focus: None,
@@ -867,6 +894,7 @@ mod tests {
         ];
         let focused = path(1);
         let shown = Shown {
+            tree_on_top: false,
             sections: &[Section::Tree],
             collapsed: &[],
             tree: &tree,

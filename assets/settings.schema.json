@@ -572,6 +572,10 @@
       "description": "The project side view (#190)",
       "type": "object",
       "properties": {
+        "tree_on_top": {
+          "description": "The project's part of the tree view at the very top, its node's row as the title (besides any `tree`\nsection)",
+          "type": "boolean"
+        },
         "sections": {
           "description": "Its sections, top to bottom (its right-click menu toggles each)",
           "type": "array",

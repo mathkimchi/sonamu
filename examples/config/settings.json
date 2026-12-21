@@ -121,6 +121,6 @@
     "reverse": true
   },
   "project_view": {
-    "sections": ["tree", "folder", "claude_sessions", "branches"]
+    "sections": ["folder", "claude_sessions", "branches"]
   }
 }

@@ -2123,7 +2123,7 @@ fn notice(settings: &Settings, text: &str, size: DisplayContainerSize) -> UITree
 }
 
 /// The project's rows of the world's (`view_tree_rows` with no view root): the innermost link holding `focus`
-/// with what's under it, one level up; with none, the root project's, the whole world but its root
+/// with what's under it, one level up; with none, the root project's, the whole world
 fn project_tree_rows(rows: Vec<TreeviewRow>, focus: &WorldTreePath) -> Vec<TreeviewRow> {
     let link = rows
         .iter()
@@ -2131,14 +2131,7 @@ fn project_tree_rows(rows: Vec<TreeviewRow>, focus: &WorldTreePath) -> Vec<Treev
         .filter(|(_, row)| row.link && focus.starts_with(&row.path))
         .max_by_key(|(_, row)| row.path.0.len())
         .map(|(index, row)| (index, row.depth));
-    let (start, depth) = match link {
-        Some(link) => link,
-        // the world's root: its children are the top level
-        None => match rows.first() {
-            Some(root) if root.path.0.is_empty() => (1, root.depth + 1),
-            _ => (0, 0),
-        },
-    };
+    let (start, depth) = link.unwrap_or((0, 0));
     rows.into_iter()
         .skip(start)
         .enumerate()
@@ -2635,7 +2628,7 @@ fn restore_old_focus(tree: &mut NodeTree, saved: &Session) {
 mod tests {
     use super::*;
 
-    /// The project's rows: its innermost link holding focus and what's under it, else the world but its root
+    /// The project's rows: its innermost link holding focus and what's under it, else the whole world
     #[test]
     fn a_projects_rows_are_its_links() {
         let row = |path: &[usize], link| {
@@ -2665,8 +2658,8 @@ mod tests {
             [(1, 0), (2, 1), (3, 2), (4, 3), (2, 1)]
         );
         let outside = WorldTreePath(vec![Step::Child(1)]);
-        assert_eq!(paths(project_tree_rows(world(), &outside)).len(), 6);
-        assert_eq!(paths(project_tree_rows(world(), &outside))[0], (1, 0));
+        assert_eq!(paths(project_tree_rows(world(), &outside)).len(), 7);
+        assert_eq!(paths(project_tree_rows(world(), &outside))[0], (0, 0));
     }
     use crate::nodular_applet::{
         AppletContext, AppletSpawner, AppletSpawnerTrait, NodularAppletInitializer, StandardApplet,
