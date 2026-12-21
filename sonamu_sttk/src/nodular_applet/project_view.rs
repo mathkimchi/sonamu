@@ -921,6 +921,49 @@ mod tests {
         assert!(nodes[1].underline);
     }
 
+    /// With `tree_on_top`, the project node's row is the title, its tree under it, the sections after
+    #[test]
+    fn the_tree_can_be_on_top() {
+        let path = |steps: &[usize]| {
+            WorldTreePath(
+                steps
+                    .iter()
+                    .map(|&index| sonamu_common::utils::tree::world_tree::Step::Child(index))
+                    .collect(),
+            )
+        };
+        let tree = vec![
+            TreeviewRow::for_test(path(&[0]), 0, true),
+            TreeviewRow::for_test(path(&[0, 0]), 1, false),
+        ];
+        let shown = Shown {
+            tree_on_top: true,
+            sections: &[Section::SubProjects],
+            collapsed: &[],
+            tree: &tree,
+            tree_focus: None,
+            files: &[],
+            expanded: &HashSet::new(),
+            collapsed_projects: &HashSet::new(),
+            remotes_open: false,
+            status: None,
+            now: SystemTime::now(),
+        };
+        let ids: Vec<_> = rows(&loaded(None), &shown, &Palette::default())
+            .into_iter()
+            .map(|row| (row.id, row.depth))
+            .collect();
+        assert_eq!(
+            ids,
+            [
+                (Row::Node(path(&[0])), 0),
+                (Row::Node(path(&[0, 0])), 1),
+                (Row::Header(Section::SubProjects), 0),
+                (Row::NewSubProject, 1),
+            ]
+        );
+    }
+
     #[test]
     fn ages_are_short() {
         assert_eq!(short_age(30), "now");
