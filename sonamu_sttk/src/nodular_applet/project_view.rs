@@ -1,20 +1,26 @@
-//! The project side view (#190): the project focus is in, in sections (setting `project_view.sections`): its
-//! folder, sub-projects, Claude Code sessions and git branches
+//! The project side view (#190): the project focus is in, in sections (setting `project_view.sections`): its part
+//! of the tree, folder, sub-projects, Claude Code sessions and git branches
 
 use super::{
     group_applet::{SubRow, sub_project_rows},
     project_link,
     project_watch::{ClaudeSession, FromWatcher, Git, Loaded, ToWatcher},
+    treeview::{self, TreeviewAction, TreeviewRow, drop_target, node_items},
 };
 use crate::{
     project_store::{ProjectId, ViewState},
     ui::{
-        self, BTN_RIGHT, Rows, file_tree,
+        self, Rows, file_tree,
         menu::{Menu, MenuEvent, MenuItem},
         tree_list::{TreeAction, TreeArea, TreeList, TreeRow},
     },
 };
-use sonamu_common::settings::{self, Palette, ProjectViewSection as Section, Settings};
+use sonamu_common::{
+    sap::packets::NodeAction,
+    settings::{self, Palette, ProjectViewSection as Section, Settings},
+    utils::tree::world_tree::WorldTreePath,
+};
+use sonamu_ui::color::Color;
 use sonamu_ui::{
     ui_element::{Style, UIElement, UITree},
     ui_event::{KeySymbol, MouseEvent, MouseEventKind},
@@ -35,6 +41,8 @@ pub enum Row {
     Title,
     Status,
     Header(Section),
+    /// A node of the tree, by its path in the world
+    Node(WorldTreePath),
     /// A line telling why a section is empty
     Note(Section),
     /// The project has no directory: sets one
@@ -50,8 +58,9 @@ pub enum Row {
 }
 
 /// What the view asks the root to do
-#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ProjectAction {
+    /// What the tree view's row would do (focus, fold, close, drag, its menu's)
+    Tree(TreeviewAction),
     /// With what opens it, down the focus path, in the project's directory
     OpenFile(PathBuf),
     /// In the focused file manager, else a new one at the project's directory
@@ -72,10 +81,26 @@ enum Item {
     Section(Section, bool),
     Open(PathBuf),
     OpenInFileManager(PathBuf),
+    /// The tree view's menu of the node at the path
+    Tree(WorldTreePath, treeview::MenuItem),
 }
 impl MenuItem for Item {
+    fn submenu(&self) -> Option<Vec<Self>> {
+        let Self::Tree(path, item) = self else {
+            return None;
+        };
+        let items = item.submenu()?;
+        Some(
+            items
+                .into_iter()
+                .map(|item| Self::Tree(path.clone(), item))
+                .collect(),
+        )
+    }
+
     fn label(&self) -> String {
         match self {
+            Self::Tree(_, item) => item.label(),
             Self::Section(section, shown) => {
                 format!("{} {}", if *shown { "✓" } else { " " }, title(*section))
             }
@@ -87,6 +112,7 @@ impl MenuItem for Item {
 
 const fn title(section: Section) -> &'static str {
     match section {
+        Section::Tree => "Tree",
         Section::Folder => "Folder",
         Section::SubProjects => "Sub-projects",
         Section::ClaudeSessions => "Claude sessions",
@@ -121,6 +147,9 @@ pub struct ProjectPointer {
     watcher: mpsc::Sender<ToWatcher>,
     /// The size last drawn at, for keys (`TreeList` scrolls by it)
     size: [f32; 2],
+    /// The project's rows of the tree view (`set_tree`), and the focused one with its marker's color
+    tree: Vec<TreeviewRow>,
+    tree_focus: Option<(WorldTreePath, Color)>,
 }
 
 impl ProjectPointer {
@@ -140,7 +169,17 @@ impl ProjectPointer {
             status: None,
             watcher,
             size: [0.0; 2],
+            tree: Vec::new(),
+            tree_focus: None,
         }
+    }
+
+    /// The project's rows of the tree view, and the focused one with its marker's color (each batch: the tree
+    /// changes with focus, folds, titles)
+    pub fn set_tree(&mut self, tree: Vec<TreeviewRow>, focus: Option<(WorldTreePath, Color)>) {
+        self.tree = tree;
+        self.tree_focus = focus;
+        self.make_rows();
     }
 
     /// Shows this project (`None`: the view is hidden, nothing is read); whether it changed
@@ -185,6 +224,10 @@ impl ProjectPointer {
         if let Some(directory) = self.directory().map(Path::to_path_buf) {
             file_tree::push_entries(&directory, 0, &self.expanded, &mut self.files);
         }
+        self.make_rows();
+    }
+
+    fn make_rows(&mut self) {
         let settings = settings::get();
         self.rows = self.loaded.as_ref().map_or_else(Vec::new, |loaded| {
             rows(
@@ -192,6 +235,8 @@ impl ProjectPointer {
                 &Shown {
                     sections: &settings.project_view.sections,
                     collapsed: &self.view.collapsed,
+                    tree: &self.tree,
+                    tree_focus: self.tree_focus.as_ref().map(|(path, color)| (path, *color)),
                     files: &self.files,
                     expanded: &self.expanded,
                     collapsed_projects: &self.collapsed_projects,
@@ -255,6 +300,7 @@ impl ProjectPointer {
                     .map_or(remote.as_str(), |(_, local)| local);
                 self.switch(local.to_string());
             }
+            Row::Node(path) => return Some(ProjectAction::Tree(TreeviewAction::Focus(path))),
             Row::Title | Row::Status | Row::Note(_) => {}
         }
         None
@@ -282,9 +328,12 @@ impl ProjectPointer {
         self.rebuild();
     }
 
-    /// Collapses or expands the row (`TreeAction::Toggle`, Left/Right)
-    fn toggle(&mut self, row: Row) {
+    /// Collapses or expands the row (`TreeAction::Toggle`, Left/Right); a node is folded in the tree itself
+    fn toggle(&mut self, row: Row) -> Option<ProjectAction> {
         match row {
+            Row::Node(path) => {
+                return Some(ProjectAction::Tree(TreeviewAction::ToggleCollapsed(path)));
+            }
             Row::Header(section) => self.toggle_section(section),
             Row::Remotes => {
                 self.remotes_open = !self.remotes_open;
@@ -299,20 +348,43 @@ impl ProjectPointer {
             }
             _ => {}
         }
+        None
     }
 
     fn list_action(&mut self, action: TreeAction<Row>) -> Option<ProjectAction> {
         match action {
-            TreeAction::Ignored | TreeAction::Moved => None,
+            TreeAction::Ignored
+            | TreeAction::Moved
+            | TreeAction::DoubleClick(_)
+            | TreeAction::Menu { .. } => None,
             TreeAction::Open(row) => self.open(row),
-            TreeAction::Toggle(row) => {
-                self.toggle(row);
-                None
+            TreeAction::Toggle(row) => self.toggle(row),
+            TreeAction::Close(Row::Node(path)) => Some(ProjectAction::Tree(TreeviewAction::Node(
+                path,
+                NodeAction::Close,
+            ))),
+            TreeAction::DragStart(Row::Node(path)) => {
+                Some(ProjectAction::Tree(TreeviewAction::StartDrag(path)))
+            }
+            TreeAction::Close(_) | TreeAction::DragStart(_) => None,
+            // a node's pluck started: it's placed where dropped, else at the focus
+            TreeAction::Drop {
+                dragged: Row::Node(_),
+                onto,
+                zone,
+            } => {
+                let onto = match onto {
+                    Some(Row::Node(path)) => self.tree.iter().find(|row| row.path == path),
+                    _ => None,
+                };
+                Some(ProjectAction::Tree(TreeviewAction::Drop(
+                    onto.map(|row| drop_target(row, zone)),
+                )))
             }
             // sub-projects move like in the overview's list
             TreeAction::Drop {
                 dragged,
-                onto: Row::SubProject(to),
+                onto: Some(Row::SubProject(to)),
                 zone,
             } => {
                 let dropped = match dragged {
@@ -361,49 +433,51 @@ impl ProjectPointer {
             }
         }
         let area = area(size);
-        if let MouseEventKind::Button {
-            button: BTN_RIGHT,
-            pressed: true,
-        } = event.kind
-            && inside
-        {
-            let row = (self
-                .list
-                .layout(self.rows.len(), &area)
-                .row_at(event.position[1]))
-            .and_then(|index| self.rows.get(index));
-            let items = match row.map(|row| &row.id) {
-                Some(Row::File(path)) if !path.is_dir() => {
-                    vec![
-                        Item::Open(path.clone()),
-                        Item::OpenInFileManager(path.clone()),
-                    ]
-                }
-                _ => {
-                    let shown = &settings::get().project_view.sections;
-                    Section::ALL
-                        .into_iter()
-                        .map(|section| Item::Section(section, shown.contains(&section)))
-                        .collect()
-                }
-            };
-            self.menu = Some(Menu::new(items, event.position.map(|coord| coord as f32)));
-            return response(None, true, true);
-        }
+        let pressed = self.list.is_pressed();
         let mut event = *event;
         if !inside {
-            // no hover outside
+            // no hover outside; a release there ends a press (a drag drops on no row)
             event.position = [-1.0; 2];
-            if !matches!(
-                event.kind,
-                MouseEventKind::Motion | MouseEventKind::Button { pressed: false, .. }
-            ) {
-                return response(None, false, false);
+            if matches!(event.kind, MouseEventKind::Scroll { .. }) {
+                event.kind = MouseEventKind::Motion;
             }
         }
         let action = self.list.handle_mouse(&self.rows, &event, &area);
         let damaged = action != TreeAction::Ignored;
-        response(self.list_action(action), inside, damaged)
+        if let TreeAction::Menu { row, position } = &action {
+            self.menu = Some(Menu::new(self.menu_items(row.as_ref()), *position));
+        }
+        response(self.list_action(action), inside || pressed, damaged)
+    }
+
+    /// A right click's menu on `row`: a node's the tree view's, a file's how to open it; else (eg empty space) the
+    /// sections to show
+    fn menu_items(&self, row: Option<&Row>) -> Vec<Item> {
+        match row {
+            Some(Row::File(path)) if !path.is_dir() => {
+                vec![
+                    Item::Open(path.clone()),
+                    Item::OpenInFileManager(path.clone()),
+                ]
+            }
+            Some(Row::Node(path)) => {
+                let closable = self
+                    .tree
+                    .iter()
+                    .any(|row| &row.path == path && row.closable());
+                node_items(closable, false)
+                    .into_iter()
+                    .map(|item| Item::Tree(path.clone(), item))
+                    .collect()
+            }
+            _ => {
+                let shown = &settings::get().project_view.sections;
+                Section::ALL
+                    .into_iter()
+                    .map(|section| Item::Section(section, shown.contains(&section)))
+                    .collect()
+            }
+        }
     }
 
     fn menu_item(item: Item) -> Option<ProjectAction> {
@@ -425,6 +499,13 @@ impl ProjectPointer {
                 }
                 None
             }
+            Item::Tree(path, treeview::MenuItem::Action(action)) => {
+                Some(ProjectAction::Tree(TreeviewAction::Node(path, action)))
+            }
+            Item::Tree(path, treeview::MenuItem::ViewRoot) => {
+                Some(ProjectAction::Tree(TreeviewAction::SetViewRoot(path)))
+            }
+            Item::Tree(..) => None,
             Item::Open(path) => Some(ProjectAction::OpenFile(path)),
             Item::OpenInFileManager(path) => Some(ProjectAction::OpenInFileManager(path)),
         }
@@ -480,6 +561,8 @@ fn new_sub_project(parent: ProjectId) -> Option<ProjectId> {
 /// What the rows show besides what was read
 struct Shown<'a> {
     sections: &'a [Section],
+    tree: &'a [TreeviewRow],
+    tree_focus: Option<(&'a WorldTreePath, Color)>,
     collapsed: &'a [Section],
     files: &'a [file_tree::Entry],
     expanded: &'a HashSet<PathBuf>,
@@ -524,7 +607,7 @@ fn rows(loaded: &Loaded, shown: &Shown, palette: &Palette) -> Vec<TreeRow<Row>> 
         if collapsed {
             continue;
         }
-        if directory.is_none() && section != Section::SubProjects {
+        if directory.is_none() && !matches!(section, Section::SubProjects | Section::Tree) {
             rows.push(TreeRow {
                 color: Some(palette.inactive),
                 ..TreeRow::new(Row::SetDirectory(section), 1, NO_DIRECTORY)
@@ -532,6 +615,20 @@ fn rows(loaded: &Loaded, shown: &Shown, palette: &Palette) -> Vec<TreeRow<Row>> 
             continue;
         }
         match section {
+            Section::Tree => {
+                if shown.tree.is_empty() {
+                    rows.push(note(section, "empty", palette));
+                }
+                rows.extend(
+                    treeview::list_rows(shown.tree, shown.tree_focus)
+                        .into_iter()
+                        .zip(shown.tree)
+                        .map(|(row, node)| TreeRow {
+                            depth: row.depth + 1,
+                            ..row.with_id(Row::Node(node.path.clone()))
+                        }),
+                );
+            }
             Section::Folder => {
                 if shown.files.is_empty() {
                     rows.push(note(section, "empty", palette));
@@ -550,22 +647,15 @@ fn rows(loaded: &Loaded, shown: &Shown, palette: &Palette) -> Vec<TreeRow<Row>> 
                 Some(tree) => rows.extend(
                     sub_project_rows(tree, &loaded.metas, shown.collapsed_projects)
                         .into_iter()
-                        .map(|row| TreeRow {
-                            id: match row.id {
+                        .map(|row| {
+                            let id = match row.id {
                                 SubRow::New => Row::NewSubProject,
                                 SubRow::Project(id) => Row::SubProject(id),
-                            },
-                            depth: row.depth + 1,
-                            lead: row.lead,
-                            text: row.text,
-                            icon: row.icon,
-                            color: row.color,
-                            expander: row.expander,
-                            dim: row.dim,
-                            underline: row.underline,
-                            mark: row.mark,
-                            cut: row.cut,
-                            background: row.background,
+                            };
+                            TreeRow {
+                                depth: row.depth + 1,
+                                ..row.with_id(id)
+                            }
                         }),
                 ),
                 None => rows.push(note(section, "no project store", palette)),
@@ -703,6 +793,8 @@ mod tests {
     ) -> Vec<Row> {
         let shown = Shown {
             sections,
+            tree: &[],
+            tree_focus: None,
             collapsed,
             files: &[],
             expanded: &HashSet::new(),

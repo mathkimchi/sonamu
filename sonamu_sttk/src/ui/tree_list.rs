@@ -1,5 +1,6 @@
 //! A tree shown as a list of indented rows (the project overview's sub-projects, the project manager, the file
-//! manager, the world treeview): selection, scrolling, hover, keys and clicks alike everywhere.
+//! manager, the world treeview, the project view): selection, scrolling, hover, keys, clicks, drags, close buttons
+//! and right clicks alike everywhere.
 //!
 //! The applet owns its data and collapse state and hands the flattened rows each time; this keeps what the list is
 //! doing (selection by id, so it survives rebuilds; a drag) and says what the applet should do (`TreeAction`).
@@ -10,12 +11,22 @@ use sonamu_ui::{
     color::Color,
     text::Span,
     ui_element::{Image, Length, Style, UIElement, UITree, font_size},
-    ui_event::{BTN_LEFT, KeySymbol, MouseEvent, MouseEventKind},
+    ui_event::{BTN_LEFT, BTN_RIGHT, KeySymbol, MouseEvent, MouseEventKind},
 };
+use std::time::Instant;
 
 /// The share of a row's height at its top and at its bottom that drops between siblings
 const EDGE_ZONE: f32 = 0.25;
 const INSERT_LINE_HEIGHT: f32 = 3.0;
+
+/// The width of a focus marker (`TreeRow::marker`), at its row's left end
+const MARKER_WIDTH: f32 = 6.0;
+
+/// The width of a row's close button (`TreeRow::closable`), at its right end
+#[must_use]
+pub fn close_width() -> f32 {
+    super::row_height()
+}
 
 /// The expander's width (`▾`/`▸`, clicked to toggle), at the start of its row's text
 fn expander_width() -> f32 {
@@ -51,6 +62,15 @@ pub struct TreeRow<Id> {
     pub cut: f32,
     /// Its own background in place of the hover's (eg a button's, which shows hover itself); the selection's wins
     pub background: Option<Color>,
+    /// A click opens it at once (`TreeAction::Open` on release, unless dragged), without selecting it first (eg the
+    /// world treeview's rows, whose selection is the focus)
+    pub clicks: bool,
+    /// Shows a `×` while hovered, whose click is `TreeAction::Close`
+    pub closable: bool,
+    /// A bar at its left end in this color (eg the focus marker)
+    pub marker: Option<Color>,
+    /// A drag dropped on its top or bottom edge goes beside it; else (eg a root) always into it
+    pub drops_beside: bool,
 }
 
 impl<Id> TreeRow<Id> {
@@ -69,6 +89,41 @@ impl<Id> TreeRow<Id> {
             mark: None,
             cut: 0.0,
             background: None,
+            clicks: false,
+            closable: false,
+            marker: None,
+            drops_beside: true,
+        }
+    }
+
+    /// The same row with another id (eg in a list of more kinds of rows)
+    pub fn with_id<Other>(self, id: Other) -> TreeRow<Other> {
+        TreeRow {
+            id,
+            depth: self.depth,
+            lead: self.lead,
+            text: self.text,
+            icon: self.icon,
+            color: self.color,
+            expander: self.expander,
+            dim: self.dim,
+            underline: self.underline,
+            mark: self.mark,
+            cut: self.cut,
+            background: self.background,
+            clicks: self.clicks,
+            closable: self.closable,
+            marker: self.marker,
+            drops_beside: self.drops_beside,
+        }
+    }
+
+    /// Where a drop at `zone` on it goes: `Middle` if it doesn't take drops beside it
+    const fn drop_zone(&self, zone: DropZone) -> DropZone {
+        if self.drops_beside {
+            zone
+        } else {
+            DropZone::Middle
         }
     }
 
@@ -98,21 +153,33 @@ fn row_spans<Id>(row: &TreeRow<Id>, color: Color) -> [Span; 2] {
 }
 
 /// What a key or click asks the applet to do
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub enum TreeAction<Id> {
     /// Not the list's
     Ignored,
     /// The selection, scroll or hover changed: redraw
     Moved,
     Open(Id),
+    /// A second click on a `clicks` row within the double click time (`TreeList::double_clicks`), instead of its
+    /// `Open`
+    DoubleClick(Id),
     /// Collapse or expand it
     Toggle(Id),
+    /// Its close button was clicked
+    Close(Id),
+    /// A drag of it began (`draggable`), eg to pluck it at once
+    DragStart(Id),
     /// `dragged` (maybe no longer a row, if the rows changed since its press) was dropped on `onto` (never
-    /// itself), at `zone`
+    /// itself; `None`: on no row, eg outside the list), at `zone` (`Middle` on a row that `drops_beside` not)
     Drop {
         dragged: Id,
-        onto: Id,
+        onto: Option<Id>,
         zone: DropZone,
+    },
+    /// A right press at `position` in the list, on `row` if on one: the applet opens its menu (`ui::menu`)
+    Menu {
+        row: Option<Id>,
+        position: [f32; 2],
     },
 }
 
@@ -168,8 +235,10 @@ struct Press<Id> {
     position: [f64; 2],
     /// Once moved far enough to drag: where on the hovered row it would drop
     drag: Option<DropZone>,
-    /// On the row that was selected, so its release (unless dragged) opens it
+    /// On the row that was selected, or a `clicks` one, so its release (unless dragged) opens it
     opens: bool,
+    /// On its close button, so its release there closes it
+    on_close: bool,
 }
 
 /// A move from a row, by depth only
@@ -246,8 +315,14 @@ pub struct TreeList<Id> {
     numbers: bool,
     /// Rows can be dragged onto others (`TreeAction::Drop`); a click on the selected row opens it on release
     draggable: bool,
-    /// Only while `draggable`
+    /// A second click on a `clicks` row soon after is `TreeAction::DoubleClick`
+    double_clicks: bool,
+    /// A left press on a row, until its release (draggable lists, `clicks` and close buttons)
     press: Option<Press<Id>>,
+    /// The pointer is on the hovered row's close button
+    on_close: bool,
+    /// The last click on a `clicks` row, to tell a double click
+    last_click: Option<(Id, Instant)>,
 }
 
 impl<Id> Default for TreeList<Id> {
@@ -259,7 +334,10 @@ impl<Id> Default for TreeList<Id> {
             hovered: None,
             numbers: true,
             draggable: false,
+            double_clicks: false,
             press: None,
+            on_close: false,
+            last_click: None,
         }
     }
 }
@@ -277,6 +355,23 @@ impl<Id: Clone + PartialEq> TreeList<Id> {
     pub fn draggable(mut self) -> Self {
         self.draggable = true;
         self
+    }
+
+    /// With double clicks on `clicks` rows (`TreeAction::DoubleClick`)
+    #[must_use]
+    pub fn double_clicks(mut self) -> Self {
+        self.double_clicks = true;
+        self
+    }
+
+    /// A press on a row hasn't been released yet (eg a drag)
+    pub const fn is_pressed(&self) -> bool {
+        self.press.is_some()
+    }
+
+    /// The row a press is on until its release
+    pub fn pressed(&self) -> Option<&Id> {
+        self.press.as_ref().map(|press| &press.id)
     }
 
     pub const fn selected(&self) -> Option<&Id> {
@@ -390,6 +485,8 @@ impl<Id: Clone + PartialEq> TreeList<Id> {
         to.map_or(TreeAction::Ignored, |to| self.select(to, rows, area))
     }
 
+    /// `event` in the applet's coords; one outside the list (eg `[-1, -1]`) clears the hover, and a release there
+    /// ends a press (a drag drops on no row)
     pub fn handle_mouse(
         &mut self,
         rows: &[TreeRow<Id>],
@@ -398,15 +495,27 @@ impl<Id: Clone + PartialEq> TreeList<Id> {
     ) -> TreeAction<Id> {
         let count = rows.len();
         let row = self.row_at(count, area, event.position);
+        let on_close = row.is_some_and(|index| {
+            rows[index].closable
+                && event.position[0] >= f64::from(area.left + area.width - close_width())
+        });
         match event.kind {
             MouseEventKind::Motion => {
                 let mut moved = self.hovered != row;
                 self.hovered = row;
+                moved |= std::mem::replace(&mut self.on_close, on_close) != on_close;
                 let zone = DropZone::at(self.layout(count, area).within(event.position[1]));
+                let zone = row.map_or(zone, |index| rows[index].drop_zone(zone));
+                let draggable = self.draggable;
                 if let Some(press) = &mut self.press
+                    && draggable
                     && (press.drag.is_some() || super::dragged(press.position, event.position))
                 {
+                    let started = press.drag.is_none();
                     moved |= press.drag.replace(zone) != Some(zone);
+                    if started {
+                        return TreeAction::DragStart(press.id.clone());
+                    }
                 }
                 if moved {
                     TreeAction::Moved
@@ -432,53 +541,151 @@ impl<Id: Clone + PartialEq> TreeList<Id> {
                 }
             }
             MouseEventKind::Button {
+                button: BTN_RIGHT,
+                pressed: true,
+            } if self.press.is_none() && inside(area, event.position) => TreeAction::Menu {
+                row: row.map(|index| rows[index].id.clone()),
+                position: event.position.map(|coord| coord as f32),
+            },
+            MouseEventKind::Button {
                 button: BTN_LEFT,
                 pressed: true,
-            } => {
-                let Some(index) = row else {
-                    return TreeAction::Ignored;
-                };
-                let left = f64::from(area.left + text_left(rows[index].depth));
-                let x = event.position[0];
-                if rows[index].expander.is_some()
-                    && (left..left + f64::from(expander_width())).contains(&x)
-                {
-                    TreeAction::Toggle(rows[index].id.clone())
-                } else if self.draggable {
-                    self.press = Some(Press {
-                        id: rows[index].id.clone(),
-                        position: event.position,
-                        drag: None,
-                        opens: self.selected_index(rows) == Some(index),
-                    });
-                    self.select(index, rows, area)
-                } else if self.selected_index(rows) == Some(index) {
-                    TreeAction::Open(rows[index].id.clone())
-                } else {
-                    self.select(index, rows, area)
-                }
-            }
+            } => match row {
+                Some(index) => self.press_row(rows, index, event.position, on_close, area),
+                None => TreeAction::Ignored,
+            },
             MouseEventKind::Button {
                 button: BTN_LEFT,
                 pressed: false,
-            } => {
-                let Some(press) = self.press.take() else {
-                    return TreeAction::Ignored;
-                };
-                let onto = row.map(|index| rows[index].id.clone());
-                match (onto, press.drag) {
-                    (Some(onto), Some(zone)) if onto != press.id => TreeAction::Drop {
-                        dragged: press.id,
-                        onto,
-                        zone,
-                    },
-                    // the drag ended
-                    (_, Some(_)) => TreeAction::Moved,
-                    (Some(onto), None) if press.opens && onto == press.id => TreeAction::Open(onto),
-                    _ => TreeAction::Ignored,
+            } => self.release(row.map(|index| &rows[index]), on_close),
+            MouseEventKind::Button { .. } => TreeAction::Ignored,
+        }
+    }
+
+    /// A left press on row `index`: its expander toggles it; else it's held until its release (`release`), selected
+    /// unless it `clicks` or is on its close button; in a plain list it opens if selected, else is selected
+    fn press_row(
+        &mut self,
+        rows: &[TreeRow<Id>],
+        index: usize,
+        position: [f64; 2],
+        on_close: bool,
+        area: &TreeArea,
+    ) -> TreeAction<Id> {
+        let row = &rows[index];
+        let left = f64::from(area.left + text_left(row.depth));
+        if row.expander.is_some()
+            && (left..left + f64::from(expander_width())).contains(&position[0])
+        {
+            return TreeAction::Toggle(row.id.clone());
+        }
+        let selected = self.selected_index(rows) == Some(index);
+        if !(self.draggable || row.clicks || on_close) {
+            return if selected {
+                TreeAction::Open(row.id.clone())
+            } else {
+                self.select(index, rows, area)
+            };
+        }
+        self.press = Some(Press {
+            id: row.id.clone(),
+            position,
+            drag: None,
+            opens: selected || row.clicks,
+            on_close,
+        });
+        // the selection of a `clicks` row follows what opening it does (eg the focus)
+        if row.clicks || on_close {
+            TreeAction::Moved
+        } else {
+            self.select(index, rows, area)
+        }
+    }
+
+    /// A left release on `onto` (`on_close`: its close button): a drag drops, a click opens or closes the row it
+    /// was pressed on
+    fn release(&mut self, onto: Option<&TreeRow<Id>>, on_close: bool) -> TreeAction<Id> {
+        let Some(press) = self.press.take() else {
+            return TreeAction::Ignored;
+        };
+        if let Some(zone) = press.drag {
+            return match onto {
+                Some(onto) if onto.id == press.id => TreeAction::Moved,
+                onto => TreeAction::Drop {
+                    dragged: press.id,
+                    onto: onto.map(|onto| onto.id.clone()),
+                    zone: onto.map_or(zone, |onto| onto.drop_zone(zone)),
+                },
+            };
+        }
+        match onto {
+            Some(onto) if onto.id == press.id && press.on_close => {
+                if on_close {
+                    TreeAction::Close(press.id)
+                } else {
+                    TreeAction::Moved
                 }
             }
-            MouseEventKind::Button { .. } => TreeAction::Ignored,
+            Some(onto) if onto.id == press.id && onto.clicks => self.click(press.id),
+            Some(onto) if onto.id == press.id && press.opens => TreeAction::Open(press.id),
+            _ => TreeAction::Ignored,
+        }
+    }
+
+    /// What's drawn over a row besides its text: its marker, its close button (`closing`: hovered), where a drag
+    /// over it drops
+    fn extras(
+        &self,
+        row: &TreeRow<Id>,
+        closing: bool,
+        drop_zone: Option<DropZone>,
+        width: f32,
+        layout: &Rows,
+    ) -> Vec<UITree> {
+        let palette = &settings::get().palette;
+        let mut parts = Vec::new();
+        if let Some(marker) = row.marker {
+            parts.push(rect(
+                with_opacity(marker),
+                [0.0, 0.0],
+                [MARKER_WIDTH, layout.height],
+            ));
+        }
+        // like a browser tab's, only on the hovered row
+        if closing {
+            let color = if self.on_close {
+                palette.fg
+            } else {
+                palette.inactive
+            };
+            let left = width - close_width() + (close_width() - font_size()) / 2.0;
+            parts.push(
+                layout
+                    .text(
+                        super::text("×", with_opacity(color)),
+                        left,
+                        left + close_width(),
+                    )
+                    .with_pointer(),
+            );
+        }
+        if let Some(zone) = drop_zone {
+            parts.push(drop_marker(row.depth, row.drop_zone(zone), width));
+        }
+        parts
+    }
+
+    /// A click on a `clicks` row: it opens, or on a second click soon after on it (`double_clicks`), double clicks
+    fn click(&mut self, id: Id) -> TreeAction<Id> {
+        let last = self.last_click.take();
+        let double = self.double_clicks
+            && last
+                .is_some_and(|(last, time)| last == id && time.elapsed() < super::double_click());
+        if double {
+            TreeAction::DoubleClick(id)
+        } else {
+            self.last_click = Some((id.clone(), Instant::now()));
+            TreeAction::Open(id)
         }
     }
 
@@ -526,7 +733,8 @@ impl<Id: Clone + PartialEq> TreeList<Id> {
                 let left = text_left(row.depth);
                 let [head, text] = row_spans(row, color);
                 let head_end = left + super::text_width(&head.text);
-                let right = area.width - row.cut;
+                let closing = row.closable && hovered == Some(index);
+                let right = area.width - row.cut - if closing { close_width() } else { 0.0 };
                 let text_end = match &row.icon {
                     None => {
                         let text_end = head_end + super::text_width(&text.text);
@@ -553,12 +761,10 @@ impl<Id: Clone + PartialEq> TreeList<Id> {
                         right,
                     ));
                 }
-                if let Some((_, zone)) = drag
-                    && self.hovered == Some(index)
-                    && !is_dragged
-                {
-                    parts.push(drop_marker(row.depth, zone, area.width));
-                }
+                let drop_zone = drag
+                    .filter(|_| self.hovered == Some(index) && !is_dragged)
+                    .map(|(_, zone)| zone);
+                parts.extend(self.extras(row, closing, drop_zone, area.width, &layout));
                 UITree::new_styled(
                     background.map_or(UIElement::Nothing, UIElement::Backgrounded),
                     Style::absolute(
@@ -580,6 +786,11 @@ impl<Id: Clone + PartialEq> TreeList<Id> {
         ));
         drawn
     }
+}
+
+fn inside(area: &TreeArea, [x, y]: [f64; 2]) -> bool {
+    (f64::from(area.left)..f64::from(area.left + area.width)).contains(&x)
+        && (f64::from(area.top)..f64::from(area.top + area.height)).contains(&y)
 }
 
 /// How many rows fit in `area`
@@ -865,14 +1076,14 @@ mod tests {
         );
         assert_eq!(
             pointer(&mut list, &rows, MouseEventKind::Motion, [200.0, 2.1]),
-            TreeAction::Moved
+            TreeAction::DragStart(0)
         );
         assert_eq!(list.dragged(), Some(&0));
         assert_eq!(
             pointer(&mut list, &rows, release(), [200.0, 2.1]),
             TreeAction::Drop {
                 dragged: 0,
-                onto: 2,
+                onto: Some(2),
                 zone: DropZone::Top
             }
         );
@@ -1089,7 +1300,7 @@ mod tests {
                         assert!(shown_id(id) && drawn_id(id));
                     }
                     TreeAction::Drop { dragged, onto, .. } => {
-                        assert!(dragged != onto && drawn_id(onto));
+                        assert!(onto.is_none_or(|onto| *dragged != onto && drawn_id(&onto)));
                     }
                     TreeAction::Moved if keyed => {
                         let index = list.selected_index(&rows).unwrap();

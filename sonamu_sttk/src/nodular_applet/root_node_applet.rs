@@ -354,6 +354,20 @@ impl RootNodeApplet {
         if self.project_pointer.show(project) {
             self.surface.damage();
         }
+        if project.is_some() {
+            let tree = &self.holder.tree;
+            let screen = tree.active_screen();
+            let focus = tree.screen_focus_path(screen);
+            let rows = project_tree_rows(view_tree_rows(tree, None, screen, false), &focus);
+            let settings = settings::get();
+            let marker = if tree.screen_focus_inside(screen) {
+                settings.border.focused
+            } else {
+                settings.palette.accent
+            };
+            let focused = focused_row(&rows, &focus);
+            self.project_pointer.set_tree(rows, Some((focused, marker)));
+        }
     }
 
     /// Publishes the window (every screen) if damaged and the runner read the last one
@@ -1370,6 +1384,7 @@ impl RootNodeApplet {
             }
         };
         match action {
+            ProjectAction::Tree(action) => self.apply_treeview_action(action),
             ProjectAction::OpenFile(file) => match opener::resolve(&file) {
                 Some(opener) => run(self, opener),
                 None => log::warn!("Nothing opens {}", file.display()),
@@ -2107,6 +2122,34 @@ fn notice(settings: &Settings, text: &str, size: DisplayContainerSize) -> UITree
     )
 }
 
+/// The project's rows of the world's (`view_tree_rows` with no view root): the innermost link holding `focus`
+/// with what's under it, one level up; with none, the root project's, the whole world but its root
+fn project_tree_rows(rows: Vec<TreeviewRow>, focus: &WorldTreePath) -> Vec<TreeviewRow> {
+    let link = rows
+        .iter()
+        .enumerate()
+        .filter(|(_, row)| row.link && focus.starts_with(&row.path))
+        .max_by_key(|(_, row)| row.path.0.len())
+        .map(|(index, row)| (index, row.depth));
+    let (start, depth) = match link {
+        Some(link) => link,
+        // the world's root: its children are the top level
+        None => match rows.first() {
+            Some(root) if root.path.0.is_empty() => (1, root.depth + 1),
+            _ => (0, 0),
+        },
+    };
+    rows.into_iter()
+        .skip(start)
+        .enumerate()
+        .take_while(|(index, row)| link.is_none() || *index == 0 || row.depth > depth)
+        .map(|(_, mut row)| {
+            row.depth -= depth;
+            row
+        })
+        .collect()
+}
+
 /// Starts what the project view reads on its thread, its findings going to the root
 fn watch_projects(
     event_loop: &LoopHandle<'static, RootNodeApplet>,
@@ -2591,6 +2634,7 @@ fn restore_old_focus(tree: &mut NodeTree, saved: &Session) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
     use crate::nodular_applet::{
         AppletContext, AppletSpawner, AppletSpawnerTrait, NodularAppletInitializer, StandardApplet,
     };

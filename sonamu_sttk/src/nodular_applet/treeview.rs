@@ -7,38 +7,28 @@ use crate::{
     icons,
     ui::menu::MenuEvent,
     ui::{
-        self, BTN_LEFT, BTN_RIGHT, INDENT, PAD, Rows, rect, row_height,
-        tree_list::{self, DropZone, TreeArea, TreeList, TreeRow},
+        self, BTN_RIGHT, Rows, row_height,
+        tree_list::{DropZone, TreeAction, TreeArea, TreeList, TreeRow},
         with_opacity,
     },
 };
 use sonamu_common::sap::packets::AppIcon;
 use sonamu_common::{
     sap::packets::{NewApplet, NodeAction, SpawnPosition},
-    settings::{self, Settings},
+    settings,
     utils::tree::{
         tree_node_path::TraversableTree,
         world_tree::{Step, WorldTree, WorldTreePath},
     },
 };
-use std::time::Instant;
 
 use sonamu_ui::{
     color::Color,
-    ui_element::{Style, UIElement, UITree, font_size},
+    ui_element::{Style, UIElement, UITree},
     ui_event::{MouseEvent, MouseEventKind},
 };
 
 pub(super) const TOP_PAD: f32 = 8.0;
-const MARKER_WIDTH: f32 = 6.0;
-/// The clickable width of a row's `▾`/`▸`, from the start of its label
-fn triangle_width() -> f32 {
-    font_size()
-}
-/// The width of a row's close button, at its right end
-pub fn close_width() -> f32 {
-    row_height()
-}
 /// What the menu's `New` items list, and their labels
 const NEW_APPLETS: [(NewApplet, &str); 5] = [
     (NewApplet::Projects, "Project selector"),
@@ -62,6 +52,13 @@ pub struct TreeviewRow {
     closable: bool,
     /// The `‹` row: the view root's parent
     up: bool,
+}
+
+impl TreeviewRow {
+    /// Has a close button: not a root, nor the `‹` row
+    pub const fn closable(&self) -> bool {
+        self.closable
+    }
 }
 
 /// One row per node of the tree, and per element of each applet's inner tree, in DFS order.
@@ -145,23 +142,27 @@ pub(crate) fn focused_row(rows: &[TreeviewRow], focus_path: &WorldTreePath) -> W
         .map_or_else(|| focus_path.clone(), |row| row.path.clone())
 }
 
-/// Mouse state over the treeview
-#[derive(Default)]
+/// Mouse state over the treeview: its list (rows of `TreeviewRow`s, then the `+` row, `None`) clicks, drags,
+/// closes and right clicks them (`ui::tree_list`); it maps those to the tree
 pub struct TreeviewPointer {
-    hovered: Option<usize>,
-    /// The pointer is on the hovered row's close button
-    hovered_close: bool,
-    /// Where in the hovered row the pointer is
-    zone: DropZone,
-    press: Option<Press>,
     /// Draws the rows (and the `+` row, `None`), scrolls them, and selects the focused one (its keys are traversal's)
     list: TreeList<Option<WorldTreePath>>,
+    /// The `+` row is hovered, pinned at the bottom or in the list
+    plus_hovered: bool,
     /// The focused row last scrolled to, so it is scrolled to again only when focus moves
     followed: Option<WorldTreePath>,
     /// Opened by a right click
     menu: Option<Menu<WorldTreePath>>,
-    /// The last click on a row's name, to tell a double click
-    last_click: Option<(WorldTreePath, Instant)>,
+}
+impl Default for TreeviewPointer {
+    fn default() -> Self {
+        Self {
+            list: TreeList::new(true).draggable().double_clicks(),
+            plus_hovered: false,
+            followed: None,
+            menu: None,
+        }
+    }
 }
 
 /// A right-click menu: actions on a node (a row's path, or a zoom-out view pane's node), or what can be added
@@ -216,7 +217,7 @@ impl<T> Menu<T> {
     }
 }
 
-#[derive(Clone, Copy)]
+#[derive(Debug, Clone, Copy)]
 pub(super) enum MenuItem {
     /// Lists what can be added, as a child or as the next sibling
     New {
@@ -263,7 +264,7 @@ fn new_items(sibling: bool) -> Vec<MenuItem> {
 /// Where a drop on `row` goes: the path of the parent, and the position among its children.
 /// Roots (incl. inner roots) and `‹` rows have no siblings, so they are appended to.
 /// An applet that can't insert there (eg one without a `NodeTree`) appends or gives it back.
-fn drop_target(row: &TreeviewRow, zone: DropZone) -> (WorldTreePath, SpawnPosition) {
+pub(super) fn drop_target(row: &TreeviewRow, zone: DropZone) -> (WorldTreePath, SpawnPosition) {
     let append = || (row.path.clone(), SpawnPosition::AppendChild);
     let Some((&last, parent)) = row.path.0.split_last().filter(|_| row.closable) else {
         return append();
@@ -279,16 +280,6 @@ fn drop_target(row: &TreeviewRow, zone: DropZone) -> (WorldTreePath, SpawnPositi
         Step::Inner(_) => SpawnPosition::InsertInner { child_index },
     };
     (WorldTreePath(parent.to_vec()), position)
-}
-
-struct Press {
-    path: WorldTreePath,
-    position: [f64; 2],
-    dragging: bool,
-    /// On the row's `▾`/`▸` (a click collapses or expands it instead of focusing it)
-    on_triangle: bool,
-    /// On the row's close button, so a click closes it
-    on_close: bool,
 }
 
 pub enum TreeviewAction {
@@ -316,43 +307,25 @@ pub struct TreeviewResponse {
 impl TreeviewPointer {
     /// A press that started on a row hasn't been released yet, or its menu is open
     pub const fn is_pressed(&self) -> bool {
-        self.press.is_some() || self.menu.is_some()
+        self.list.is_pressed() || self.menu.is_some()
     }
 
-    /// The menu's part of `handle_mouse`; `None` if the event is the rows'
+    /// The open menu's part of `handle_mouse`; `None` if the event is the rows'
     fn handle_menu_mouse(
         &mut self,
         event: &MouseEvent,
         in_treeview: bool,
-        row: Option<&TreeviewRow>,
-        general: &WorldTreePath,
         size: [f32; 2],
     ) -> Option<TreeviewResponse> {
-        let response = |action, damaged| {
-            Some(TreeviewResponse {
-                action,
-                consumed: in_treeview,
-                damaged,
-            })
-        };
-        if let MouseEventKind::Button {
-            button: BTN_RIGHT,
-            pressed: true,
-        } = event.kind
-            && in_treeview
-            && self.press.is_none()
-        {
-            let position = event.position.map(|coord| coord as f32);
-            let (target, items) = match row.filter(|row| !row.up) {
-                Some(row) => (row.path.clone(), node_items(row.closable, true)),
-                None => (general.clone(), new_items(false)),
-            };
-            self.menu = Some(Menu::new(target, items, position));
-            return response(None, true);
-        }
         let menu = self.menu.as_mut()?;
         let action = match menu.handle_mouse(event, size)? {
-            MenuEvent::Stay { damaged } => return response(None, damaged),
+            MenuEvent::Stay { damaged } => {
+                return Some(TreeviewResponse {
+                    action: None,
+                    consumed: in_treeview,
+                    damaged,
+                });
+            }
             MenuEvent::Close(Some(MenuItem::Action(action))) => {
                 Some(TreeviewAction::Node(menu.target.clone(), action))
             }
@@ -362,60 +335,26 @@ impl TreeviewPointer {
             MenuEvent::Close(_) => None,
         };
         self.menu = None;
-        response(action, true)
-    }
-
-    /// A click: pressed and released on the same row
-    fn click_action(&mut self, press: &Press, row: Option<&TreeviewRow>) -> Option<TreeviewAction> {
-        let last_click = self.last_click.take();
-        row.filter(|row| row.path == press.path).map(|row| {
-            let target = row.path.clone();
-            let double = last_click
-                .is_some_and(|(path, time)| path == target && time.elapsed() < ui::double_click());
-            if !press.on_close && !press.on_triangle && !double {
-                self.last_click = Some((target.clone(), Instant::now()));
-            }
-            if press.on_close {
-                TreeviewAction::Node(target, NodeAction::Close)
-            } else if press.on_triangle {
-                TreeviewAction::ToggleCollapsed(target)
-            } else if double {
-                TreeviewAction::SetViewRoot(target)
-            } else {
-                TreeviewAction::Focus(target)
-            }
+        Some(TreeviewResponse {
+            action,
+            consumed: in_treeview,
+            damaged: true,
         })
     }
 
-    /// The list's hover and scrolling; no hover while dragging: the drop marker shows where
-    fn list_hover(
+    /// Opens the menu at `position`: a node row's actions, else (empty space, `‹`, `+`) what can be added at
+    /// `general`
+    fn open_menu(
         &mut self,
-        event: &MouseEvent,
-        in_treeview: bool,
-        rows: &[TreeviewRow],
-        area: &TreeArea,
-        plus_listed: bool,
+        row: Option<&TreeviewRow>,
+        general: &WorldTreePath,
+        position: [f32; 2],
     ) {
-        if matches!(event.kind, MouseEventKind::Button { .. }) {
-            return;
-        }
-        let dragging = self.press.as_ref().is_some_and(|press| press.dragging);
-        let mut list_rows = list_rows(rows, None, None);
-        if plus_listed {
-            list_rows.push(plus_row(false));
-        }
-        let away = MouseEvent {
-            kind: MouseEventKind::Motion,
-            position: [-1.0; 2],
-            ..*event
+        let (target, items) = match row.filter(|row| !row.up) {
+            Some(row) => (row.path.clone(), node_items(row.closable, true)),
+            None => (general.clone(), new_items(false)),
         };
-        let scroll = matches!(event.kind, MouseEventKind::Scroll { .. });
-        if in_treeview && (scroll || !dragging) {
-            self.list.handle_mouse(&list_rows, event, area);
-        }
-        if !in_treeview || dragging {
-            self.list.handle_mouse(&list_rows, &away, area);
-        }
+        self.menu = Some(Menu::new(target, items, position));
     }
 
     /// `position` is relative to the treeview's top-left; `in_treeview` is whether it's over the treeview.
@@ -426,186 +365,89 @@ impl TreeviewPointer {
         in_treeview: bool,
         rows: &[TreeviewRow],
         general: &WorldTreePath,
-        [width, height]: [f32; 2],
+        size: [f32; 2],
     ) -> TreeviewResponse {
-        let [x, y] = event.position;
-        let (area, pinned) = list_area(rows.len(), [width, height]);
-        // before the rows are hit: a scroll moves them
-        self.list_hover(event, in_treeview, rows, &area, pinned.is_none());
-        let layout = self
-            .list
-            .layout(rows.len() + usize::from(pinned.is_none()), &area);
-        let index = in_treeview
-            .then(|| row_at(&layout, &area, pinned, rows.len(), y))
-            .flatten();
-        let row = index.filter(|&index| index < rows.len());
-        let on_add = index == Some(rows.len());
-
-        let within = layout.within(y);
-        let zone = row.map_or(DropZone::Middle, |_| DropZone::at(within));
-        if let Some(response) = self.handle_menu_mouse(
-            event,
-            in_treeview,
-            row.map(|index| &rows[index]),
-            general,
-            [width, height],
-        ) {
+        if let Some(response) = self.handle_menu_mouse(event, in_treeview, size) {
             return response;
         }
-        let on_close =
-            row.is_some_and(|index| rows[index].closable && x >= f64::from(width - close_width()));
-        // the `+` row's too, which draws its own hover
-        let hovered = index.filter(|&index| index <= rows.len());
-        let mut damaged = std::mem::replace(&mut self.hovered, hovered) != hovered;
-        damaged |= std::mem::replace(&mut self.hovered_close, on_close) != on_close;
-        damaged |= std::mem::replace(&mut self.zone, zone) != zone;
-        let mut action = None;
-        let consumed = in_treeview || self.press.is_some();
-
-        match event.kind {
-            MouseEventKind::Motion => {
-                if let Some(press) = &mut self.press
-                    && !press.dragging
-                    && ui::dragged(press.position, event.position)
-                {
-                    press.dragging = true;
-                    action = Some(TreeviewAction::StartDrag(press.path.clone()));
-                    damaged = true;
-                }
-            }
-            MouseEventKind::Button {
-                button: BTN_LEFT,
-                pressed: true,
-            } if on_add && self.press.is_none() => {
-                action = Some(TreeviewAction::Node(
-                    general.clone(),
-                    NodeAction::Spawn {
-                        applet: NewApplet::Projects,
-                        sibling: false,
-                    },
-                ));
-            }
-            MouseEventKind::Button {
-                button: BTN_LEFT,
-                pressed: true,
-            } => {
-                if let Some(index) = row {
-                    let row = &rows[index];
-                    let text_left = f64::from(PAD + row.depth as f32 * INDENT);
-                    self.press = Some(Press {
-                        path: row.path.clone(),
-                        position: event.position,
-                        dragging: false,
-                        on_triangle: has_triangle(row)
-                            && (text_left..text_left + f64::from(triangle_width()))
-                                .contains(&event.position[0]),
-                        on_close,
-                    });
-                }
-            }
-            MouseEventKind::Button {
-                button: BTN_LEFT,
-                pressed: false,
-            } => {
-                if let Some(press) = self.press.take() {
-                    action = if press.dragging {
-                        Some(TreeviewAction::Drop(
-                            row.map(|index| drop_target(&rows[index], zone))
-                                .or_else(|| {
-                                    on_add.then(|| (general.clone(), SpawnPosition::AppendChild))
-                                }),
-                        ))
-                    } else {
-                        self.click_action(&press, row.map(|index| &rows[index]))
-                    };
-                    damaged = true;
-                }
-            }
-            // scrolled by the list
-            MouseEventKind::Scroll { .. } => damaged |= in_treeview,
-            MouseEventKind::Button { .. } => {}
+        let (area, pinned) = list_area(rows.len(), size);
+        let mut list_rows = list_rows(rows, None);
+        if pinned.is_none() {
+            list_rows.push(plus_row(false));
         }
-
-        TreeviewResponse {
-            action,
-            consumed,
-            damaged,
-        }
-    }
-
-    /// The `×` that closes a hovered row, in `layout`'s row
-    fn close_button(&self, width: f32, settings: &Settings, layout: &Rows) -> UITree {
-        let color = if self.hovered_close {
-            settings.palette.fg
+        let pressed = self.list.is_pressed();
+        let on_pinned_plus =
+            in_treeview && pinned.is_some_and(|plus| event.position[1] >= f64::from(plus.top));
+        // outside, or on the pinned `+` row: on no row of the list (and no scrolling it)
+        let list_event = if in_treeview && !on_pinned_plus {
+            *event
         } else {
-            settings.palette.inactive
+            MouseEvent {
+                kind: match event.kind {
+                    MouseEventKind::Scroll { .. } => MouseEventKind::Motion,
+                    kind => kind,
+                },
+                position: [-1.0; 2],
+                ..*event
+            }
         };
-        let left = width - close_width() + (close_width() - font_size()) / 2.0;
-        layout
-            .text(
-                ui::text("×", with_opacity(color)),
-                left,
-                left + close_width(),
+        let list_action = self.list.handle_mouse(&list_rows, &list_event, &area);
+        let plus_hovered = !self.list.is_pressed()
+            && (on_pinned_plus
+                || (pinned.is_none() && in_treeview && self.list.hovered() == Some(rows.len())));
+        let mut damaged = std::mem::replace(&mut self.plus_hovered, plus_hovered) != plus_hovered;
+        damaged |= list_action != TreeAction::Ignored;
+        let row_of = |path: &WorldTreePath| rows.iter().find(|row| &row.path == path);
+        let add = || {
+            TreeviewAction::Node(
+                general.clone(),
+                NodeAction::Spawn {
+                    applet: NewApplet::Projects,
+                    sibling: false,
+                },
             )
-            .with_pointer()
-    }
-
-    /// Where a drag over the row drops: a line between siblings, else a border around the row (into it)
-    fn drop_marker(&self, row: &TreeviewRow, width: f32) -> UITree {
-        let zone = match drop_target(row, self.zone).1 {
-            SpawnPosition::AppendChild => DropZone::Middle,
-            _ => self.zone,
         };
-        tree_list::drop_marker(row.depth, zone, width)
-    }
-
-    /// What the treeview adds over row `index` (drawn by the list): focus marker, close button, drop marker, the
-    /// clickable `▾`/`▸`
-    fn row_extras(
-        &self,
-        index: usize,
-        row: &TreeviewRow,
-        focused_row: &WorldTreePath,
-        focus_inner: bool,
-        width: f32,
-        layout: &Rows,
-    ) -> Option<UITree> {
-        let settings = settings::get();
-        let dragging = self.press.as_ref().filter(|press| press.dragging);
-        let is_hovered = self.hovered == Some(index);
-        let is_dragged = dragging.is_some_and(|press| press.path == row.path);
-        let mut parts = Vec::new();
-        if row.path == *focused_row {
-            let marker = if focus_inner {
-                settings.border.focused
-            } else {
-                settings.palette.accent
-            };
-            parts.push(rect(
-                with_opacity(marker),
-                [0.0, 0.0],
-                [MARKER_WIDTH, row_height()],
-            ));
+        let action = match list_action {
+            TreeAction::Ignored | TreeAction::Moved => None,
+            TreeAction::Open(Some(path)) => Some(TreeviewAction::Focus(path)),
+            TreeAction::DoubleClick(Some(path)) => Some(TreeviewAction::SetViewRoot(path)),
+            TreeAction::Open(None) | TreeAction::DoubleClick(None) => Some(add()),
+            TreeAction::Toggle(path) => path.map(TreeviewAction::ToggleCollapsed),
+            TreeAction::Close(path) => {
+                path.map(|path| TreeviewAction::Node(path, NodeAction::Close))
+            }
+            TreeAction::DragStart(path) => path.map(TreeviewAction::StartDrag),
+            TreeAction::Drop { onto, zone, .. } => Some(TreeviewAction::Drop(match onto {
+                Some(Some(path)) => row_of(&path).map(|row| drop_target(row, zone)),
+                Some(None) => Some((general.clone(), SpawnPosition::AppendChild)),
+                None => on_pinned_plus.then(|| (general.clone(), SpawnPosition::AppendChild)),
+            })),
+            TreeAction::Menu { row, position } => {
+                self.open_menu(row.flatten().as_ref().and_then(row_of), general, position);
+                None
+            }
+        };
+        // the pinned `+` row, out of the list
+        let action = match event.kind {
+            MouseEventKind::Button {
+                button,
+                pressed: true,
+            } if on_pinned_plus && !pressed => {
+                if button == BTN_RIGHT {
+                    self.open_menu(None, general, event.position.map(|coord| coord as f32));
+                    damaged = true;
+                    None
+                } else {
+                    Some(add())
+                }
+            }
+            _ => action,
+        };
+        TreeviewResponse {
+            damaged,
+            action,
+            consumed: in_treeview || pressed,
         }
-        // like a browser tab's, only on the hovered row
-        if row.closable && is_hovered && dragging.is_none() {
-            parts.push(self.close_button(width, &settings, &Rows::new(0.0)));
-        }
-        if has_triangle(row) {
-            let text_left = PAD + row.depth as f32 * INDENT;
-            parts.push(
-                UITree::leaf_styled(
-                    UIElement::Nothing,
-                    Style::absolute([text_left, 0.0], [triangle_width(), row_height()]),
-                )
-                .with_pointer(),
-            );
-        }
-        if dragging.is_some() && is_hovered && !is_dragged {
-            parts.push(self.drop_marker(row, width));
-        }
-        (!parts.is_empty())
-            .then(|| UITree::new_styled(UIElement::Nothing, layout.style(index, 0.0, width), parts))
     }
 
     /// Scrolls to the focused row if focus moved there since the last render
@@ -616,20 +458,17 @@ impl TreeviewPointer {
         focus_path: &WorldTreePath,
         focus_inner: bool,
     ) -> UITree {
+        let settings = settings::get();
         let focused_row = focused_row(rows, focus_path);
-        let dragged = self
-            .press
-            .as_ref()
-            .filter(|press| press.dragging)
-            .map(|press| press.path.clone());
-        let closing = self
-            .hovered
-            .filter(|&index| dragged.is_none() && rows.get(index).is_some_and(|row| row.closable));
-        let plus_hovered = dragged.is_none() && self.hovered == Some(rows.len());
-        let mut list_rows = list_rows(rows, dragged.as_ref(), closing);
+        let marker = if focus_inner {
+            settings.border.focused
+        } else {
+            settings.palette.accent
+        };
+        let mut list_rows = list_rows(rows, Some((&focused_row, marker)));
         let (area, pinned) = list_area(rows.len(), [width, height]);
         if pinned.is_none() {
-            list_rows.push(plus_row(plus_hovered));
+            list_rows.push(plus_row(self.plus_hovered));
         }
         if self.followed.as_ref() != Some(&focused_row) {
             self.list
@@ -643,14 +482,14 @@ impl TreeviewPointer {
                 .len()
                 .min(layout.scroll + layout.fitting(area.top + area.height));
         let left = (width - ui::text_width("+")) / 2.0;
-        let plus = ui::text("+", with_opacity(settings::get().palette.fg));
+        let plus = ui::text("+", with_opacity(settings.palette.fg));
         match pinned {
             Some(pinned) => children.push(
                 pinned
                     .row(
                         0,
                         width,
-                        Some(plus_bg(plus_hovered)),
+                        Some(plus_bg(self.plus_hovered)),
                         vec![pinned.text(plus, left, width)],
                     )
                     .with_pointer(),
@@ -662,25 +501,11 @@ impl TreeviewPointer {
             )),
             None => {}
         }
-        children.extend(
-            shown
-                .filter(|&index| index < rows.len())
-                .filter_map(|index| {
-                    self.row_extras(
-                        index,
-                        &rows[index],
-                        &focused_row,
-                        focus_inner,
-                        width,
-                        &layout,
-                    )
-                }),
-        );
         if let Some(menu) = &self.menu {
             children.push(menu.render([width, height]));
         }
         UITree::new_styled(
-            UIElement::Backgrounded(ui::panel_bg(&settings::get().palette)),
+            UIElement::Backgrounded(ui::panel_bg(&settings.palette)),
             Style::full_size(),
             children,
         )
@@ -707,35 +532,15 @@ fn list_area(count: usize, [width, height]: [f32; 2]) -> (TreeArea, Option<Rows>
     (area, Some(Rows::new(plus_top)))
 }
 
-/// The index of the row (`count`: the `+` row's, `pinned` or not) at `y`, from the list's `layout` in `area`
-fn row_at(
-    layout: &Rows,
-    area: &TreeArea,
-    pinned: Option<Rows>,
-    count: usize,
-    y: f64,
-) -> Option<usize> {
-    match pinned {
-        Some(plus) if y >= f64::from(plus.top) => Some(count),
-        // only the rows that fit whole are drawn: what is left above the `+` row is no row
-        Some(_) => {
-            let end = count.min(layout.scroll + layout.fitting(area.top + area.height));
-            layout.row_at(y).filter(|&index| index < end)
-        }
-        None => layout.row_at(y),
-    }
-}
-
-/// The rows as the list draws them: `▾`/`▸` as expanders, inactive (and `dragged`) ones dim with their mark not
-/// underlined, links underlined; the one showing its close button (`closing`) keeps room for it
-fn list_rows(
+/// The rows as the list draws them: `▾`/`▸` as expanders, inactive ones dim with their mark not underlined, links
+/// underlined, the `focused` one marked in its color; a click focuses one, a double click sets the view root;
+/// nodes (not roots, nor `‹`) are closable and take drops beside them
+pub(super) fn list_rows(
     rows: &[TreeviewRow],
-    dragged: Option<&WorldTreePath>,
-    closing: Option<usize>,
+    focused: Option<(&WorldTreePath, Color)>,
 ) -> Vec<TreeRow<Option<WorldTreePath>>> {
     rows.iter()
-        .enumerate()
-        .map(|(index, row)| {
+        .map(|row| {
             let (expander, label) = match row.label.strip_prefix('▾') {
                 Some(label) => (Some(false), label),
                 None => match row.label.strip_prefix('▸') {
@@ -758,13 +563,14 @@ fn list_rows(
                 icon,
                 color: row.color,
                 expander,
-                dim: is_inactive(row) || dragged == Some(&row.path),
+                dim: is_inactive(row),
                 underline: row.link,
-                cut: if closing == Some(index) {
-                    close_width()
-                } else {
-                    0.0
-                },
+                clicks: true,
+                closable: row.closable,
+                drops_beside: row.closable,
+                marker: focused
+                    .filter(|(path, _)| **path == row.path)
+                    .map(|(_, color)| color),
                 ..TreeRow::new(
                     Some(row.path.clone()),
                     row.depth,
@@ -780,6 +586,8 @@ fn list_rows(
 fn plus_row(hovered: bool) -> TreeRow<Option<WorldTreePath>> {
     TreeRow {
         background: Some(plus_bg(hovered)),
+        clicks: true,
+        drops_beside: false,
         ..TreeRow::new(None, 0, "")
     }
 }
@@ -800,14 +608,10 @@ fn is_inactive(row: &TreeviewRow) -> bool {
         .starts_with(INACTIVE_MARK.trim_end())
 }
 
-/// Its label starts with a `▾`/`▸` that collapses or expands it when clicked
-fn has_triangle(row: &TreeviewRow) -> bool {
-    row.label.starts_with(['▾', '▸'])
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::ui::BTN_LEFT;
 
     /// A top-level node's row
     fn row(index: usize) -> TreeviewRow {
@@ -851,7 +655,7 @@ mod tests {
             &mut pointer,
             mouse([20.0, on_row[1] + 40.0], MouseEventKind::Motion),
         );
-        assert!(pointer.press.as_ref().is_some_and(|press| press.dragging));
+        assert!(pointer.list.dragged().is_some());
         let wheel = MouseEventKind::Scroll {
             delta: [0.0, 0.0],
             v120: Some([0, 120]),
@@ -876,13 +680,18 @@ mod tests {
             button,
             pressed: true,
         };
-        let response = pointer.handle_mouse(
+        pointer.handle_mouse(
             &mouse(on_plus, press(BTN_LEFT)),
             true,
             &rows,
             &general,
             size,
         );
+        let release = MouseEventKind::Button {
+            button: BTN_LEFT,
+            pressed: false,
+        };
+        let response = pointer.handle_mouse(&mouse(on_plus, release), true, &rows, &general, size);
         assert!(matches!(
             response.action,
             Some(TreeviewAction::Node(path, NodeAction::Spawn { applet: NewApplet::Projects, sibling: false }))
@@ -919,10 +728,7 @@ mod tests {
         ));
         let above = [20.0, on_plus[1] - f64::from(row_height())];
         pointer.handle_mouse(&mouse(above, press), true, &rows, &general, size);
-        assert_eq!(
-            pointer.press.as_ref().map(|press| &press.path),
-            Some(&rows[3].path)
-        );
+        assert_eq!(pointer.list.pressed(), Some(&Some(rows[3].path.clone())));
     }
 
     /// Rows that don't all fit: the part of a row left above the pinned `+` row shows none, so a press there
@@ -940,13 +746,10 @@ mod tests {
         // 4 rows fit above the `+` row; the 5th would start here
         let below = [20.0, f64::from(TOP_PAD + 4.25 * row_height())];
         pointer.handle_mouse(&mouse(below, press), true, &rows, &general, size);
-        assert!(pointer.press.is_none());
+        assert!(!pointer.list.is_pressed());
         let last = [20.0, f64::from(TOP_PAD + 3.5 * row_height())];
         pointer.handle_mouse(&mouse(last, press), true, &rows, &general, size);
-        assert_eq!(
-            pointer.press.as_ref().map(|press| &press.path),
-            Some(&rows[3].path)
-        );
+        assert_eq!(pointer.list.pressed(), Some(&Some(rows[3].path.clone())));
     }
 
     /// A node whose name starts like the `‹` row gets a node's menu, the `‹` row the empty space's

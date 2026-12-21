@@ -365,8 +365,14 @@ impl FileManagerApplet {
     /// What the list asked: a directory toggles, a file opens
     fn list_action(&mut self, action: TreeAction<PathBuf>) {
         match action {
-            // not draggable
-            TreeAction::Ignored | TreeAction::Moved | TreeAction::Drop { .. } => {}
+            // not draggable, nothing closable, no menu
+            TreeAction::Ignored
+            | TreeAction::Moved
+            | TreeAction::Drop { .. }
+            | TreeAction::DoubleClick(_)
+            | TreeAction::Close(_)
+            | TreeAction::DragStart(_)
+            | TreeAction::Menu { .. } => {}
             TreeAction::Open(path) if !path.is_dir() => self.open(path),
             TreeAction::Open(path) | TreeAction::Toggle(path) => {
                 if !self.expanded.remove(&path) {

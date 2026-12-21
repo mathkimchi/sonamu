@@ -461,7 +461,7 @@ impl ProjectManagerApplet {
             TreeAction::Open(row) if self.renaming.is_none() => self.open_row(row),
             TreeAction::Drop {
                 dragged,
-                onto,
+                onto: Some(onto),
                 zone,
             } => self.drop(dragged, onto, zone),
             TreeAction::Moved

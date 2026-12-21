@@ -1,11 +1,9 @@
 //! The history as a side view (#162): the closed nodes, newest first
 
-use super::{
-    history::{self, Closed},
-    treeview::close_width,
-};
+use super::history::{self, Closed};
 use crate::{
     session::saved_label,
+    ui::tree_list::close_width,
     ui::{self, BTN_LEFT, PAD, Rows, char_width, row_height, with_opacity},
 };
 use sonamu_common::settings::{self, HistoryMode, Settings};

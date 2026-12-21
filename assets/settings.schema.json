@@ -591,6 +591,11 @@
           ]
         },
         {
+          "description": "The project's part of the tree view (its link's contents; for the root project, the world), folded alike",
+          "type": "string",
+          "const": "tree"
+        },
+        {
           "description": "The project's directory as a file tree",
           "type": "string",
           "const": "folder"

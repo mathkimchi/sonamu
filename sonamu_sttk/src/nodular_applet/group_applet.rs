@@ -619,10 +619,15 @@ impl GroupApplet {
     /// What the sub-project list asked for
     fn sub_project_action(&mut self, action: TreeAction<SubRow>) {
         match action {
-            TreeAction::Ignored | TreeAction::Moved => {}
+            TreeAction::Ignored
+            | TreeAction::Moved
+            | TreeAction::DoubleClick(_)
+            | TreeAction::Close(_)
+            | TreeAction::DragStart(_)
+            | TreeAction::Menu { .. } => {}
             TreeAction::Drop {
                 dragged,
-                onto: SubRow::Project(to),
+                onto: Some(SubRow::Project(to)),
                 zone,
             } => {
                 let dropped = match dragged {

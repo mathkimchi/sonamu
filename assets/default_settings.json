@@ -41,7 +41,7 @@
   },
   "zoom_out": { "child_previews": true, "view": "free" },
   "history": { "mode": "full", "limit": 100 },
-  "project_view": { "sections": ["folder", "sub_projects", "claude_sessions", "branches"] },
+  "project_view": { "sections": ["tree", "folder", "claude_sessions", "branches", "sub_projects"] },
   "notifications": { "timeout": 5.0 },
   "keybinds": {
     "Global": [

@@ -729,6 +729,8 @@ pub struct ProjectViewSettings {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum ProjectViewSection {
+    /// The project's part of the tree view (its link's contents; for the root project, the world), folded alike
+    Tree,
     /// The project's directory as a file tree
     Folder,
     SubProjects,
@@ -738,17 +740,19 @@ pub enum ProjectViewSection {
     Branches,
 }
 impl ProjectViewSection {
-    pub const ALL: [Self; 4] = [
+    pub const ALL: [Self; 5] = [
+        Self::Tree,
         Self::Folder,
-        Self::SubProjects,
         Self::ClaudeSessions,
         Self::Branches,
+        Self::SubProjects,
     ];
 
     /// Its name in the settings, eg `sub_projects`
     #[must_use]
     pub fn name(self) -> &'static str {
         match self {
+            Self::Tree => "tree",
             Self::Folder => "folder",
             Self::SubProjects => "sub_projects",
             Self::ClaudeSessions => "claude_sessions",
