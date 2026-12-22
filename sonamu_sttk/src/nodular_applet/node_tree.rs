@@ -4542,6 +4542,44 @@ mod tests {
             .0
     }
 
+    /// The side view opening or closing keeps the same half width children in sight, whichever has focus (#191)
+    #[test]
+    fn resizing_keeps_the_strip_on_the_same_children() {
+        let (wide, narrow) = (1601, 1200);
+        for (before, after) in [(narrow, wide), (wide, narrow)] {
+            // focus comes from either side, leaving the strip at that edge
+            for (from, to) in [(3, 2), (2, 3), (4, 3), (1, 2)] {
+                let (mut tree, uids) = flat(6);
+                let ids: Vec<NodeId> = uids.iter().map(|&uid| node_with_uid(&tree, uid)).collect();
+                for &id in &ids {
+                    tree.toggle_half(id);
+                }
+                let shown = |tree: &mut NodeTree, width| {
+                    tree.latest_size = Some(DisplayContainerSize::new(width, 1000));
+                    tree.update_layout();
+                    let mut shown: Vec<NodeId> = tree.panes.iter().map(|pane| pane.node).collect();
+                    shown.sort_unstable();
+                    shown
+                };
+                tree.focus(ids[from], false);
+                shown(&mut tree, before);
+                tree.focus(ids[to], false);
+                let kept = shown(&mut tree, before);
+                assert_eq!(kept.len(), 2);
+                assert_eq!(
+                    shown(&mut tree, after),
+                    kept,
+                    "{before} to {after}, {from} to {to}"
+                );
+                assert_eq!(
+                    shown(&mut tree, before),
+                    kept,
+                    "back to {before}, {from} to {to}"
+                );
+            }
+        }
+    }
+
     /// A restored node goes right after its previous sibling, keeping its uid (#162)
     #[test]
     fn restore_closed_goes_after_prev() {
