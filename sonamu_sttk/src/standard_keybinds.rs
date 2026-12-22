@@ -161,7 +161,7 @@ pub struct CommandSpec {
 }
 
 /// Every command a keybind can run (see `.claude/SETTINGS.md`): the node's (`standard_keybind`), the root's
-/// (`RootKeybind`, `buffer_mode`, `search`, `traverse`) and the runner's (`pluck_place`)
+/// (`RootKeybind`, `buffer_mode`, `search`, `traverse`) and the runner's (`pluck_place`, `brightness`, `launcher`)
 pub const KEYBIND_COMMANDS: &[CommandSpec] = &[
     CommandSpec {
         name: "quit",
@@ -254,6 +254,10 @@ pub const KEYBIND_COMMANDS: &[CommandSpec] = &[
     CommandSpec {
         name: "brightness",
         args: ArgKind::Offset,
+    },
+    CommandSpec {
+        name: "launcher",
+        args: ArgKind::None,
     },
     CommandSpec {
         name: "view_root",

@@ -29,7 +29,8 @@
       {"mods": ["ctrl", "shift"], "key": "q", "command": "quit"},
       {"mods": ["logo", "shift"], "key": "?", "command": "help"},
       {"mods": ["logo"], "key": "escape", "command": "buffer_mode"},
-      {"mods": ["logo"], "key": "/", "command": "search"}
+      {"mods": ["logo"], "key": "/", "command": "search"},
+      {"mods": ["logo"], "key": "d", "command": "launcher"}
     ],
     "Windows": [
       {"mods": ["logo"], "key": "t", "command": "spawn_terminal"},

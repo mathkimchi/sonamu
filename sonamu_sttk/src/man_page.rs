@@ -144,6 +144,7 @@ fn describe(action: &Action) -> String {
         ("spawn_browser_sibling", _) => "spawn browser as sibling".to_owned(),
         ("url_bar", _) => "type in the page's url bar".to_owned(),
         ("swap_sibling", _) => format!("swap with the {} sibling", direction(number(0))),
+        ("launcher", _) => "toggle the app launcher".to_owned(),
         ("pluck_place", _) => "pluck/place the focused node".to_owned(),
         ("brightness", _) => match number(0) {
             Some(step) if step < 0 => format!("dim the screen under the pointer by {}%", -step),

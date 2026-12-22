@@ -144,12 +144,15 @@ impl StatusBarApplet {
 
     /// `sonamu.bar_layout(left, right)` (its effect limit is checked by the root)
     fn command(&mut self, name: &str, args: &[Value]) -> command::CommandResult {
-        if name != "bar_layout" {
-            return Err(command::unknown(name));
+        match name {
+            "bar_layout" => {
+                let left = command::strings_arg(args, 0)?;
+                let right = command::strings_arg(args, 1)?;
+                self.bar.set_layout(&left, &right)?;
+            }
+            "launcher" => self.bar.toggle_launcher(),
+            _ => return Err(command::unknown(name)),
         }
-        let left = command::strings_arg(args, 0)?;
-        let right = command::strings_arg(args, 1)?;
-        self.bar.set_layout(&left, &right)?;
         Ok(Value::Nil)
     }
 

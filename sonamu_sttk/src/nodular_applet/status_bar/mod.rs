@@ -1177,6 +1177,11 @@ impl StatusBar {
         self.set_popup(None);
     }
 
+    /// The `launcher` keybind: opens the app launcher, or closes it
+    pub fn toggle_launcher(&mut self) {
+        self.set_popup(self.launcher.is_none().then_some(Popup::Launcher));
+    }
+
     /// Whether keys go to the bar (the launcher's search), not the focused applet
     pub fn wants_keys(&self) -> bool {
         self.launcher.is_some()

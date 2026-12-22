@@ -526,8 +526,9 @@ impl AppletRunner {
         took
     }
 
-    /// Gives the bar keys while it wants them all (eg its launcher's search; not Super+Esc, the buffer line's), and a
-    /// bare Esc while its popup is open (not in buffer mode); whether it took the key
+    /// Gives the bar keys while it wants them all (eg its launcher's search; not Super+Esc, the buffer line's, nor the
+    /// `launcher` keybind, which closes it), and a bare Esc while its popup is open (not in buffer mode); whether it
+    /// took the key
     fn bar_key(&mut self, event: &UIEvent) -> bool {
         let UIEvent::Key {
             symbol,
@@ -541,6 +542,8 @@ impl AppletRunner {
         let esc = matches!(symbol, Some(KeySymbol::Escape));
         let took = if self.bar_input.keys {
             !(esc && modifiers.logo)
+                && sonamu_common::settings::keybind_command(event, modifiers)
+                    .is_none_or(|(command, _)| command != "launcher")
         } else {
             pressed
                 && esc
@@ -572,7 +575,7 @@ impl AppletRunner {
         }
     }
 
-    /// A keybind to one of the runner's commands (`pluck_place`, `brightness`); whether it was one
+    /// A keybind to one of the runner's commands (`pluck_place`, `brightness`, `launcher`); whether it was one
     fn runner_keybind(&mut self, event: &UIEvent) -> bool {
         let UIEvent::Key { modifiers, .. } = *event else {
             return false;
@@ -585,6 +588,15 @@ impl AppletRunner {
             Some((command, args)) if command == "brightness" => {
                 let step = args.first().and_then(serde_json::Value::as_i64);
                 self.step_brightness(step.unwrap_or_default());
+            }
+            // the bar's, like `StandardRequest::BarCommand`; nobody reads the reply
+            Some((name, _)) if name == "launcher" => {
+                let (reply, _) = std::sync::mpsc::channel();
+                self.bar_client.send_event(StandardEvent::Command {
+                    name,
+                    args: Vec::new(),
+                    reply,
+                });
             }
             _ => return false,
         }
