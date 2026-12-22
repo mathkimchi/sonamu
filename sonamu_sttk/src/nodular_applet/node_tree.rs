@@ -92,8 +92,8 @@ struct Node {
     screen_views: Option<(Vec<Option<DisplayContainerSize>>, usize)>,
     /// Half width (`Super+F`, #144)
     half: bool,
-    /// How far its children's strip is scrolled, in px (#144)
-    scroll: Cell<i32>,
+    /// How far its children's strip is scrolled, in px (#144), and the width + gap it was laid out in
+    scroll: Cell<(i32, i32)>,
     /// How far the last layout scrolled it, kept or not (for a swipe's ends)
     laid_scroll: Cell<i32>,
 }
@@ -113,7 +113,7 @@ impl Node {
             hibernated: None,
             screen_views: None,
             half: false,
-            scroll: Cell::new(0),
+            scroll: Cell::new((0, 0)),
             laid_scroll: Cell::new(0),
         }
     }
@@ -2526,8 +2526,21 @@ impl NodeTree {
                 .map_or(0, |(start, width)| start + width);
             let scroll = fixed.map_or_else(
                 || {
-                    node.scroll
-                        .get()
+                    let (scroll, laid_in) = node.scroll.get();
+                    let scroll = if laid_in == 0 || laid_in == width + gap {
+                        scroll
+                    } else {
+                        // resized: at the same children's edge as before (#191)
+                        let scaled =
+                            (scroll as f32 * (width + gap) as f32 / laid_in as f32).round() as i32;
+                        starts
+                            .iter()
+                            .zip(&widths)
+                            .flat_map(|(&start, &column)| [start, start + column - width])
+                            .min_by_key(|edge| edge.abs_diff(scaled))
+                            .unwrap_or(scaled)
+                    };
+                    scroll
                         .min(end - width)
                         .max(0)
                         .min(starts[index])
@@ -2537,7 +2550,7 @@ impl NodeTree {
             );
             node.laid_scroll.set(scroll);
             if remember {
-                node.scroll.set(scroll);
+                node.scroll.set((scroll, width + gap));
             }
             if !whole {
                 clip = intersect(clip, rect);

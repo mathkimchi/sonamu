@@ -62,7 +62,7 @@ Swipes (DRM only, `UIEvent::Swipe`, `handle_swipe`, `swipe.rs`):
 
 ## Strips (#144, `NodeTree::push_panes`)
 
-Children side by side, full or half width (`Super+F`, `ToggleHalf`, saved `SavedTree::half`), `gap` apart, scrolled minimally to show focus (`Node::scroll`, active screen only). Only the innermost strip toward the displayed node is on screen. Key moves jump; swipes slide.
+Children side by side, full or half width (`Super+F`, `ToggleHalf`, saved `SavedTree::half`), `gap` apart, scrolled minimally to show focus (`Node::scroll`, active screen only; resized, it stays at the same child's edge, #191). Only the innermost strip toward the displayed node is on screen. Key moves jump; swipes slide.
 
 ## Zoom-out view (#145, `NodeTree::zoom_window`)
 
