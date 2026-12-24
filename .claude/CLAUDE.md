@@ -44,7 +44,8 @@ Component docs are `CLAUDE.md` beside their code; keep each component's instruct
 - Fix mistakes systematically.
   When fixing a bug, make the buggy state unrepresentable if possible
   or commit a failing test before fixing.
-  Fix behavioral mistakes by updating memory or suggesting an update to the Claude rules.
+  Fix behavioral mistakes by updating memory or suggesting an update to the Claude rules,
+  but don't write these rules without confirmation.
 - Unless in autonomous mode, run non-trivial decisions by the user before implementing, e.g. anything user-visible or contradicting what's written (code, docs, earlier decisions). State assumptions as questions.
 
 # Delegation
