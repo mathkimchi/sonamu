@@ -1145,7 +1145,11 @@ impl GroupApplet {
                 modifiers,
                 pressed: true,
                 ..
-            } if !(modifiers.ctrl || modifiers.alt || modifiers.logo) => {
+            } if !(modifiers.ctrl || modifiers.alt || modifiers.logo)
+                // a field's copy and paste
+                || self.renaming.is_some()
+                || self.setting_directory.is_some() =>
+            {
                 if !self.handle_overview_key(key, modifiers) {
                     return Some(ui_event);
                 }

@@ -406,7 +406,6 @@ impl ProjectManagerApplet {
                 }
                 None => {}
             },
-            _ if modifiers.ctrl || modifiers.alt || modifiers.logo => {}
             _ => {
                 if self.filter.handle_key(key, modifiers) == Edit::Cancel {
                     self.filter = TextInput::new(String::new());

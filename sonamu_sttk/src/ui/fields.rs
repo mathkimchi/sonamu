@@ -1,7 +1,7 @@
 //! Form fields (eg the settings editor's): a one-line text input, toggles, choices and color swatches
 
 use super::{Rows, guide};
-use sonamu_common::settings::Palette;
+use sonamu_common::{clipboard, settings::Palette};
 use sonamu_ui::{
     color::Color,
     text::Span,
@@ -84,8 +84,27 @@ impl TextInput {
         self.cursor() == self.text.len()
     }
 
-    /// Typing, Backspace, Left/Right; Enter commits, Esc cancels
+    /// Typing, Backspace, Left/Right; Enter commits, Esc cancels; Ctrl(+Shift)+V pastes, Ctrl(+Shift)+C copies
+    /// the selection
     pub fn handle_key(&mut self, symbol: KeySymbol, modifiers: KeyModifiers) -> Edit {
+        match (symbol, modifiers) {
+            (KeySymbol::Char('v'), KeyModifiers::CTRL)
+            | (KeySymbol::Char('V'), KeyModifiers::CTRL_SHIFT) => {
+                let Some(text) = clipboard::paste() else {
+                    return Edit::Ignored;
+                };
+                self.insert(text.trim_end_matches(['\n', '\r']));
+                return Edit::Changed;
+            }
+            (KeySymbol::Char('c'), KeyModifiers::CTRL)
+            | (KeySymbol::Char('C'), KeyModifiers::CTRL_SHIFT)
+                if self.selected =>
+            {
+                clipboard::copy(self.text.clone());
+                return Edit::Ignored;
+            }
+            _ => {}
+        }
         let text_key = !(modifiers.ctrl || modifiers.alt || modifiers.logo);
         let selected = self.selected;
         if selected {
