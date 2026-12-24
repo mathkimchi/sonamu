@@ -377,6 +377,31 @@ mod tests {
         assert_eq!(input.text, "");
     }
 
+    /// #197: Ctrl+C copies a selected field (eg the url bar as it opens), Ctrl+V pastes over it
+    #[test]
+    fn copies_the_selection_and_pastes() {
+        use sonamu_common::clipboard::{Request, Target, serve};
+        use std::io::Write;
+
+        let (requests, received) = calloop::channel::channel();
+        serve(requests);
+        let mut input = TextInput::selected("a.com".to_owned());
+        let copy = input.handle_key(KeySymbol::Char('c'), KeyModifiers::CTRL);
+        assert_eq!(copy, Edit::Ignored);
+        assert!(matches!(
+            received.try_recv(),
+            Ok(Request::Copy(text, Target::Clipboard)) if text == "a.com"
+        ));
+        std::thread::spawn(move || {
+            if let Ok(Request::Paste(fd, _)) = received.recv() {
+                let _ = std::fs::File::from(fd).write_all(b"b.org\n");
+            }
+        });
+        let paste = input.handle_key(KeySymbol::Char('v'), KeyModifiers::CTRL);
+        assert_eq!(paste, Edit::Changed);
+        assert_eq!(input.text, "b.org");
+    }
+
     /// `text` is public: the cursor follows whatever is put there
     #[test]
     fn replaced_text_keeps_the_cursor_inside() {
