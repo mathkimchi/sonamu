@@ -37,11 +37,14 @@ Component docs are `CLAUDE.md` beside their code; keep each component's instruct
 - A vague reply does not mean anything; clarify.
 - Challenge prompts that might contain a mistake, misconception, or oversight.
 - Report issues we missed.
-- Terse everywhere, incl. Claude docs; keep them current.
+- Terse everywhere, including Claude docs; keep them current.
 - Never edit `docs/`, `README.md` or `DEVLOG.md`.
 - Commit frequently. Pre-commit hook (`.githooks/`, `core.hooksPath`) runs `cargo fmt` and clippy `-D warnings`.
 - A Claude `PostToolUse` hook (`.claude/settings.json`) rustfmts each edited `.rs` file.
-- When fixing a bug, first write a test that catches it and ensure failure before bugfix.
+- Fix mistakes systematically.
+  When fixing a bug, make the buggy state unrepresentable if possible
+  or commit a failing test before fixing.
+  Fix behavioral mistakes by updating memory or suggesting an update to the Claude rules.
 - Unless in autonomous mode, run non-trivial decisions by the user before implementing, e.g. anything user-visible or contradicting what's written (code, docs, earlier decisions). State assumptions as questions.
 
 # Delegation
