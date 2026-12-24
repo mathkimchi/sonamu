@@ -2,19 +2,13 @@
 
 > Organize everything.
 
-Sonamu lets you organize all your apps and their elements into one large hierarchy.
-
-## The Problem
-
-In the standard modern desktop UI, your workspace is organized into virtual desktops and then windows and then whatever organizer each app uses. This window-based organizer comes with a few limitations:
-
-For each tab within the app (eg: browser tab, editor tab, or the entire app for simple apps), organization is limited to within the app window, preventing you from forming connections across tabs and requiring you to use a new UI to traverse each app. This can be solved via a unified organization protocol.
-
-Window-level organization replicates physical space, but it can quickly get cluttered just like a small desk with too many things. Most apps just store tabs in a list, which is hardly any organization. Neither system was intended to support connections between items.
-In contrast, a tree-based hierarchy is born from each node's relationship to other nodes, which reflects how people naturally think and organize ideas.
-It also enables you to traverse at different depths, which enables speed and precision.
+Sonamu lets you organize your windows in a tree.
 
 ## Screenshots
+
+Look on
+[Mastodon](https://mastodon.social/@lyuh)
+for the latest demos.
 
 ![Fetch Screenshot](examples/screenshots/20261027_13h58m51s_grim.png)
 
@@ -36,20 +30,30 @@ It also enables you to traverse at different depths, which enables speed and pre
 
 ## Who is Sonamu for?
 
-I am building Sonamu for personal use, but conceptually, I believe a standardized hierarchical organizer is better than the current status quo of the window-based paradigm for anyone like me who has many projects and apps open at a time.
+Anyone like me who has many projects and apps open at a time.
 
 If you're interested in trying it out,
 check out the [`usage manual`](./docs/usage.md).
 
+## The Problem
+
+In the standard modern desktop UI, your workspace is organized into virtual desktops and then windows and then whatever organizer each app uses. This window-based organizer comes with a few limitations:
+
+For each tab within the app (eg: browser tab, editor tab, or the entire app for simple apps), organization is limited to within the app window, preventing you from forming connections across tabs and requiring you to use a new UI to traverse each app. This can be solved via a unified organization protocol.
+
+Window-level organization replicates physical space, but it can quickly get cluttered just like a small desk with too many things. Most apps just store tabs in a list, which is hardly any organization. Neither system was intended to support connections between items.
+In contrast, a tree-based hierarchy is born from each node's relationship to other nodes, which reflects how people naturally think and organize ideas.
+It also enables you to traverse at different depths, which enables speed and precision.
+
 ## Current Stage of Sonamu
 
-Sonamu is in the alpha phase, I daily drive it and find new bugs every day.
+Sonamu is in the alpha phase,
+I daily drive it and find new bugs and improvements daily.
 I invite any early adopters to try Sonamu!
 
 Caveats:
 - Sonamu is built and tested on NixOS, though it should work on any Linux distro
-- Multiple monitor support exists but expect many bugs
-- XWayland isn't supported
+- X via xwayland-satellite
 - Expect frequent changes (and please contribute!)
 - Sonamu uses AI
 
